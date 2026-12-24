@@ -11,7 +11,7 @@ FreshRSS and Miniflux, which are feed servers you can run yourself, and saves pa
 On Omarchy or Arch Linux, build and install the package:
 
 ```bash
-git clone https://github.com/zainouhq/rill && cd rill
+git clone https://git.zainou.com/peter/rill && cd rill
 makepkg -si
 ```
 
@@ -26,13 +26,14 @@ git restore PKGBUILD && git pull && makepkg -si
 
 `sudo pacman -R rill-reader` removes Rill and keeps your library.
 
-There is no published release yet, so on every system you build Rill from source:
+On other systems, download Rill from [downloads.zainou.com](https://downloads.zainou.com/rill/). The
+[changelog](CHANGELOG.md) says what is new.
 
 | System | How to install | Good to know |
 | --- | --- | --- |
 | Omarchy, Arch Linux | `makepkg -si`, as above | Rill is made for these |
-| Other Linux, x86_64 | [Build the AppImage](docs/building.md#appimage-for-other-linux-systems), a single file to run | Building needs Podman. Running needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11 |
-| macOS | [Build the app or a DMG](docs/building.md#macos) | Not yet fully checked by hand |
+| Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
+| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | For Apple silicon and Intel, notarized by Apple. It [updates itself](docs/settings-and-data.md#updates). Not yet fully checked by hand |
 | Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64) | Not yet fully checked by hand |
 
 ## First steps

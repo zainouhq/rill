@@ -30,7 +30,10 @@ cmake --install "$build" --prefix "$appdir/usr"
 # Qt writes an absolute staging path for the WebEngine child. Its prefix
 # relative to libexec is the same as the application's relative to bin.
 cp "$appdir/usr/bin/qt.conf" "$appdir/usr/libexec/qt.conf"
-install -Dm644 -t "$appdir/usr/share/licenses/Qt" /usr/share/common-licenses/{LGPL-3,GPL-3}
+install -Dm644 -t "$appdir/usr/share/licenses/Qt" /usr/share/common-licenses/{LGPL-3,GPL-3} third_party/qt/NOTICE.txt
+# Qt's Linux kit brings this library.
+test -s "$appdir/usr/lib/libicudata.so.73"
+install -Dm644 -t "$appdir/usr/share/licenses/icu" third_party/icu/LICENSE
 test -x "$appdir/usr/libexec/QtWebEngineProcess"
 test -s "$appdir/usr/resources/qtwebengine_resources.pak"
 test -s "$appdir/usr/lib/libQt6Svg.so.6"

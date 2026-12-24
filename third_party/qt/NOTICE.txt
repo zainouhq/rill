@@ -1,11 +1,13 @@
-Rill.app contains the Qt 6 libraries and Qt WebEngine, unmodified, under the GNU Lesser General Public License
+Rill contains the Qt 6 libraries and Qt WebEngine, unmodified, under the GNU Lesser General Public License
 version 3. Its text and that of the GNU General Public License version 3, on which it builds, are beside this file.
 
-Qt is Copyright (C) The Qt Company Ltd. and other contributors. The version is the one that QtCore.framework in
-Rill.app/Contents/Frameworks names. Its source code is at https://download.qt.io/archive/qt/
+Qt is Copyright (C) The Qt Company Ltd. and other contributors. The version is in the file names of the libraries in
+the AppImage's usr/lib folder, and in QtCore.framework in Rill.app/Contents/Frameworks. Its source code is at
+https://download.qt.io/archive/qt/
 
-You may replace these libraries with your own build of Qt. Sign the app again afterwards:
-scripts/macos-sign.sh in Rill's source code does that.
+You may replace these libraries with your own build of Qt. The option --appimage-extract unpacks the AppImage into a
+folder, where you start Rill with AppRun. On macOS, sign the app again afterwards: scripts/macos-sign.sh in Rill's
+source code does that.
 
 Qt includes code by other projects. Their licenses are listed at https://doc.qt.io/qt-6/licenses-used-in-qt.html
 and, for the parts of Chromium in Qt WebEngine, at https://doc.qt.io/qt-6/qtwebengine-licensing.html
