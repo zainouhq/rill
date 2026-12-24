@@ -13,6 +13,7 @@
 #include <zstd.h>
 #ifdef Q_OS_DARWIN
 #include <copyfile.h>
+#include <sys/mman.h>
 #include <sys/xattr.h>
 #endif
 
@@ -57,7 +58,13 @@ public:
     }
     uchar* data() { return m_data; }
     size_t size() const { return size_t(m_file.size()); }
-    bool sync() { return (m_data == nullptr || m_file.unmap(m_data)) && fsync(m_file.handle()) == 0; }
+    bool sync() {
+#ifdef Q_OS_DARWIN
+        // macOS kills a signed program at pages that were written through a mapping, until it reads them from the disk.
+        if (m_data && msync(m_data, size(), MS_SYNC | MS_INVALIDATE) != 0) return false;
+#endif
+        return (m_data == nullptr || m_file.unmap(m_data)) && fsync(m_file.handle()) == 0;
+    }
 private:
     QFile m_file;
     uchar* m_data = nullptr;

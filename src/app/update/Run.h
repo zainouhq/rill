@@ -19,7 +19,8 @@ inline bool runProgram(const QString& program, const QStringList& arguments, con
         return false;
     }
     if (output) *output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
-    return process.error() == QProcess::UnknownError && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
+    // Not error() alone: it still says Timedout after a program that took longer than one wait above.
+    return process.error() != QProcess::FailedToStart && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 
 // The version a copy of Rill gives, which also shows that it starts on this system.

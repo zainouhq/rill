@@ -100,6 +100,20 @@ private slots:
         // Not over something that exists.
         QVERIFY(!applyPatch(at("old"), at("patch"), at("made")).isEmpty());
     }
+    // macOS checks the pages of a program as it runs, which reading its content does not show.
+    void aProgramThatRuns() {
+        QFile self(QCoreApplication::applicationFilePath());
+        QVERIFY(self.open(QIODevice::ReadOnly));
+        const QByteArray program = self.readAll();
+        write(at("new"), program, true);
+        write(at("old"), program.first(program.size() / 2) + "changed" + program.sliced(program.size() / 2), true);
+        QCOMPARE(makePatch(at("old"), at("new"), at("patch")), QString());
+        QCOMPARE(applyPatch(at("old"), at("patch"), at("made")), QString());
+        const std::atomic<bool> never = false;
+        QString output;
+        QVERIFY(runProgram(at("made"), {"-functions"}, never, &output));
+        QVERIFY(output.contains("aProgramThatRuns"));
+    }
     void refusesWhatDoesNotFit() {
         write(at("old"), noise(100'000, 4));
         write(at("new"), noise(100'000, 4) + "new");
@@ -145,6 +159,18 @@ private slots:
         write(at("slow"), "#!/bin/sh\nexec sleep 30\n", true);
         QCOMPARE(versionOf(at("slow"), cancelled), QString());
         QVERIFY(time.elapsed() < 5000);
+    }
+    // Checking a signature or copying an app takes longer than one look at whether Rill is quitting.
+    void slowPrograms() {
+        std::atomic<bool> cancelled = false;
+        QString output;
+        QVERIFY(runProgram("/bin/sh", {"-c", "sleep 0.5; echo done; echo warning >&2"}, cancelled, &output));
+        QCOMPARE(output, "done");
+        QVERIFY(!runProgram("/bin/sh", {"-c", "sleep 0.5; exit 1"}, cancelled));
+        QVERIFY(!runProgram("/bin/sh", {"-c", "sleep 0.5; kill -9 $$"}, cancelled));
+        QVERIFY(!runProgram("/nonexistent/program", {}, cancelled));
+        cancelled = true;
+        QVERIFY(!runProgram("/bin/sleep", {"30"}, cancelled));
     }
     // A signature that openssl made, as scripts/assemble-release.sh does.
     void signatures() {

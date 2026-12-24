@@ -68,7 +68,11 @@ start() {
 }
 # Ask this process alone to quit, as the Quit menu item does.
 quit() {
-    osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" >/dev/null
+    # Just after the start, macOS does not know it as an app yet and loses the request.
+    asked() {
+        [ "$(osascript -l JavaScript -e "ObjC.import('AppKit'); \$.NSRunningApplication.runningApplicationWithProcessIdentifier($pid).terminate" 2>&1)" = true ]
+    }
+    until_true asked
     local since=$SECONDS
     for _ in {1..300}; do
         if ! kill -0 "$pid" 2>/dev/null; then pid=; echo "  quit after $((SECONDS - since)) s"; return; fi
@@ -80,7 +84,10 @@ until_true() { for _ in {1..900}; do if "$@"; then return; fi; sleep 0.1; done; 
 updated() {
     [ "$(version "$app")" = "$new" ] || fail "the app is still $(version "$app")"
     codesign --verify --deep --strict "$app"
-    codesign --display --verbose=2 "$app" 2>&1 | grep -Fxq 'TeamIdentifier=GVHT3UBJT7' || fail "another team signed the app"
+    # Not a pipe: grep -q leaves early, and with pipefail codesign's broken pipe would count.
+    local signer
+    signer=$(codesign --display --verbose=2 "$app" 2>&1)
+    grep -Fxq 'TeamIdentifier=GVHT3UBJT7' <<< "$signer" || fail "another team signed the app"
     diff -r "$work/$new/Rill.app" "$app" || fail "the app is not the new one"
     [ "$("$app/Contents/MacOS/Rill" --version)" = "rill $new" ]
 }
@@ -119,7 +126,7 @@ for case in patch "whole download"; do
     until_true test -d "$stage/Rill.app"
     sleep 1
     [ "$(version "$app")" = "$old" ] || fail "the app changed while it was running"
-    if mount | grep -q "$stage"; then fail "the disk image is still mounted"; fi
+    if grep -qF "$stage" <<< "$(mount)"; then fail "the disk image is still mounted"; fi
     if [ "$case" = patch ] && grep -q "$file " "$work/requests"; then fail "the patch was not enough"; fi
     quit
     updated
