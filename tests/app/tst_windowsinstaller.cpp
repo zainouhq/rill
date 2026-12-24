@@ -9,6 +9,7 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
+#include <qt_windows.h>
 
 // The installed folder is real, and fakerill stands in for Rill and its installer.
 class TestWindowsInstaller : public QObject {
@@ -43,6 +44,7 @@ class TestWindowsInstaller : public QObject {
 
 private slots:
     void initTestCase() {
+        SetErrorMode(SEM_FAILCRITICALERRORS);      // no window about a file that is not a program
         // The programs in the test folders need Qt's libraries.
         qputenv("PATH", QDir::toNativeSeparators(QLibraryInfo::path(QLibraryInfo::BinariesPath)).toLocal8Bit() + ';' + qgetenv("PATH"));
     }
@@ -158,7 +160,7 @@ private slots:
         QCOMPARE(version("app"), rill::version());
         QCOMPARE(version("new"), "99.0.0");
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(folder + "/app/bin/opened.txt"), 10000);   // it still restarts
-        QTRY_COMPARE_WITH_TIMEOUT(swap(), 0, 10000);       // once nothing is open
+        QCOMPARE(swap(), 0);                               // once nothing is open
         QCOMPARE(version("app"), "99.0.0");
     }
     // Something Rill does not know about, such as a terminal in the folder or the browser engine.

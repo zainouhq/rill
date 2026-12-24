@@ -18,7 +18,8 @@ if (-not (Test-Path "$base\bin\rill.exe")) { Fail 'run scripts\windows-release.p
 $openssl = (Get-Command openssl -ErrorAction SilentlyContinue).Source
 if (-not $openssl) { $openssl = "$env:ProgramFiles\Git\usr\bin\openssl.exe" }
 if (-not (Test-Path $openssl)) { Fail 'OpenSSL is not installed' }
-$python = (Get-Command python).Source
+$python = (Get-Command python -ErrorAction SilentlyContinue).Source      # without Python, a link to the Microsoft Store
+if (-not $python -or -not (& $python -c 'print(1)')) { Fail 'Python is not installed' }
 . "$PSScriptRoot\windows-compiler.ps1"
 
 $old = '90.0.0'; $new = '90.0.1'; $port = 8197
@@ -26,7 +27,6 @@ $name = "Rill update test $([char]0x17D)"        # its letter is outside most co
 $folder = "$env:LOCALAPPDATA\Programs\$name"
 $app = "$folder\app\bin\rill.exe"
 $entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$name"
-$shortcut = "$([Environment]::GetFolderPath('Programs'))\$name.lnk"
 if (Test-Path $folder) { Fail "$folder is left from an earlier test. Uninstall $name in Settings > Apps first" }
 $work = Join-Path ([IO.Path]::GetTempPath()) "rill-update-$([guid]::NewGuid())"
 $release = "$work\site\rill\v$new"
@@ -54,6 +54,7 @@ function Install-Old {
     $setup = Start-Process "$work\Rill-$old-windows-x64.exe" "/S /D=$folder" -Wait -PassThru
     if ($setup.ExitCode -or (Get-Version) -ne $old) { Fail 'cannot install the old version' }
     if (Test-Path "$folder\new") { Fail 'the installer leaves an earlier update' }
+    if (-not (Test-Path $shortcut)) { Fail 'the Start menu has no entry' }
     if (Test-Path "$env:LOCALAPPDATA\rill\rill.conf") { Remove-Item "$env:LOCALAPPDATA\rill\rill.conf" }    # in the test's profile
 }
 function Open-Rill([string]$Database = $library, [string]$Errors = "$work\errors") {
@@ -76,7 +77,7 @@ function Wait-Updated {
     if (Compare-Object (& $files "$work\stage-$new") (& $files "$folder\app")) { Fail 'the installed files are not those of the new version' }
 }
 
-$profileNames = 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP'
+$profileNames = 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'QT_FORCE_STDERR_LOGGING'
 $profileBefore = @{}
 foreach ($variable in $profileNames) { $profileBefore[$variable] = [Environment]::GetEnvironmentVariable($variable) }
 $settings = "$env:LOCALAPPDATA\rill\rill.conf"
@@ -94,7 +95,7 @@ try {
             "-DRILL_UPDATE_URL=http://127.0.0.1:$port/rill"
         Invoke-Checked cmake --build $build
         Copy-Item -Recurse $base "$work\stage-$version"
-        Copy-Item -Force "$build\src\app\rill.exe" "$work\stage-$version\bin"
+        Copy-Item -Force "$build\rill.exe" "$work\stage-$version\bin"
         Set-Content "$work\stage-$version\only-$version.txt" $version
         Invoke-Checked "$tools\nsis\makensis.exe" /V2 /WX /DCOMPRESSOR=zlib "/DVERSION=$version" "/DSTAGE=$work\stage-$version" `
             "/DOUT=$work\Rill-$version-windows-x64.exe" "$root\data\windows\installer.nsi"
@@ -103,12 +104,15 @@ try {
     $server = Start-Process $python "-I `"$root\scripts\update-server.py`" `"$work\site`" $new $port" -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput "$work\port" -RedirectStandardError "$work\requests"
 
-    # Rill's settings and caches go here. The installer asks Windows itself and is not affected.
-    foreach ($part in 'AppData\Roaming', 'AppData\Local', 'Temp') { [void](New-Item -ItemType Directory "$work\profile\$part") }
+    # Rill's settings and caches go here, and so does the installer's entry in the Start menu.
+    $menu = 'AppData\Roaming\Microsoft\Windows\Start Menu\Programs'
+    $shortcut = "$work\profile\$menu\$name.lnk"
+    foreach ($part in $menu, 'AppData\Local', 'Temp') { [void](New-Item -ItemType Directory "$work\profile\$part") }
     $env:USERPROFILE = "$work\profile"
     $env:APPDATA = "$work\profile\AppData\Roaming"
     $env:LOCALAPPDATA = "$work\profile\AppData\Local"
     $env:TEMP = $env:TMP = "$work\profile\Temp"
+    $env:QT_FORCE_STDERR_LOGGING = '1'      # Rill has no console here, and Qt would only tell a debugger
 
     foreach ($case in 'wrong signature', 'damaged download') {
         Install-Old
@@ -123,6 +127,20 @@ try {
         if ((Get-Version) -ne $old -or (Test-Path "$folder\new") -or (Test-Path "$folder\update\Rill-setup.exe")) { Fail "not refused: $case" }
         "Refused: $case"
     }
+
+    # An installer of the new version that was killed halfway: Rill does not take what it left for an update.
+    Get-ChildItem $release | Remove-Item
+    Install-Old
+    $setup = Start-Process "$work\$file" "/S /D=$folder" -PassThru
+    Wait-Until 'the installer' { @(Get-Item "$folder\*\plugins").Count -gt 1 }
+    $setup.Kill()
+    $setup.WaitForExit()
+    $rill = Open-Rill
+    Start-Sleep 5
+    Close-Rill $rill
+    Start-Sleep 5
+    if ((Get-Version) -ne $old) { Fail 'an incomplete version was installed' }
+    'Ignored an installer that was killed halfway'
 
     Publish "$work\key.pem"
     Install-Old
