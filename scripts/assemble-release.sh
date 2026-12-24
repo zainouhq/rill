@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Puts the checked downloads of all systems together as the files of one release, and signs their checksums, which
+# copies of Rill verify before they update themselves:
+#   RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh LINUX_DIR MACOS_DIR OUT
+# The folders are the unpacked artifacts Rill-linux-x86_64 and Rill-macos-universal of one tag. FILE is the private
+# key to data/update-key.pem. Run it on Linux. Nothing is published.
+set -euo pipefail
+fail() { echo "assemble-release: $1" >&2; exit 1; }
+[[ $# == 3 ]] || fail "usage: scripts/assemble-release.sh LINUX_DIR MACOS_DIR OUT"
+key=$(realpath -e "${RILL_UPDATE_SIGNING_KEY:?name the file with the private update key}")
+public=${RILL_UPDATE_KEY_FILE:-$(cd "$(dirname "$0")/.." && pwd)/data/update-key.pem}
+linux=$(realpath -e "$1")
+macos=$(realpath -e "$2")
+[[ ! -e $3 ]] || fail "$3 exists"
+openssl pkey -in "$key" -pubout | cmp -s - "$public" || fail "this is not the key that Rill knows"
+
+(cd "$linux" && sha256sum --quiet --strict -c SHA256SUMS) || fail "the Linux downloads do not match their checksums"
+(cd "$macos" && sha256sum --quiet --strict -c SHA256SUMS-macos) || fail "the macOS download does not match its checksum"
+version=$(basename "$linux"/Rill-*-x86_64.AppImage -x86_64.AppImage)
+version=${version#Rill-}
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "expected one AppImage"
+[[ -s $macos/Rill-$version-macos-universal.dmg ]] || fail "the macOS download is not version $version"
+
+out=$(realpath -m "$3")
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/release"
+find "$linux" "$macos" -maxdepth 1 -type f ! -name 'SHA256SUMS*' -exec cp -t "$work/release" {} +
+cd "$work/release"
+sha256sum -- * > ../SHA256SUMS
+mv ../SHA256SUMS .
+# Every file of either set is there and unchanged.
+cat "$linux/SHA256SUMS" "$macos/SHA256SUMS-macos" | LC_ALL=C sort | cmp -s - <(LC_ALL=C sort SHA256SUMS) ||
+    fail "the folders hold other files than their checksums name"
+openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.sig
+openssl pkeyutl -verify -rawin -pubin -inkey "$public" -in SHA256SUMS -sigfile SHA256SUMS.sig >/dev/null
+mkdir -p "$(dirname "$out")"
+mv "$work/release" "$out"
+echo "Release $version in $out:"
+cat "$out/SHA256SUMS"

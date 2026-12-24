@@ -23,7 +23,10 @@ appimage=$(grep -xE 'Rill-[0-9.]+-x86_64\.AppImage' <<< "$listed") || fail "ther
 package=$(grep -xE 'rill-reader-[0-9.]+\.r[0-9]+\.g[0-9a-f]+-[0-9]+-x86_64\.pkg\.tar\.zst' <<< "$listed") || fail "there is no Arch package"
 version=${appimage#Rill-}
 [[ $package == "rill-reader-${version%-x86_64.AppImage}.r"* ]] || fail "$appimage and $package are different versions"
-expected=$(printf '%s\n' "$appimage" "$package" LICENSE-{Qt-GPL-3,Qt-LGPL-3,Readability,Rill,xcb-util-cursor}.txt | LC_ALL=C sort)
+# Only once a version is published.
+patch=$(grep -xE "${appimage%.AppImage}-from-[0-9.]+\\.patch" <<< "$listed" || true)
+# shellcheck disable=SC2086 # no word without a patch
+expected=$(printf '%s\n' "$appimage" "$package" $patch LICENSE-{Monocypher,Qt-GPL-3,Qt-LGPL-3,Readability,Rill,xcb-util-cursor,zstd}.txt | LC_ALL=C sort)
 [[ $listed == "$expected" ]] || fail "expected these files: $expected"
 
 work=$(mktemp -d)

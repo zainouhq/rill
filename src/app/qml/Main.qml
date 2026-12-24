@@ -670,6 +670,7 @@ ApplicationWindow {
                 if (error) App.toast(error)
             }
         } }
+    UpdateBanner { id: updateBanner; enabled: !win.modal }
     Banner {
         id: banner
         enabled: !win.modal

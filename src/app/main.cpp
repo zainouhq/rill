@@ -38,6 +38,7 @@
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
+#include "update/Updater.h"
 #include "reader/WebEngineStart.h"
 
 Q_IMPORT_QML_PLUGIN(RillPlugin)
@@ -104,6 +105,11 @@ int main(int argc, char* argv[]) {
 #else
     for (int i = 0; i < argc; ++i) arguments << QString::fromLocal8Bit(argv[i]);
 #endif
+    // Before anything needs a display or the Dock: an update tries the new version this way.
+    if (arguments.size() == 2 && arguments[1] == u"--version") {
+        QTextStream(stdout) << "rill " << rill::version() << '\n';
+        return 0;
+    }
     if (isLibraryQuery(arguments)) return runCommand(argc, argv, arguments);
     if (const auto word = unknownCommand(arguments); !word.isEmpty()) {
         QCoreApplication app(argc, argv);
@@ -310,6 +316,21 @@ int main(int argc, char* argv[]) {
     ScriptService scripts(controller, store, engine, &nam);
     scripts.setHasWindow(true);
     scripts.serve(instance);
+
+#ifdef RILL_UPDATES
+    std::unique_ptr<Updater> updater;
+    if (auto installer = preview ? nullptr : installerForThisCopy(RILL_UPDATE_KEY)) {
+        updater = std::make_unique<Updater>(std::move(installer), QStringLiteral(RILL_UPDATE_URL), rill::version(), settings, nam);
+        updater->setBusy([&engine] { return engine.isSyncing(); });
+        QObject::connect(&engine, &rill::SyncEngine::syncingChanged, updater.get(), &Updater::resume);
+        QStringList again;
+        if (parser.isSet(dbOpt)) again << "--db" << QFileInfo(dbPath).absoluteFilePath();
+        if (parser.isSet(socketOpt)) again << "--socket" << QFileInfo(socketPath).absoluteFilePath();
+        updater->setArguments(again);
+        controller.setUpdater(updater.get());
+        updater->start();
+    }
+#endif
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

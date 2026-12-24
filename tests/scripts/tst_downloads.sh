@@ -26,7 +26,7 @@ sums() { (cd "$1" && rm -f SHA256SUMS && sha256sum -- * > ../sums && mv ../sums 
 builds() {
     rm -rf build
     mkdir -p build/{appimage,arch}/dist
-    for file in Rill-0.1.0-x86_64.AppImage LICENSE-{Rill,Readability,Qt-LGPL-3,Qt-GPL-3,xcb-util-cursor}.txt; do
+    for file in Rill-0.1.0-x86_64.AppImage LICENSE-{Monocypher,Rill,Readability,Qt-LGPL-3,Qt-GPL-3,xcb-util-cursor,zstd}.txt; do
         echo "$file" > "build/appimage/dist/$file"
     done
     echo package > "build/arch/dist/$package"
@@ -46,13 +46,22 @@ expect() {     # expect STATUS MESSAGE COMMAND...
 
 builds
 expect 0 "Downloads of abc1234" scripts/collect-downloads.sh
-[[ $(find build/downloads -type f | wc -l) == 8 && $(wc -l < build/downloads/SHA256SUMS) == 7 ]]
+[[ $(find build/downloads -type f | wc -l) == 10 && $(wc -l < build/downloads/SHA256SUMS) == 9 ]]
 expect 0 "work in clean containers" scripts/verify-downloads.sh
 (cd build && expect 0 "work in clean containers" ../scripts/verify-downloads.sh downloads)
 # Either container failing fails the set, and the other's result is still shown.
 expect 1 "ran appimage" env broken=arch scripts/verify-downloads.sh
 expect 1 "failed their checks: arch" env broken=arch scripts/verify-downloads.sh
 expect 1 "failed their checks: appimage" env broken=appimage scripts/verify-downloads.sh
+
+# A patch belongs to the set, unless it is for another version.
+echo patch > build/downloads/Rill-0.1.0-x86_64-from-0.0.9.patch
+sums build/downloads
+expect 0 "work in clean containers" scripts/verify-downloads.sh
+mv build/downloads/Rill-0.1.{0-x86_64-from-0.0.9,1-x86_64-from-0.0.9}.patch
+sums build/downloads
+expect 1 "expected these files" scripts/verify-downloads.sh
+scripts/collect-downloads.sh >/dev/null
 
 echo changed >> build/downloads/Rill-0.1.0-x86_64.AppImage
 expect 1 "the checksums do not match" scripts/verify-downloads.sh

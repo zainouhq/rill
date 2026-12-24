@@ -68,7 +68,7 @@ dmg: app
 	# The app needs its own ticket to start on a Mac that is offline, because it leaves the DMG behind.
 	[ -z "$(NOTARY_PROFILE)" ] || scripts/macos-notarize.sh "$(STAGE)/Rill.app" "$(NOTARY_PROFILE)"
 	ln -s /Applications "$(STAGE)/Applications"
-	hdiutil create -volname "Rill $(VERSION)" -srcfolder "$(STAGE)" -ov -format UDZO "$(DMG)"
+	hdiutil create -volname "Rill $(VERSION)" -srcfolder "$(STAGE)" -ov -format ULMO "$(DMG)"
 	[ "$(SIGN_IDENTITY)" = - ] || codesign --sign "$(SIGN_IDENTITY)" --timestamp "$(DMG)"
 	[ -z "$(NOTARY_PROFILE)" ] || scripts/macos-notarize.sh "$(DMG)" "$(NOTARY_PROFILE)"
 	hdiutil verify "$(DMG)"
