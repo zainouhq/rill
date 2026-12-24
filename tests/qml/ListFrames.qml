@@ -24,6 +24,9 @@ QtObject {
         let selected = null
         for (const row of rows.contentItem.children) {
             if (!row.visible || !row.model || row.model.articleId === undefined) continue
+            // While something animates, a row outside the view can take several frames to create. Until the list has it,
+            // it waits at the top, undrawn.
+            if (rows.itemAtIndex(row.model.index) !== row) continue
             const y = Math.round(row.mapToItem(rows, 0, 0).y)
             if (y + row.height <= 0 || y >= rows.height) continue
             at[row.model.articleId] = y

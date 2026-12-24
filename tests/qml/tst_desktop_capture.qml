@@ -75,8 +75,8 @@ TestCase {
         readers.activate(win)
         const page = win.parts.settings
         const largest = [1810, 2000]
-        // macOS keeps a window on its screen. Leave room for the menu bar, the title bar and the Dock.
-        if (Qt.platform.pluginName === "cocoa") {
+        // macOS and Windows keep a window on its screen. Leave room for the title bar and the system's own bars.
+        if (["cocoa", "windows"].includes(Qt.platform.pluginName)) {
             largest[0] = Math.min(largest[0], win.Screen.width)
             largest[1] = Math.min(largest[1], win.Screen.height - 200)
         }
