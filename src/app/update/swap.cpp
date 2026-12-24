@@ -21,6 +21,17 @@ bool isThere(const fs::path& path) {
     return fs::exists(path, ignored);
 }
 
+// Windows renames a folder whose programs run. They would then find the other version's files.
+bool isRunning(const fs::path& folder) {
+    for (const wchar_t* name : {L"rill.exe", L"QtWebEngineProcess.exe"}) {
+        const HANDLE file = CreateFileW((folder / L"bin" / name).c_str(), GENERIC_WRITE,
+                                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+        else if (GetLastError() == ERROR_SHARING_VIOLATION) return true;
+    }
+    return false;
+}
+
 void clear(const fs::path& path) {
     std::error_code ignored;
     fs::remove_all(path, ignored);
@@ -41,13 +52,15 @@ int swap(const fs::path& folder, const std::wstring& version) {
     if (!isThere(prepared / L"bin" / L"rill.exe")) return Failed;
     for (const ULONGLONG end = GetTickCount64() + Patience;; Sleep(200)) {
         if (isOpen(folder.wstring())) return Open;
-        // Without app, an earlier swap was cut off halfway, and old may be the only version there is.
-        if (isThere(app)) {
-            clear(old);
-            move(app, old);
+        if (!isRunning(app) && !isRunning(prepared)) {
+            // Without app, an earlier swap was cut off halfway, and old may be the only version there is.
+            if (isThere(app)) {
+                clear(old);
+                move(app, old);
+            }
+            if (!isThere(app) && move(prepared, app)) break;
+            if (!isThere(app)) move(old, app);
         }
-        if (!isThere(app) && move(prepared, app)) break;
-        if (!isThere(app)) move(old, app);
         if (GetTickCount64() > end) return Failed;
     }
     setVersion(folder, version);

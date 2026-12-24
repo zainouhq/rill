@@ -89,13 +89,16 @@ Section
         ; First, so that an installation that is cut off can be repeated and removed.
         SetOutPath "$INSTDIR"
         WriteUninstaller "$INSTDIR\uninstall.exe"
-        RMDir /r "$INSTDIR\new"
-        SetOutPath "$INSTDIR\new"
+        ; Not into new yet: Rill takes that for a complete version when it quits.
+        RMDir /r "$INSTDIR\setup"
+        SetOutPath "$INSTDIR\setup"
     ${EndIf}
 
     ClearErrors
     File /r "${STAGE}\*"
     ${If} ${Errors}
+        SetOutPath "$TEMP"
+        RMDir /r "$INSTDIR\setup"
         !insertmacro StopWith "Windows could not write all files of Rill."
     ${EndIf}
     ${If} $Prepare = 1
@@ -106,14 +109,27 @@ Section
     ; The folder in use could not be renamed.
     SetOutPath "$INSTDIR"
     InitPluginsDir
-    CopyFiles /SILENT "$INSTDIR\new\bin\rill-swap.exe" "$PLUGINSDIR\rill-swap.exe"
+    CopyFiles /SILENT "$INSTDIR\setup\bin\rill-swap.exe" "$PLUGINSDIR\rill-swap.exe"
+    ; A virus scanner can keep files that were just written open for a moment.
+    ${For} $1 1 50
+        RMDir /r "$INSTDIR\new"
+        ClearErrors
+        Rename "$INSTDIR\setup" "$INSTDIR\new"
+        ${IfNot} ${Errors}
+            ${ExitFor}
+        ${EndIf}
+        Sleep 200
+    ${Next}
     retry:
     StrCpy $0 1
-    ExecWait '"$PLUGINSDIR\rill-swap.exe" 0 "$INSTDIR" ${VERSION}' $0
+    ${IfNot} ${FileExists} "$INSTDIR\setup\*.*"
+        ExecWait '"$PLUGINSDIR\rill-swap.exe" 0 "$INSTDIR" ${VERSION}' $0
+    ${EndIf}
     ${If} $0 = 3
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Rill is open. Close its windows, then choose Retry." /SD IDCANCEL IDRETRY retry
     ${EndIf}
     ${If} $0 <> 0
+        RMDir /r "$INSTDIR\setup"
         RMDir /r "$INSTDIR\new"
         ${IfNot} ${FileExists} "$INSTDIR\app\bin\rill.exe"
             Delete "$INSTDIR\uninstall.exe"
@@ -139,12 +155,19 @@ SectionEnd
 Section Uninstall
     ${GetFileName} "$INSTDIR" $Folder
     SetOutPath "$TEMP"
-    ; Renaming fails while Rill or its browser engine runs. Then nothing has been deleted yet.
+    ; Windows does not open a program for writing while it runs, and does not rename a folder with open files.
+    ; Then nothing has been deleted yet.
     ${If} ${FileExists} "$INSTDIR\app\*.*"
         RMDir /r "$INSTDIR\old"
         retry:
         ClearErrors
-        Rename "$INSTDIR\app" "$INSTDIR\old"
+        ${If} ${FileExists} "$INSTDIR\app\bin\rill.exe"
+            FileOpen $0 "$INSTDIR\app\bin\rill.exe" a
+            FileClose $0
+        ${EndIf}
+        ${IfNot} ${Errors}
+            Rename "$INSTDIR\app" "$INSTDIR\old"
+        ${EndIf}
         ${If} ${Errors}
             MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Rill is open. Close its windows, then choose Retry." /SD IDCANCEL IDRETRY retry
             SetErrorLevel 2
@@ -153,6 +176,7 @@ Section Uninstall
     ${EndIf}
     RMDir /r "$INSTDIR\old"
     RMDir /r "$INSTDIR\new"
+    RMDir /r "$INSTDIR\setup"
     RMDir /r "$INSTDIR\update"
     Delete "$SMPROGRAMS\$Folder.lnk"
     DeleteRegKey HKCU "${APPS}\$Folder"
