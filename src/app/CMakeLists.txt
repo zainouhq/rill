@@ -99,10 +99,12 @@ install(TARGETS rill BUNDLE DESTINATION . RUNTIME DESTINATION ${CMAKE_INSTALL_BI
 option(RILL_BUNDLE_QT "Deploy the Linux Qt runtime alongside Rill" OFF)
 if(WIN32 AND NOT CMAKE_CROSSCOMPILING)
     if(RILL_UPDATES)
-        set(_runtime --no-compiler-runtime)     # an installer that needs an administrator; its files are there already
+        # The runtime would be an installer that needs an administrator, and its files are there already. Rill does not
+        # use Qt's translations, which need a tool that the kit of scripts/windows-tools.ps1 lacks.
+        set(_download_options --no-compiler-runtime --no-translations)
     endif()
     qt_generate_deploy_qml_app_script(TARGET rill OUTPUT_SCRIPT deploy_script
-        DEPLOY_TOOL_OPTIONS --include-plugins qsqlite,qsvg,qsvgicon ${_runtime})
+        DEPLOY_TOOL_OPTIONS --include-plugins qsqlite,qsvg,qsvgicon ${_download_options})
     install(SCRIPT ${deploy_script})
 elseif(RILL_BUNDLE_QT)
     set_target_properties(rill PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
