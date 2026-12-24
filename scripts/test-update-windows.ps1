@@ -165,6 +165,21 @@ try {
     if ((Get-Version) -ne $old) { Fail 'an incomplete version was installed' }
     'Ignored an installer that was killed halfway'
 
+    # Only one setup at a time changes the folder, and only one folder of a name is installed.
+    Install-Old
+    $setup = Start-Process "$work\$file" "/S /D=$folder" -PassThru
+    Wait-Until 'the installer' { Test-Path "$folder\setup" }
+    $second = Start-Process "$work\$file" "/S /D=$folder" -Wait -PassThru
+    $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
+    if ($setup.HasExited) { Fail 'the first installer ended too soon to test a second one' }
+    if ($second.ExitCode -ne 2 -or $removed.ExitCode -ne 2) { Fail 'two setups ran at once' }
+    $setup.WaitForExit()
+    if ((Get-Version) -ne $new -or (Test-Path "$folder\setup")) { Fail 'a second setup disturbed the first' }
+    $elsewhere = "$work\elsewhere\$(Split-Path -Leaf $folder)"
+    $second = Start-Process "$work\$file" "/S /D=$elsewhere" -Wait -PassThru
+    if ($second.ExitCode -ne 2 -or (Test-Path $elsewhere)) { Fail 'installed a second folder of the same name' }
+    'Ran one setup at a time'
+
     Publish "$work\key.pem"
     Install-Old
     $rill = Open-Rill

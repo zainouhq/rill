@@ -60,7 +60,7 @@ int swap(const fs::path& folder, const fs::path& prepared, const std::wstring& v
     // One at a time: two libraries can close together, or Rill while the installer waits for that. Windows frees this
     // when the process ends.
     const HANDLE turn = CreateMutexW(nullptr, FALSE, (openMark(folder.wstring()) + L"|swap").c_str());
-    if (WaitForSingleObject(turn, 2 * Patience) == WAIT_TIMEOUT) return Failed;
+    if (!turn || WaitForSingleObject(turn, 2 * Patience) == WAIT_TIMEOUT) return Failed;
     for (const ULONGLONG end = GetTickCount64() + Patience;; Sleep(200)) {
         if (!isThere(prepared / L"bin" / L"rill.exe")) return Failed;
         if (isOpen(folder.wstring())) return Open;
@@ -74,7 +74,8 @@ int swap(const fs::path& folder, const fs::path& prepared, const std::wstring& v
         if (GetTickCount64() > end) return Failed;
     }
     setVersion(folder, version);
-    MoveFileExW((app / L"uninstaller").c_str(), (folder / L"uninstall-rill.exe").c_str(), MOVEFILE_REPLACE_EXISTING);
+    for (int tries = 20; tries-- && isThere(app / L"uninstaller"); Sleep(200))      // a virus scanner may look at it
+        if (MoveFileExW((app / L"uninstaller").c_str(), (folder / L"uninstall-rill.exe").c_str(), MOVEFILE_REPLACE_EXISTING)) break;
     clear(old);         // otherwise at the next start
     if (prepared.filename() != L"new") discard(folder / L"new", old);      // an update that was ready before
     return Done;

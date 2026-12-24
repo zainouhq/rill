@@ -56,7 +56,7 @@ VIAddVersionKey LegalCopyright "Copyright (c) 2026 Peter Baricic. MIT License."
 Var Prepare
 Var Folder       ; its name without the path
 Var Target       ; where the files go
-Var First        ; 1 if there was no installation yet
+Var First        ; 1 if there was no installation yet, 0 if there was, and empty before anything has changed
 
 !macro StopWith MESSAGE
     SetErrorLevel 2
@@ -66,9 +66,10 @@ Var First        ; 1 if there was no installation yet
 
 ; Two at once would change the same folder. Windows frees the name when this one closes.
 !macro OneAtATime
-    System::Call 'kernel32::CreateMutex(p 0, i 0, t "Rill setup") p .r0 ?e'
+    System::Call 'kernel32::CreateMutex(p 0, i 0, t "Rill setup") p .r1 ?e'
     Pop $0
     ${If} $0 = 183      ; ERROR_ALREADY_EXISTS
+    ${OrIf} $1 = 0      ; it belongs to an administrator
         !insertmacro StopWith "Rill's setup is already open."
     ${EndIf}
 !macroend
@@ -88,17 +89,20 @@ Function .onInit
     ${EndIf}
 FunctionEnd
 
-; Leaves an installation as it was, and of a first attempt only what Windows does not let go of. The uninstaller
-; marks that as Rill's for the next attempt.
-!macro Undo
-    SetOutPath "$TEMP"
-    RMDir /r "$INSTDIR\setup"
-    ${If} $First = 1
-    ${AndIfNot} ${FileExists} "$INSTDIR\setup\*.*"
-        Delete "$INSTDIR\uninstall-rill.exe"
-        RMDir "$INSTDIR"
+; Also when a file could not be written, which ends the section at once. Leaves an installation as it was, and of a
+; first attempt only what Windows does not let go of, with the uninstaller to mark that as Rill's for the next one.
+Function .onInstFailed
+    ${If} $First != ""
+        SetOutPath "$TEMP"
+        RMDir /r "$INSTDIR\setup"
+        ${If} $First = 1
+        ${AndIfNot} ${FileExists} "$INSTDIR\setup\*.*"
+        ${AndIfNot} ${FileExists} "$INSTDIR\app\*.*"
+            Delete "$INSTDIR\uninstall-rill.exe"
+            RMDir "$INSTDIR"
+        ${EndIf}
     ${EndIf}
-!macroend
+FunctionEnd
 
 Section
     ${If} $Prepare = 1
@@ -117,13 +121,15 @@ Section
         ${AndIf} ${FileExists} "$0\uninstall-rill.exe"
             !insertmacro StopWith "Rill is already installed in $0. Remove it there first."
         ${EndIf}
-        StrCpy $First 1
-        ${If} ${FileExists} "$INSTDIR\uninstall-rill.exe"
-            StrCpy $First 0
-        ${EndIf}
-        ; First, so that an installation that is cut off can be repeated and removed.
         SetOutPath "$INSTDIR"
-        WriteUninstaller "$INSTDIR\uninstall-rill.exe"
+        StrCpy $First 0
+        ${IfNot} ${FileExists} "$INSTDIR\uninstall-rill.exe"
+            StrCpy $First 1
+            ; An empty one first, so that an installation that is cut off can be repeated. For the real one NSIS unpacks
+            ; everything, which can fail.
+            FileOpen $0 "$INSTDIR\uninstall-rill.exe" w
+            FileClose $0
+        ${EndIf}
         ; Not into new yet: Rill takes that for a complete version when it quits.
         RMDir /r "$INSTDIR\setup"
         StrCpy $Target "$INSTDIR\setup"
@@ -135,7 +141,6 @@ Section
     ; rill-swap moves it into place, so that updates bring theirs. Not a program here: it would remove what is beside it.
     WriteUninstaller "$Target\uninstaller"
     ${If} ${Errors}
-        !insertmacro Undo
         !insertmacro StopWith "Windows could not write all files of Rill."
     ${EndIf}
     ${If} $Prepare = 1
@@ -154,7 +159,6 @@ Section
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Rill is open. Close its windows, then choose Retry." /SD IDCANCEL IDRETRY retry
     ${EndIf}
     ${If} $0 <> 0
-        !insertmacro Undo
         !insertmacro StopWith "Rill was not installed. A file in $INSTDIR may be in use."
     ${EndIf}
 
@@ -195,6 +199,7 @@ Section Uninstall
     !insertmacro StopIfRunning "$INSTDIR\app\bin\rill.exe"
     !insertmacro StopIfRunning "$INSTDIR\app\bin\QtWebEngineProcess.exe"
     !insertmacro StopIfRunning "$INSTDIR\update\rill-swap.exe"
+    !insertmacro StopIfRunning "$INSTDIR\update\Rill-setup.exe"
     RMDir /r "$INSTDIR\old"
     ClearErrors
     ${If} ${FileExists} "$INSTDIR\app\*.*"
@@ -210,8 +215,20 @@ Section Uninstall
     RMDir /r "$INSTDIR\new"
     RMDir /r "$INSTDIR\setup"
     RMDir /r "$INSTDIR\update"
-    Delete "$SMPROGRAMS\$Folder.lnk"
-    DeleteRegKey HKCU "${APPS}\$Folder"
+    ${If} ${FileExists} "$INSTDIR\old\*.*"
+    ${OrIf} ${FileExists} "$INSTDIR\new\*.*"
+    ${OrIf} ${FileExists} "$INSTDIR\setup\*.*"
+    ${OrIf} ${FileExists} "$INSTDIR\update\*.*"
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Some files of Rill are still in use. Choose Retry to remove them." /SD IDCANCEL IDRETRY retry
+        SetErrorLevel 2
+        Abort "Some files of Rill are still there."
+    ${EndIf}
+    ; They belong to the installed Rill if this is a copy of its folder.
+    ReadRegStr $0 HKCU "${APPS}\$Folder" "InstallLocation"
+    ${If} $0 == "$INSTDIR"
+        Delete "$SMPROGRAMS\$Folder.lnk"
+        DeleteRegKey HKCU "${APPS}\$Folder"
+    ${EndIf}
     Delete "$INSTDIR\uninstall-rill.exe"
     RMDir "$INSTDIR"
 SectionEnd

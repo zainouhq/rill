@@ -106,7 +106,7 @@ try {
     # How installed copies get this version.
     Copy-Item "$dist\$name" "$library\Rill-setup.exe"
     $setup = Start-Process "$library\Rill-setup.exe" '/S /PREPARE' -Wait -PassThru
-    if ($setup.ExitCode -or (& "$library\part\bin\rill.exe" --version) -ne "rill $version") { Fail 'the installer cannot prepare an update' }
+    if ($setup.ExitCode -or (& "$library\part\bin\rill.exe" --version) -ne "rill $version" -or -not (Test-Path "$library\part\uninstaller")) { Fail 'the installer cannot prepare an update' }
     if ($sign) {
         foreach ($file in "$dist\$name", $app, "$folder\app\bin\rill-swap.exe", "$folder\uninstall-rill.exe") {
             $status = (Get-AuthenticodeSignature $file).Status
