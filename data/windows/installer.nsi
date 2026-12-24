@@ -142,6 +142,13 @@ Section
     SetErrorLevel 0
 SectionEnd
 
+Function un.onInit
+    ; The copy that each version brings is in app, one folder further down.
+    ${If} ${FileExists} "$INSTDIR\bin\rill.exe"
+        ${GetParent} "$INSTDIR" $INSTDIR
+    ${EndIf}
+FunctionEnd
+
 !macro StopIfRunning PROGRAM
     ${If} ${FileExists} "${PROGRAM}"
         FileOpen $0 "${PROGRAM}" a

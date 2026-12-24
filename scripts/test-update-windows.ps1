@@ -212,8 +212,10 @@ try {
     'Restarted into the new version'
 
     # Uninstalling refuses while Rill is open, and leaves the library.
-    $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
-    if (-not $removed.ExitCode -or -not (Test-Path $app)) { Fail 'uninstalled an open Rill' }
+    foreach ($at in $folder, "$folder\app") {
+        $removed = Start-Process "$at\uninstall-rill.exe" "/S _?=$at" -Wait -PassThru
+        if (-not $removed.ExitCode -or -not (Test-Path $app)) { Fail "$at\uninstall-rill.exe does not notice an open Rill" }
+    }
     Close-Rill $rill
     Wait-Updated
     $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
