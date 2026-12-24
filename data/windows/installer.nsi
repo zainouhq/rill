@@ -163,12 +163,12 @@ Section Uninstall
         ClearErrors
         ${If} ${FileExists} "$INSTDIR\app\bin\rill.exe"
             FileOpen $0 "$INSTDIR\app\bin\rill.exe" a
+            IfErrors open
             FileClose $0
         ${EndIf}
-        ${IfNot} ${Errors}
-            Rename "$INSTDIR\app" "$INSTDIR\old"
-        ${EndIf}
+        Rename "$INSTDIR\app" "$INSTDIR\old"
         ${If} ${Errors}
+            open:
             MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Rill is open. Close its windows, then choose Retry." /SD IDCANCEL IDRETRY retry
             SetErrorLevel 2
             Abort "Rill was not removed."
