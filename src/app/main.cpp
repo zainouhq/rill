@@ -17,7 +17,6 @@
 #include <QTimer>
 #include <QtQml>
 #include <QtQml/qqmlextensionplugin.h>
-#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <optional>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -39,6 +38,7 @@
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
+#include "reader/WebEngineStart.h"
 
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
@@ -116,7 +116,7 @@ int main(int argc, char* argv[]) {
     if (headless) qputenv("QT_QPA_PLATFORM", "offscreen");
 #endif
     rill::OfflineImageCache::registerScheme();
-    QtWebEngineQuick::initialize();
+    rill::startWebEngine();
     QGuiApplication app(argc, argv);
     QCoreApplication::setApplicationName("rill");
     QCoreApplication::setApplicationVersion(rill::version());

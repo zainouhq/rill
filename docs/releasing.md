@@ -24,6 +24,15 @@ run's commit is the tag's, unpack the artifact and run `sha256sum -c SHA256SUMS`
 `scripts/verify-downloads.sh DIR` repeats the checks on the unpacked files. Offer the
 whole set, licenses and `SHA256SUMS` included.
 
+The Forgejo workflow **macOS download** does the same for the Mac, on tags and on manual runs. It
+uploads the `Rill-macos-universal` artifact, a DMG for Apple silicon and Intel with
+`SHA256SUMS-macos`, only after Apple notarized the DMG and the app in it passed its checks. Check
+the commit and the checksum as above. The runner's Mac needs someone logged in, the Zainou Developer
+ID certificate, which expires on 2028-01-22, and the `zainou-notary` credentials. The [build
+instructions](building.md#macos-download) describe both. Before tagging, check for a newer OpenSSL
+3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMG on a
+Mac that has never run Rill.
+
 The only refspecs passed to an atomic push are
 
 - `refs/heads/master:refs/heads/master`

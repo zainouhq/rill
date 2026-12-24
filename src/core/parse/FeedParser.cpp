@@ -343,15 +343,7 @@ public:
 // which the XML reader would otherwise reject outright.
 std::optional<QString> decodeWithCharset(const QByteArray& xml, const QByteArray& charset) {
     if (xml.startsWith("\xFF\xFE") || xml.startsWith("\xFE\xFF")) return std::nullopt;
-    // Leave declared encodings to the XML reader except for Windows code pages
-    // that may only be available through the operating system.
-    static const QRegularExpression declaredEncoding(R"(^<\?xml[^>]*\sencoding\s*=\s*(?:["']((?:windows-|cp)125[0-8])["'])?)",
-                                                     QRegularExpression::CaseInsensitiveOption);
-    const auto declaration = declaredEncoding.match(QString::fromLatin1(xml.left(256)));
-    if (declaration.hasMatch()) {
-        if (declaration.hasCaptured(1)) return HtmlText::decodeCharset(xml, declaration.captured(1).toLatin1());
-        return std::nullopt;
-    }
+    if (const QByteArray declared = HtmlText::xmlEncoding(xml); !declared.isEmpty()) return HtmlText::decodeXml(xml, declared);
     if (!charset.isEmpty())
         if (auto decoded = HtmlText::decodeCharset(xml, charset)) return decoded;
     QStringDecoder utf8(QStringDecoder::Utf8);

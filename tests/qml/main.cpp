@@ -30,7 +30,6 @@
 #include <QTimeZone>
 #include <QtQml>
 #include <QtQml/qqmlextensionplugin.h>
-#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QPointer>
@@ -45,6 +44,7 @@
 #include "AppController.h"
 #include "Providers.h"
 #include "Settings.h"
+#include "reader/WebEngineStart.h"
 
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
@@ -812,7 +812,7 @@ private:
 
 int main(int argc, char** argv) {
     rill::OfflineImageCache::registerScheme();
-    QtWebEngineQuick::initialize();
+    rill::startWebEngine();
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName("rill-qml-tests");
 

@@ -5,6 +5,10 @@
 #include <QStringDecoder>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#elif defined(Q_OS_MACOS)
+#include <QScopeGuard>
+#include <cerrno>
+#include <iconv.h>
 #endif
 
 namespace rill::HtmlText {
@@ -218,6 +222,42 @@ QString stripMarkup(const QString& html, bool titleTagsOnly) {
     return out;
 }
 
+#ifdef Q_OS_MACOS
+// Qt's own macOS builds, unlike Homebrew's, come without ICU and know few encodings. macOS knows the rest.
+std::optional<QString> decodeWithSystem(const QByteArray& bytes, const QByteArray& charset) {
+    if (charset.isEmpty()) return std::nullopt;            // iconv would take the locale's
+    // Pages mean the larger Windows sets by these names, as browsers know. Apple's iconv takes them literally or not
+    // at all: its Shift_JIS turns "~" in a link into an overline.
+    static const QHash<QByteArray, const char*> names{
+        {"shift_jis", "CP932"}, {"shift-jis", "CP932"}, {"sjis", "CP932"}, {"x-sjis", "CP932"}, {"ms_kanji", "CP932"},
+        {"euc-jp", "eucJP-ms"}, {"x-euc-jp", "eucJP-ms"},
+        {"gb2312", "GB18030"}, {"gbk", "GB18030"}, {"x-gbk", "GB18030"},
+        {"euc-kr", "CP949"}, {"ks_c_5601-1987", "CP949"}, {"windows-949", "CP949"},
+        {"iso-8859-8-i", "ISO-8859-8"},
+    };
+    const iconv_t converter = iconv_open("UTF-16LE", names.value(charset.toLower(), charset.constData()));
+    if (converter == iconv_t(-1)) return std::nullopt;
+    const auto close = qScopeGuard([&] { iconv_close(converter); });
+    QString text;
+    char16_t buffer[4096];
+    char* in = const_cast<char*>(bytes.constData());
+    size_t left = size_t(bytes.size());
+    while (left > 0) {
+        char* out = reinterpret_cast<char*>(buffer);
+        size_t room = sizeof buffer;
+        const bool stopped = iconv(converter, &in, &left, &out, &room) == size_t(-1);
+        const int error = errno;
+        text += QStringView(buffer, qsizetype((sizeof buffer - room) / sizeof *buffer));
+        if (!stopped || error == E2BIG) continue;
+        text += QChar(QChar::ReplacementCharacter);        // one bad byte must not cost the whole text
+        if (error != EILSEQ) break;                        // the text ends inside a character
+        ++in;
+        --left;
+    }
+    return text;
+}
+#endif
+
 } // namespace
 
 std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& charset) {
@@ -239,7 +279,11 @@ std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& 
     }
 #endif
     if (QStringDecoder decoder(charset); decoder.isValid()) return QString(decoder(bytes));
+#ifdef Q_OS_MACOS
+    return decodeWithSystem(bytes, charset);
+#else
     return std::nullopt;
+#endif
 }
 
 // Browsers' order: a byte order mark, then the Content-Type charset, then a <meta> declaration.
@@ -247,7 +291,23 @@ QString decode(const QByteArray& bytes, const QByteArray& charset) {
     if (!charset.isEmpty() && !QStringConverter::encodingForData(bytes))
         if (auto text = decodeCharset(bytes, charset)) return *text;
     QStringDecoder decoder = QStringDecoder::decoderForHtml(bytes);
-    return decoder.isValid() ? QString(decoder.decode(bytes)) : QString::fromUtf8(bytes);
+    if (decoder.isValid()) return decoder.decode(bytes);
+    // The page names an encoding that Qt doesn't know.
+    static const QRegularExpression declared(R"(<meta\s[^>]*?charset\s*=\s*["']?\s*([^\s"'/>;]+))",
+                                             QRegularExpression::CaseInsensitiveOption);
+    const auto name = declared.match(QString::fromLatin1(bytes.left(1024))).captured(1).toLatin1();
+    return decodeCharset(bytes, name).value_or(QString::fromUtf8(bytes));
+}
+
+QByteArray xmlEncoding(const QByteArray& xml) {
+    static const QRegularExpression declaration(R"(^<\?xml[^>]*\sencoding\s*=\s*["']([^"']+)["'])",
+                                                QRegularExpression::CaseInsensitiveOption);
+    return declaration.match(QString::fromLatin1(xml.left(256))).captured(1).toLatin1();
+}
+
+std::optional<QString> decodeXml(const QByteArray& xml, const QByteArray& encoding) {
+    if (QStringDecoder(encoding).isValid()) return std::nullopt;
+    return decodeCharset(xml, encoding);
 }
 
 QString baseHref(const QString& html) {

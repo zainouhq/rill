@@ -448,6 +448,32 @@ second line</summary></entry>
         QVERIFY2(r.ok, qPrintable(r.error));
         QCOMPARE(r.feed.title, QStringLiteral("Привет"));
     }
+#ifndef Q_OS_WIN
+    void declaredLegacyEncodings_data() {
+        QTest::addColumn<QByteArray>("title");
+        QTest::addColumn<QString>("text");
+        QTest::newRow("koi8-r") << QByteArray("\xf0\xd2\xc9\xd7\xc5\xd4") << QStringLiteral("Привет");
+        QTest::newRow("Shift_JIS") << QByteArray("\x93\xfa\x96{") << QStringLiteral("日本");
+        QTest::newRow("EUC-KR") << QByteArray("\xc7\xd1\xb1\xdb") << QStringLiteral("한글");
+        QTest::newRow("GB2312") << QByteArray("\xd6\xd0\xce\xc4") << QStringLiteral("中文");
+        QTest::newRow("ISO-8859-2") << QByteArray("\xb9koda") << QStringLiteral("škoda");
+    }
+    void declaredLegacyEncodings() {
+        QFETCH(QByteArray, title);
+        QFETCH(QString, text);
+        const QByteArray xml = QByteArray("<?xml version=\"1.0\" encoding=\"") + QTest::currentDataTag()
+            + "\"?><rss version=\"2.0\"><channel><title>" + title + "</title></channel></rss>";
+        const auto r = FeedParser::parse(xml, QUrl("https://e.com/f"), "UTF-8");
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.title, text);
+    }
+#endif
+    void unknownDeclaredEncodingIsAnError() {
+        const auto r = FeedParser::parse("<?xml version=\"1.0\" encoding=\"no-such\"?><rss><channel><title>T</title></channel></rss>",
+                                         QUrl("https://e.com/f"));
+        QVERIFY(!r.ok);
+        QVERIFY(!r.error.isEmpty());
+    }
     void oversizedDatesAreRejectedQuickly() {
         // A feed-controlled "date" must not drive the RFC 822 regex into heavy backtracking.
         QElapsedTimer t; t.start();

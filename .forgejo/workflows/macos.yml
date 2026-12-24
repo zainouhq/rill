@@ -1,0 +1,29 @@
+name: macOS download
+
+# Not on every push: this uses the maintainer's Mac and has Apple notarize the result.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  dmg:
+    runs-on: macos
+    timeout-minutes: 120
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check that a release tag names this version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: grep -qxF "project(rill VERSION ${GITHUB_REF_NAME#v} LANGUAGES CXX)" CMakeLists.txt
+      - name: Build, sign, notarize and check
+        env:
+          SIGN_IDENTITY: 'Developer ID Application: Zainou s. r. o. (GVHT3UBJT7)'
+          NOTARY_PROFILE: zainou-notary
+        run: scripts/macos-release.sh
+      - uses: https://data.forgejo.org/forgejo/upload-artifact@16871d9e8cfcf27ff31822cac382bbb5450f1e1e # v4
+        with:
+          name: Rill-macos-universal
+          path: build/macos/dist/
+          if-no-files-found: error

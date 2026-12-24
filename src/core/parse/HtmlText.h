@@ -10,6 +10,10 @@ using LinkVisitor = std::function<bool(const Link&)>;
 // Decode a named HTTP or XML charset, leaving unknown encodings to the caller.
 std::optional<QString> decodeCharset(const QByteArray& bytes, const QByteArray& charset);
 QString decode(const QByteArray& bytes, const QByteArray& charset);
+// The encoding named by an XML declaration, or empty.
+QByteArray xmlEncoding(const QByteArray& xml);
+// Decode XML in an encoding that Qt, and so QXmlStreamReader, doesn't know. The reader handles and checks the rest.
+std::optional<QString> decodeXml(const QByteArray& xml, const QByteArray& encoding);
 // Inspect link elements without loading a page or executing its scripts.
 QString baseHref(const QString& html);
 // Return false from the visitor to stop scanning without retaining the rest of the page's links.

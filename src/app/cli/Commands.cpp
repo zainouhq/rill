@@ -9,6 +9,7 @@
 #include "Url.h"
 #include "Version.h"
 #include "reader/ReaderExtractor.h"
+#include "reader/WebEngineStart.h"
 #include "sources/FeedDiscovery.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -27,7 +28,6 @@
 #include <QSaveFile>
 #include <QThread>
 #include <QTimer>
-#include <QtWebEngineQuick/qtwebenginequickglobal.h>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -771,7 +771,7 @@ int runWrite(const Action& a, char* program) {
     // The bundle ships only the Cocoa platform. Do not turn this run into a foreground app.
     qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
 #endif
-    QtWebEngineQuick::initialize();   // extraction runs Readability in a hidden page
+    rill::startWebEngine();   // extraction runs Readability in a hidden page
     static int argc = 1;
     static char* argv[] = {program, nullptr};
     QGuiApplication app(argc, argv);

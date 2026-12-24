@@ -59,6 +59,15 @@ private slots:
             QCOMPARE(leaf.feeds.first().xmlUrl, root.title == "Other" ? "https://two.example/rss" : "https://one.example/rss");
         }
     }
+#ifndef Q_OS_WIN
+    void legacyEncoding() {
+        OpmlDocument doc;
+        QString error;
+        QVERIFY2(Opml::parse("<?xml version=\"1.0\" encoding=\"koi8-r\"?><opml version=\"2.0\"><head><title>"
+                             "\xf0\xd2\xc9\xd7\xc5\xd4</title></head><body/></opml>", doc, &error), qPrintable(error));
+        QCOMPARE(doc.title, QStringLiteral("Привет"));
+    }
+#endif
     void rejectsNonOpml() {
         OpmlDocument doc; QString err;
         QVERIFY(!Opml::parse("<rss/>", doc, &err));

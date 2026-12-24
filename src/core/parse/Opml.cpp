@@ -1,4 +1,5 @@
 #include "Opml.h"
+#include "HtmlText.h"
 #include "Types.h"
 #include <QXmlStreamReader>
 #include <QXmlStreamWriter>
@@ -49,7 +50,9 @@ void readOutlines(QXmlStreamReader& r, QList<OpmlFeed>& feeds, QList<OpmlFolder>
 }
 
 bool Opml::parse(const QByteArray& data, OpmlDocument& out, QString* error) {
-    QXmlStreamReader r(data);
+    QXmlStreamReader r;
+    if (const auto decoded = HtmlText::decodeXml(data, HtmlText::xmlEncoding(data))) r.addData(*decoded);
+    else r.addData(data);
     if (!r.readNextStartElement() || r.name() != QLatin1String("opml")) {
         if (error) *error = "Not an OPML document";
         return false;

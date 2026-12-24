@@ -36,12 +36,18 @@ if(APPLE)
     # A Rill.app bundle: identity, Retina rendering, the icon, and the licences in Resources (there is no
     # /usr/share/licenses to put them in).
     set(_macos ${CMAKE_SOURCE_DIR}/data/macos)
-    set(_bundled ${_macos}/rill.icns ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/third_party/readability/LICENSE.md)
+    set(_qt_licenses ${CMAKE_SOURCE_DIR}/third_party/qt/NOTICE.txt
+        ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-LGPL-3.txt ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-GPL-3.txt)
+    set(_bundled ${_macos}/rill.icns ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/third_party/readability/LICENSE.md
+        ${CMAKE_SOURCE_DIR}/third_party/openssl/LICENSE.txt ${_qt_licenses})
     target_sources(rill PRIVATE ${_bundled})
     set_source_files_properties(${_macos}/rill.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/LICENSE PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/readability/LICENSE.md
                                 PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/Readability)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/openssl/LICENSE.txt
+                                PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/OpenSSL)
+    set_source_files_properties(${_qt_licenses} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/Qt)
     set_target_properties(rill PROPERTIES
         MACOSX_BUNDLE TRUE
         OUTPUT_NAME Rill
