@@ -33,7 +33,7 @@ On other systems, download Rill from [downloads.zainou.com](https://downloads.za
 | --- | --- | --- |
 | Omarchy, Arch Linux | `makepkg -si`, as above | Rill is made for these |
 | Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
-| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | For Apple silicon and Intel, notarized by Apple. It [updates itself](docs/settings-and-data.md#updates). Not yet fully checked by hand |
+| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | For Apple silicon and Intel, notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
 | Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64) | Not yet fully checked by hand |
 
 ## First steps
