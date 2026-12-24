@@ -44,8 +44,9 @@ cleanup() {
     rm -rf "$work"
 }
 trap cleanup EXIT
-answer=$(curl -sSL --retry 3 -o "$work/SHA256SUMS" -w '%{http_code} %{url_effective}' "$releases/latest/SHA256SUMS") ||
-    unreachable "cannot reach $releases"
+answer=$(curl -sSL --retry 3 -o "$work/SHA256SUMS" -w '%{http_code} %{url_effective}' "$releases/latest/SHA256SUMS") || true
+# 000: no answer. With --retry, macOS's curl reports that as a success.
+case $answer in 000*) unreachable "cannot reach $releases" ;; esac
 if [ "${answer%% *}" = 404 ]; then
     echo "update-patch: no version is published, so there is no patch to make"
     exit 0
