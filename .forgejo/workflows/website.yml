@@ -1,0 +1,57 @@
+name: Website
+
+# Publishes website/ to rill.zainou.com. Merging a website change makes it public.
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'website/**'
+      - '.forgejo/workflows/website.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: rill-website
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # A manual run can name any branch. Only master may go live.
+    if: github.ref == 'refs/heads/master'
+    runs-on: linux-amd64
+    container:
+      image: docker.io/library/node:26-bookworm@sha256:46b1474ea201f33d5e7e48161021d9951de265d886ec0e638ebfb430ac3e84be
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - name: Check that the Cloudflare secrets are set
+        working-directory: /
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          HAS_ACCOUNT: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != true ] || [ "$HAS_ACCOUNT" != true ]; then
+            echo "::error::Add CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID in Settings → Actions → Secrets."
+            exit 1
+          fi
+      - uses: https://data.forgejo.org/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check the page
+        run: node check.mjs
+      - name: Install
+        run: |
+          npm install --global --no-fund --no-audit pnpm@12.30.1
+          pnpm install --frozen-lockfile
+      - name: Deploy
+        id: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: pnpm exec wrangler deploy --message "Rill $GITHUB_SHA"
+      - name: Check the live site
+        # A deployment can fail after the new version is already public.
+        if: ${{ !cancelled() && steps.deploy.outcome != 'skipped' }}
+        run: node check.mjs https://rill.zainou.com
