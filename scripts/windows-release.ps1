@@ -19,6 +19,10 @@ function Invoke-Checked([string]$Program) {
     if ($LASTEXITCODE) { Fail "$Program failed with exit code $LASTEXITCODE" }
 }
 
+# Windows shows no windows on a locked screen, and the QML tests would wait for theirs.
+$session = (Get-Process -Id $PID).SessionId
+if (Get-Process LogonUI -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $session }) { Fail 'unlock the screen first' }
+
 . "$PSScriptRoot\windows-compiler.ps1"
 if (Test-Path $build) { Remove-Item -Recurse -Force $build }
 & "$PSScriptRoot\windows-tools.ps1" $tools

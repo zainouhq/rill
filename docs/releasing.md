@@ -33,10 +33,10 @@ instructions](building.md#macos-download) describe both. Before tagging, check f
 3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMG on a
 Mac that has never run Rill.
 
-The Forgejo workflow **Windows download** needs a runner with the label `windows` on a computer where someone is
-logged in. It uploads the `Rill-windows-x64` artifact, an installer with `SHA256SUMS-windows`, only after the tests
-passed and the installer was tried. Without a runner, run `scripts/windows-release.ps1` on a clean checkout of the
-tag and take `build\windows\dist`. See the [build instructions](building.md#windows-download).
+The Forgejo workflow **Windows download** does the same for Windows, on tags and on manual runs. It uploads the
+`Rill-windows-x64` artifact, an installer with `SHA256SUMS-windows`, only after the tests passed and the installer
+was tried. The runner's PC, with the label `windows`, needs someone logged in and the screen unlocked for the whole
+run, because the tests open windows. The [build instructions](building.md#windows-download) say what it needs.
 
 The Windows download is not signed yet, so SmartScreen warns about it, and Smart App Control, where it is on,
 blocks it. To sign it, set the variable `RILL_WINDOWS_SIGN` in the repository's Actions settings to the
