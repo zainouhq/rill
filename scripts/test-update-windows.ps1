@@ -73,9 +73,9 @@ function Wait-Updated {
     Wait-Until 'the swap' { (Test-Path "$folder\app") -and -not (Test-Path "$folder\new") -and -not (Test-Path "$folder\old") } 40
     if ((Get-Version) -ne $new) { Fail "the installed version is $(Get-Version)" }
     if ((Get-ItemProperty $entry).DisplayVersion -ne $new) { Fail 'Settings > Apps shows the old version' }
-    $files = { param($at) Get-ChildItem $at -Recurse -File -Exclude uninstall-rill.exe | ForEach-Object { $_.FullName.Substring($at.Length) + ' ' + (Get-FileHash $_.FullName).Hash } }
+    $files = { param($at) Get-ChildItem $at -Recurse -File | ForEach-Object { $_.FullName.Substring($at.Length) + ' ' + (Get-FileHash $_.FullName).Hash } }
     if (Compare-Object (& $files "$work\stage-$new") (& $files "$folder\app")) { Fail 'the installed files are not those of the new version' }
-    if ((Get-FileHash "$folder\uninstall-rill.exe").Hash -ne (Get-FileHash "$folder\app\uninstall-rill.exe").Hash) { Fail 'the uninstaller is the old one' }
+    if ((Get-Item "$folder\uninstall-rill.exe").VersionInfo.ProductVersion -ne $new) { Fail 'the uninstaller is the old one' }
 }
 
 Add-Type @'
@@ -212,10 +212,8 @@ try {
     'Restarted into the new version'
 
     # Uninstalling refuses while Rill is open, and leaves the library.
-    foreach ($at in $folder, "$folder\app") {
-        $removed = Start-Process "$at\uninstall-rill.exe" "/S _?=$at" -Wait -PassThru
-        if (-not $removed.ExitCode -or -not (Test-Path $app)) { Fail "$at\uninstall-rill.exe does not notice an open Rill" }
-    }
+    $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru
+    if (-not $removed.ExitCode -or -not (Test-Path $app)) { Fail 'uninstalled an open Rill' }
     Close-Rill $rill
     Wait-Updated
     $removed = Start-Process "$folder\uninstall-rill.exe" "/S _?=$folder" -Wait -PassThru

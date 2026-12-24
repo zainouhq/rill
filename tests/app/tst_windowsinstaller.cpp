@@ -1,4 +1,5 @@
 #include "Version.h"
+#include "update/OpenMark.h"
 #include "update/WindowsInstaller.h"
 #include <QDir>
 #include <QElapsedTimer>
@@ -124,20 +125,24 @@ private slots:
     void bringsItsUninstaller() {
         place("new", "99.0.0");
         write(folder + "/uninstall-rill.exe", "old");
-        write(folder + "/new/uninstall-rill.exe", "new");
+        write(folder + "/new/uninstaller", "new");
         QCOMPARE(swap(), 0);
         QCOMPARE(read(folder + "/uninstall-rill.exe"), "new");
+        QVERIFY(!QFileInfo::exists(folder + "/app/uninstaller"));
     }
     void swapsOneAtATime() {
         place("new", "99.0.0");
-        QProcess first, second;
-        const QStringList arguments{"0", QDir::toNativeSeparators(folder), "new", "99.0.0"};
-        first.start(RILL_SWAP, arguments);
-        second.start(RILL_SWAP, arguments);
-        QVERIFY(first.waitForFinished() && second.waitForFinished());
-        QCOMPARE(first.exitCode() + second.exitCode(), 1);     // one had nothing left to do
+        const HANDLE turn = CreateMutexW(nullptr, TRUE, (openMark(QDir::toNativeSeparators(folder).toStdWString()) + L"|swap").c_str());
+        QProcess second;
+        second.start(RILL_SWAP, {"0", QDir::toNativeSeparators(folder), "new", "99.0.0"});
+        QVERIFY(second.waitForStarted());
+        QVERIFY(!second.waitForFinished(3000));
+        QCOMPARE(version("app"), rill::version());
+        ReleaseMutex(turn);
+        CloseHandle(turn);
+        QVERIFY(second.waitForFinished());
+        QCOMPARE(second.exitCode(), 0);
         QCOMPARE(version("app"), "99.0.0");
-        QVERIFY(!QFileInfo::exists(folder + "/old"));
     }
     // Rill quits and swaps its update in while the installer waits for that.
     void theInstallerKeepsItsOwnVersion() {
@@ -151,14 +156,15 @@ private slots:
         QCOMPARE(QDir(folder).entryList(QDir::Dirs | QDir::NoDotAndDotDot), QStringList{"app"});
     }
     void restarts_data() {
-        QTest::addColumn<bool>("works");
-        QTest::newRow("into the new version") << true;
-        QTest::newRow("into the old one if the new one does not start") << false;
+        QTest::addColumn<QString>("prepared");
+        QTest::newRow("into the new version") << "99.0.0";
+        QTest::newRow("into the old one if the new one does not start") << "broken";
+        QTest::newRow("into the old one if the new one does not answer") << "silent";
     }
     void restarts() {
-        QFETCH(bool, works);
-        place("new", "99.0.0");
-        if (!works) {
+        QFETCH(QString, prepared);
+        place("new", prepared);
+        if (prepared == u"broken") {
             QVERIFY(QFile::remove(folder + "/new/bin/rill.exe"));
             write(folder + "/new/bin/rill.exe", "not a program");
         }
@@ -166,7 +172,7 @@ private slots:
         const QString opened = folder + "/app/bin/opened.txt";
         QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(opened), 20000);
         QCOMPARE(read(opened), "--db\nC:\\my library.db");
-        QCOMPARE(version("app"), works ? "99.0.0" : rill::version());
+        QCOMPARE(version("app"), prepared == u"99.0.0" ? prepared : rill::version());
     }
     void finishesASwapThatWasCutOff() {
         QVERIFY(QDir().rename(folder + "/app", folder + "/old"));

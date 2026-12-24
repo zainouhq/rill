@@ -66,7 +66,7 @@ one version before you tag the next. A tag's build fails if downloads.zainou.com
 Installed copies also rely on the following. Changing any of them leaves people on the version they have: the
 address, the file names of the AppImage, the DMG, the Windows installer and the patches, `Rill.app` at the top of
 the DMG, the installer's options `/S /PREPARE` and the `part\bin\rill.exe` that they make beside it, the
-names `rill.exe` and `QtWebEngineProcess.exe` in that `bin`, `uninstall-rill.exe` beside `bin`, what
+names `rill.exe` and `QtWebEngineProcess.exe` in that `bin`, `uninstaller` beside `bin`, what
 `rill --version` prints, the bundle identifier and the team that signs the Mac app.
 
 ## What the mirror pushes

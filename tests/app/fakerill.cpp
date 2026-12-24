@@ -20,6 +20,7 @@ int main(int argc, char* argv[]) {
     const QStringList arguments = app.arguments().sliced(1);
     const QString here = QCoreApplication::applicationDirPath(), version = read(here + "/version.txt");
     if (arguments == QStringList{"--version"}) {
+        if (version == u"silent") QThread::sleep(30);
         QTextStream(stdout) << "rill " << version << '\n';
         return 0;
     }

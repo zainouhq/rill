@@ -56,11 +56,21 @@ VIAddVersionKey LegalCopyright "Copyright (c) 2026 Peter Baricic. MIT License."
 Var Prepare
 Var Folder       ; its name without the path
 Var Target       ; where the files go
+Var First        ; 1 if there was no installation yet
 
 !macro StopWith MESSAGE
     SetErrorLevel 2
     MessageBox MB_OK|MB_ICONSTOP "${MESSAGE}" /SD IDOK
     Abort "${MESSAGE}"
+!macroend
+
+; Two at once would change the same folder. Windows frees the name when this one closes.
+!macro OneAtATime
+    System::Call 'kernel32::CreateMutex(p 0, i 0, t "Rill setup") p .r0 ?e'
+    Pop $0
+    ${If} $0 = 183      ; ERROR_ALREADY_EXISTS
+        !insertmacro StopWith "Rill's setup is already open."
+    ${EndIf}
 !macroend
 
 Function .onInit
@@ -73,7 +83,22 @@ Function .onInit
         StrCpy $INSTDIR "$EXEDIR\part"
     ${EndIf}
     ${GetFileName} "$INSTDIR" $Folder
+    ${If} $Prepare = 0
+        !insertmacro OneAtATime
+    ${EndIf}
 FunctionEnd
+
+; Leaves an installation as it was, and of a first attempt only what Windows does not let go of. The uninstaller
+; marks that as Rill's for the next attempt.
+!macro Undo
+    SetOutPath "$TEMP"
+    RMDir /r "$INSTDIR\setup"
+    ${If} $First = 1
+    ${AndIfNot} ${FileExists} "$INSTDIR\setup\*.*"
+        Delete "$INSTDIR\uninstall-rill.exe"
+        RMDir "$INSTDIR"
+    ${EndIf}
+!macroend
 
 Section
     ${If} $Prepare = 1
@@ -87,6 +112,15 @@ Section
                 !insertmacro StopWith "$INSTDIR contains something other than Rill."
             ${EndIf}
         ${EndIf}
+        ReadRegStr $0 HKCU "${APPS}\$Folder" "InstallLocation"
+        ${If} $0 != "$INSTDIR"
+        ${AndIf} ${FileExists} "$0\uninstall-rill.exe"
+            !insertmacro StopWith "Rill is already installed in $0. Remove it there first."
+        ${EndIf}
+        StrCpy $First 1
+        ${If} ${FileExists} "$INSTDIR\uninstall-rill.exe"
+            StrCpy $First 0
+        ${EndIf}
         ; First, so that an installation that is cut off can be repeated and removed.
         SetOutPath "$INSTDIR"
         WriteUninstaller "$INSTDIR\uninstall-rill.exe"
@@ -98,10 +132,10 @@ Section
     SetOutPath "$Target"
     ClearErrors
     File /r "${STAGE}\*"
-    WriteUninstaller "$Target\uninstall-rill.exe"      ; rill-swap puts it in place, so that updates bring theirs
+    ; rill-swap moves it into place, so that updates bring theirs. Not a program here: it would remove what is beside it.
+    WriteUninstaller "$Target\uninstaller"
     ${If} ${Errors}
-        SetOutPath "$TEMP"
-        RMDir /r "$INSTDIR\setup"
+        !insertmacro Undo
         !insertmacro StopWith "Windows could not write all files of Rill."
     ${EndIf}
     ${If} $Prepare = 1
@@ -120,10 +154,7 @@ Section
         MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Rill is open. Close its windows, then choose Retry." /SD IDCANCEL IDRETRY retry
     ${EndIf}
     ${If} $0 <> 0
-        RMDir /r "$INSTDIR\setup"
-        ${IfNot} ${FileExists} "$INSTDIR\app\bin\rill.exe"
-            Delete "$INSTDIR\uninstall-rill.exe"
-        ${EndIf}
+        !insertmacro Undo
         !insertmacro StopWith "Rill was not installed. A file in $INSTDIR may be in use."
     ${EndIf}
 
@@ -143,10 +174,7 @@ Section
 SectionEnd
 
 Function un.onInit
-    ; The copy that each version brings is in app, one folder further down.
-    ${If} ${FileExists} "$INSTDIR\bin\rill.exe"
-        ${GetParent} "$INSTDIR" $INSTDIR
-    ${EndIf}
+    !insertmacro OneAtATime
 FunctionEnd
 
 !macro StopIfRunning PROGRAM
@@ -161,13 +189,14 @@ Section Uninstall
     ${GetFileName} "$INSTDIR" $Folder
     SetOutPath "$TEMP"
     ; Windows does not open a program for writing while it runs, and does not rename a folder with open files.
-    ; Then nothing has been deleted yet.
-    RMDir /r "$INSTDIR\old"
+    ; Then Rill has not been touched yet. It starts rill-swap before it ends, which may need old.
     retry:
     ClearErrors
-    !insertmacro StopIfRunning "$INSTDIR\update\rill-swap.exe"
     !insertmacro StopIfRunning "$INSTDIR\app\bin\rill.exe"
     !insertmacro StopIfRunning "$INSTDIR\app\bin\QtWebEngineProcess.exe"
+    !insertmacro StopIfRunning "$INSTDIR\update\rill-swap.exe"
+    RMDir /r "$INSTDIR\old"
+    ClearErrors
     ${If} ${FileExists} "$INSTDIR\app\*.*"
         Rename "$INSTDIR\app" "$INSTDIR\old"
         ${If} ${Errors}

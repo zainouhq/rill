@@ -57,6 +57,7 @@ $programs = @(Get-ChildItem $stage -Recurse -Include *.exe, *.dll)
 foreach ($file in $programs) {
     $needed = & dumpbin /nologo /dependents $file.FullName | ForEach-Object { $_.Trim() } |
         Where-Object { $_ -match '^(Qt6|msvcp|vcruntime|concrt|vccorlib|vcomp).*\.dll$' }
+    if ($needed -and $file.Name -eq 'rill-swap.exe') { Fail "rill-swap.exe runs outside this folder, but needs $needed" }
     foreach ($library in $needed) {
         if (-not (Test-Path "$stage\bin\$library")) { Fail "$($file.Name) needs $library, which is not in the build" }
     }
