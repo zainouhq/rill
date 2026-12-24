@@ -14,6 +14,12 @@ Item {
     readonly property bool solid: focused && Style.desktop.macOS
     readonly property color secondary: solid ? "white" : Style.readable(Theme.lightForeground, surface)
     readonly property color accent: solid ? "white" : Style.readable(Theme.accent, surface, 3)
+    // Read stories recede: every line of text fades to the same gray, and the pictures dim with it.
+    property real readness: model.isRead ? 1 : 0
+    Behavior on readness { NumberAnimation { duration: Style.d(Style.markRead); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
+    readonly property color readInk: Style.faded(solid ? "white" : Theme.foreground, surface)
+    readonly property real pictureOpacity: 1 - 0.45 * readness
+    function ink(color: color): color { return readness > 0 ? Style.mix(color, readInk, readness) : color }
     property real offset: 0                                  // current horizontal displacement of the content
     property bool wheelActive: false                         // true while a horizontal wheel/trackpad swipe is in flight
     readonly property real revealProgress: Math.min(1, Math.abs(offset) / Style.swipeThreshold())
@@ -97,20 +103,11 @@ Item {
             radius: Style.desktop.windows ? width / 2 : 0
         }
 
-        Rectangle {
-            objectName: "unreadDot"
-            width: 6; height: width; radius: width / 2; x: 13
-            y: feedIcon.y + Math.round((feedIcon.height - height) / 2)
-            color: row.accent
-            opacity: row.model.isRead ? 0 : 1
-            scale: row.model.isRead ? 0.4 : 1
-            Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
-            Behavior on scale { NumberAnimation { duration: Style.d(Style.dot); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear } }
-        }
         FeedIcon {
             id: feedIcon
             objectName: "storyFeedIcon"
-            x: 26
+            x: 16
+            opacity: row.pictureOpacity
             y: Style.compactList ? Math.round((row.height - height) / 2) : details.y + 2
             path: row.model.iconPath || ""
             surface: row.surface
@@ -121,6 +118,7 @@ Item {
             objectName: "storyThumbnail"
             anchors { right: parent.right; rightMargin: 18; verticalCenter: parent.verticalCenter }
             width: 64; height: width
+            opacity: row.pictureOpacity
             visible: ready
             readonly property bool allowed: Style.desktop.macOS && !Style.compactList && row.visible && row.width >= Style.fit(300)
                                              && App.settings.storyThumbnails && App.settings.remoteImages
@@ -160,7 +158,7 @@ Item {
                     objectName: "storySource"
                     width: Math.max(0, (hiddenTag.visible ? hiddenTag.x : star.x) - 6)
                     text: row.model.feedTitle || ""
-                    color: row.focused && !row.solid ? Style.readable(Theme.accent, row.surface) : row.secondary
+                    color: row.ink(row.focused && !row.solid ? Style.readable(Theme.accent, row.surface) : row.secondary)
                     elide: Text.ElideRight
                 }
                 // Shown only while Settings lists hidden articles.
@@ -177,7 +175,7 @@ Item {
                     leftPadding: eye.width + (compact ? 0 : 4)
                     width: compact ? eye.width : implicitWidth
                     font: Style.desktop.metadata.font
-                    color: row.secondary
+                    color: row.ink(row.secondary)
                     Icon { id: eye; anchors.verticalCenter: parent.verticalCenter; source: Icons.eyeSlash; size: 14; color: hiddenTag.color }
                 }
                 Icon {
@@ -188,14 +186,14 @@ Item {
                     size: Math.min(20, Style.fit(14))
                     color: row.solid ? "white" : Style.readable(Theme.yellow, row.surface, 3)
                     opacity: row.model.isStarred ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: Style.d(Style.dot) } }
+                    Behavior on opacity { NumberAnimation { duration: Style.d(Style.markRead) } }
                 }
                 MetadataText {
                     id: stamp
                     objectName: "storyTime"
                     anchors.right: parent.right
                     text: Style.relativeTime(row.model.publishedAt)
-                    color: row.secondary
+                    color: row.ink(row.secondary)
                 }
             }
             // Only the escaped search result can carry markup. Keep matched words
@@ -207,7 +205,7 @@ Item {
                 width: parent.width
                 text: row.model.highlightedTitle || row.model.title || ""
                 textFormat: row.model.highlightedTitle ? Text.StyledText : Text.PlainText
-                color: row.solid ? "white" : Style.readable(row.model.isRead ? Theme.foreground : Theme.brightForeground, row.surface)
+                color: row.ink(row.solid ? "white" : Style.readable(Theme.brightForeground, row.surface))
                 font.family: Style.desktop.uiFamily
                 font.pixelSize: Style.desktop.title.font.pixelSize
                 font.weight: row.model.highlightedTitle && text.includes("<b>") ? Font.Normal
@@ -233,7 +231,7 @@ Item {
                          && title.height + details.spacing + implicitHeight <= details.bodyHeight
                 text: row.model.summary || ""
                 textFormat: Text.PlainText
-                color: row.secondary
+                color: row.ink(row.secondary)
                 font: Style.desktop.label.font
                 elide: Text.ElideRight
                 maximumLineCount: 1
