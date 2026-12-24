@@ -9,6 +9,7 @@ qt_add_library(rillapp STATIC
     Providers.h
     Settings.h Settings.cpp
     LibraryPath.h SingleInstance.h SingleInstance.cpp
+    update/Installer.h update/Updater.h update/Updater.cpp
 )
 if(WIN32)
     target_sources(rillapp PRIVATE SingleInstanceWindows.cpp)
@@ -17,7 +18,7 @@ else()
     target_sources(rillapp PRIVATE SingleInstanceUnix.cpp)
 endif()
 target_include_directories(rillapp PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(rillapp PUBLIC rillcore rilltheme rillreader Qt6::Gui Qt6::Network)
+target_link_libraries(rillapp PUBLIC rillcore rilltheme rillreader Qt6::Gui Qt6::Network Qt6::Concurrent)
 
 add_subdirectory(qml)
 
@@ -32,6 +33,22 @@ elseif(APPLE)
 endif()
 rill_add_reader_resources(rill)
 
+# Only for the AppImage and the DMG. A package manager updates everything else.
+option(RILL_UPDATES "Let the AppImage or Rill.app update itself" OFF)
+if(RILL_UPDATES)
+    enable_language(C)
+    add_subdirectory(update)
+    target_link_libraries(rill PRIVATE rillupdate)
+    FetchContent_GetProperties(zstd)
+    FetchContent_GetProperties(monocypher)
+    set(_update_licenses ${zstd_SOURCE_DIR}/LICENSE ${monocypher_SOURCE_DIR}/LICENCE.md)
+    if(NOT APPLE)
+        include(GNUInstallDirs)
+        install(FILES ${zstd_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/zstd)
+        install(FILES ${monocypher_SOURCE_DIR}/LICENCE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/monocypher RENAME LICENSE)
+    endif()
+endif()
+
 if(APPLE)
     # A Rill.app bundle: identity, Retina rendering, the icon, and the licences in Resources (there is no
     # /usr/share/licenses to put them in).
@@ -39,7 +56,7 @@ if(APPLE)
     set(_qt_licenses ${CMAKE_SOURCE_DIR}/third_party/qt/NOTICE.txt
         ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-LGPL-3.txt ${CMAKE_SOURCE_DIR}/third_party/qt/LICENSE-GPL-3.txt)
     set(_bundled ${_macos}/rill.icns ${CMAKE_SOURCE_DIR}/LICENSE ${CMAKE_SOURCE_DIR}/third_party/readability/LICENSE.md
-        ${CMAKE_SOURCE_DIR}/third_party/openssl/LICENSE.txt ${_qt_licenses})
+        ${CMAKE_SOURCE_DIR}/third_party/openssl/LICENSE.txt ${_qt_licenses} ${_update_licenses})
     target_sources(rill PRIVATE ${_bundled})
     set_source_files_properties(${_macos}/rill.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/LICENSE PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses)
@@ -47,6 +64,10 @@ if(APPLE)
                                 PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/Readability)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/third_party/openssl/LICENSE.txt
                                 PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/OpenSSL)
+    if(RILL_UPDATES)
+        set_source_files_properties(${zstd_SOURCE_DIR}/LICENSE PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/zstd)
+        set_source_files_properties(${monocypher_SOURCE_DIR}/LICENCE.md PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/Monocypher)
+    endif()
     set_source_files_properties(${_qt_licenses} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/licenses/Qt)
     set_target_properties(rill PROPERTIES
         MACOSX_BUNDLE TRUE

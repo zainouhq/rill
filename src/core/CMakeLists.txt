@@ -30,7 +30,7 @@ qt_add_library(rillcore STATIC
     models/AccountsModel.h models/AccountsModel.cpp
 )
 target_include_directories(rillcore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_compile_definitions(rillcore PUBLIC RILL_VERSION="${PROJECT_VERSION}")
+target_compile_definitions(rillcore PRIVATE RILL_VERSION="${PROJECT_VERSION}")
 target_link_libraries(rillcore PUBLIC Qt6::Core Qt6::Network Qt6::Sql Qt6::Concurrent)
 if(WIN32)
     target_sources(rillcore PRIVATE WindowsFile.h WindowsUser.h sources/KeyringWindows.cpp)

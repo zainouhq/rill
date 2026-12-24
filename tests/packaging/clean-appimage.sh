@@ -26,6 +26,8 @@ useradd --create-home reader
 app=$(echo /check/downloads/Rill-*.AppImage)
 install -m755 "$app" /home/reader/
 app=/home/reader/${app##*/}
+# Test this file, not the published version that it would become.
+runuser -u reader -- sh -c 'mkdir -p ~/.config/rill && printf "[updates]\nautomatic=false\n" > ~/.config/rill/rill.conf'
 export APPIMAGE_EXTRACT_AND_RUN=1       # a container has no FUSE
 export NO_CLEANUP=1                     # a command that ends must not delete the files of the open window
 

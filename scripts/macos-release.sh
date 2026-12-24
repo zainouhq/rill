@@ -15,7 +15,7 @@ minimum=14.4
 
 rm -rf "$build"
 scripts/macos-qt.sh "$qt"
-flags="-DCMAKE_OSX_DEPLOYMENT_TARGET=$minimum '-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local'"
+flags="-DRILL_UPDATES=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=$minimum '-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local'"
 # This Qt lacks parts that Homebrew's has, so test with it. The QML tests open windows and take the keyboard, which
 # someone may be using on this Mac.
 make test TEST_DIR="$build/tests" QT_PREFIX="$qt" CMAKE_FLAGS="$flags" CTEST_FLAGS="--label-exclude qml"
@@ -57,7 +57,7 @@ notarized "Rill.app" --type execute "$app"
 xcrun stapler validate "$app"
 [ "$(plutil -extract LSMinimumSystemVersion raw "$app/Contents/Info.plist")" = "$minimum" ] ||
     fail "Rill.app does not say that it needs macOS $minimum"
-for license in LICENSE OpenSSL/LICENSE.txt Readability/LICENSE.md Qt/NOTICE.txt Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
+for license in LICENSE zstd/LICENSE Monocypher/LICENCE.md OpenSSL/LICENSE.txt Readability/LICENSE.md Qt/NOTICE.txt Qt/LICENSE-LGPL-3.txt Qt/LICENSE-GPL-3.txt; do
     [ -s "$app/Contents/Resources/licenses/$license" ] || fail "Rill.app lacks the license $license"
 done
 # Qt goes without these silently: no WebP images, and no TLS 1.3.
@@ -114,4 +114,6 @@ bash tests/app/tst_cli.sh "$work/intel" tests/fixtures/opml/nested.opml
 
 mkdir "$build/dist"
 mv "$dmg" "$build/dist/"
-(cd "$build/dist" && shasum -a 256 -- *.dmg > SHA256SUMS-macos && cat SHA256SUMS-macos)
+# How installed copies of the published version get this one.
+scripts/update-patch.sh "$build/src/app/update/rill-patch" "$build/dist/$(basename "$dmg")" "$build/dist"
+(cd "$build/dist" && shasum -a 256 -- *.* > SHA256SUMS-macos && cat SHA256SUMS-macos)

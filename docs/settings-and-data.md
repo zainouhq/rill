@@ -44,6 +44,20 @@ Rill fills in the address and waits for you to choose the account.
   your instance.
 - `--width <px>` — set the initial window width (mainly a testing aid).
 
+## Updates
+
+The AppImage and the macOS download update themselves. Shortly after it starts and then once a day, Rill asks
+downloads.zainou.com for the newest version. It downloads a newer one in the background, usually only the few
+megabytes that changed, and checks that Zainou signed it. **Restart to update** in the window or in Settings →
+General opens it. Without a restart, the next start does. Your library, accounts and settings stay as they are.
+
+Turn off **Automatic updates** in Settings → General to have Rill look only when you choose **Check for
+updates**. If Rill can't write to the folder it is in, it says so and offers the download page. It does the same if
+a version can't be installed, and tries that version again after a week or when you choose **Check for updates**.
+On macOS, an update waits until the last window closes if you have several libraries open.
+
+A package updates with your system, and a build of your own when you rebuild it. Neither has these settings.
+
 ## Settings file
 
 Settings are stored in `rill.conf`, an INI file that only you can read. On Linux it lives in
@@ -56,6 +70,7 @@ back to the default.
 | --- | --- | --- |
 | `sync/refreshIntervalMinutes` | `15` | 0–1440 minutes; `0` refreshes only on request |
 | `sync/retentionDays` | `30` | 0–3650 days to keep read articles; `0` keeps them all |
+| `updates/automatic` | `true` | `false` checks for a new version only on request. Only for copies that [update themselves](#updates) |
 | `reading/style` | `classic` on macOS, otherwise `editorial` | `editorial` for serif or `classic` for sans-serif. An existing `reading/font` key without a style keeps the classic fallback. |
 | `reading/font` | empty | custom article font family. An empty value uses the selected style. |
 | `reading/fontSize` | `17` | 10–40 px |

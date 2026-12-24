@@ -128,6 +128,7 @@ FocusScope {
         ToolButton { visible: accountRow.supported; iconSource: Icons.user; label: "Sign in again"; onClicked: { forceActiveFocus(); page.relogin(accountRow.modelData.accountId) } }
         ToolButton { id: removeButton; visible: accountRow.details.canRemove === true; iconSource: Icons.trash; label: "Remove account"; onClicked: { forceActiveFocus(); page.removeAccount(accountRow.modelData.accountId) } }
     }
+    property var updates: App.updates            // null for a copy that something else updates
     function chooseImport() { importDialog.open() }
     property var exportChoices: []
     function refreshExports() {
@@ -318,6 +319,43 @@ FocusScope {
                     }
                     SettingRow { label: "Reduce motion"; hint: "sets every animation to 0 ms"
                         Toggle { label: "Reduce motion"; checked: App.settings.reduceMotion; onToggled: function(c) { App.settings.reduceMotion = c } } }
+                    SettingRow {
+                        visible: page.updates !== null
+                        label: "Automatic updates"
+                        hint: "downloads new versions in the background; the next start opens them"
+                        Toggle { objectName: "automaticUpdates"; label: "Automatic updates"; checked: App.settings.automaticUpdates; onToggled: function(c) { App.settings.automaticUpdates = c } }
+                    }
+                    SettingRow {
+                        id: updateRow
+                        objectName: "updateRow"
+                        visible: page.updates !== null
+                        readonly property string status: page.updates ? page.updates.status : ""
+                        readonly property string offered: page.updates ? "Rill " + page.updates.version : ""
+                        readonly property bool busy: status === "checking" || status === "downloading"
+                        label: page.updates ? "Rill " + page.updates.installed : ""
+                        hint: status === "checking" ? "Checking for a new version…"
+                            : status === "current" ? "This is the newest version."
+                            : status === "offline" ? "Could not check for a new version. Try again later."
+                            : status === "available" ? offered + (page.updates.canInstall ? " is available." : " is available, but Rill can't replace itself here.")
+                            : status === "downloading" ? "Downloading " + offered + "…"
+                            : status === "ready" ? (page.updates.restarting ? "Rill restarts when the feeds are up to date." : offered + " is ready.")
+                            : status === "failed" ? offered + " could not be installed." : ""
+                        Dialog.Action {
+                            objectName: "updateAction"
+                            readonly property bool install: updateRow.status === "available" && page.updates.canInstall
+                            enabled: !updateRow.busy && page.updates !== null && !page.updates.restarting
+                            glyph: updateRow.status === "ready" ? "Restart to update" : install ? "Install"
+                                 : updateRow.status === "available" ? "Open downloads" : "Check for updates"
+                            label: glyph
+                            onClicked: {
+                                forceActiveFocus()
+                                if (updateRow.status === "ready") page.updates.restart()
+                                else if (install) page.updates.install()
+                                else if (updateRow.status === "available") page.updates.openDownloads()
+                                else page.updates.check()
+                            }
+                        }
+                    }
                 }
 
                 Section {

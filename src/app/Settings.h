@@ -18,6 +18,7 @@ class Settings : public QObject {
     Q_PROPERTY(int offlineImageLimitMB READ offlineImageLimitMB WRITE setOfflineImageLimitMB NOTIFY changed)
     Q_PROPERTY(bool bionic READ bionic WRITE setBionic NOTIFY changed)
     Q_PROPERTY(bool reduceMotion READ reduceMotion WRITE setReduceMotion NOTIFY changed)
+    Q_PROPERTY(bool automaticUpdates READ automaticUpdates WRITE setAutomaticUpdates NOTIFY changed)
     Q_PROPERTY(bool compactList READ compactList WRITE setCompactList NOTIFY changed)
     Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY changed)
     Q_PROPERTY(int accountsWidth READ accountsWidth WRITE setAccountsWidth NOTIFY changed)
@@ -74,6 +75,15 @@ public:
     bool showHidden() const { return get("filters/showHidden", false).toBool(); }
     void setShowHidden(bool v) { if (v == showHidden()) return; set("filters/showHidden", v); }
     void setReduceMotion(bool v) { if (v == reduceMotion()) return; set("ui/reduceMotion", v); }
+    // Only for copies that update themselves (Updater).
+    bool automaticUpdates() const { return getBool("updates/automatic", true); }
+    void setAutomaticUpdates(bool v) { if (v != automaticUpdates()) set("updates/automatic", v); }
+    qint64 lastUpdateCheck() const { return get("updates/lastCheck", 0).toLongLong(); }   // seconds since the epoch
+    void setLastUpdateCheck(qint64 v) { set("updates/lastCheck", v); }
+    // The version that could not be installed, and when.
+    QString failedUpdate() const { return get("updates/failed", QString()).toString(); }
+    qint64 failedUpdateAt() const { return get("updates/failedAt", 0).toLongLong(); }
+    void setFailedUpdate(const QString& v, qint64 at) { set("updates/failed", v); set("updates/failedAt", at); }
     int accountsWidth() const { return getInt(AccountsWidth); }
     void setAccountsWidth(int v) { setInt(AccountsWidth, v); }
     int sidebarWidth() const { return getInt(SidebarWidth); }

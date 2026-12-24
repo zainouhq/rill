@@ -19,7 +19,7 @@ if changes=$(git status --porcelain 2>/dev/null) && [[ -z $changes ]]; then comm
 export CMAKE_BUILD_PARALLEL_LEVEL
 
 cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-    -DRILL_BUILD_TESTS=ON -DRILL_BUNDLE_QT=ON -DCMAKE_INSTALL_LIBDIR=lib
+    -DRILL_BUILD_TESTS=ON -DRILL_BUNDLE_QT=ON -DRILL_UPDATES=ON -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build "$build"
 ctest --test-dir "$build" --output-on-failure --no-tests=error
 
@@ -35,6 +35,8 @@ test -x "$appdir/usr/libexec/QtWebEngineProcess"
 test -s "$appdir/usr/resources/qtwebengine_resources.pak"
 test -s "$appdir/usr/lib/libQt6Svg.so.6"
 test -s "$appdir/usr/share/licenses/rill/LICENSE"
+test -s "$appdir/usr/share/licenses/zstd/LICENSE"
+test -s "$appdir/usr/share/licenses/monocypher/LICENSE"
 for platform in wayland xcb offscreen; do
     test -s "$appdir/usr/plugins/platforms/libq$platform.so"
 done
@@ -60,6 +62,8 @@ chmod +x "$dist/$name"
 install -m644 "$appdir/usr/share/licenses/rill/LICENSE" "$dist/LICENSE-Rill.txt"
 install -m644 "$appdir/usr/share/licenses/rill/Readability-LICENSE.md" "$dist/LICENSE-Readability.txt"
 install -m644 "$appdir/usr/share/licenses/xcb-util-cursor/LICENSE" "$dist/LICENSE-xcb-util-cursor.txt"
+install -m644 "$appdir/usr/share/licenses/zstd/LICENSE" "$dist/LICENSE-zstd.txt"
+install -m644 "$appdir/usr/share/licenses/monocypher/LICENSE" "$dist/LICENSE-Monocypher.txt"
 for license in LGPL-3 GPL-3; do
     install -m644 "$appdir/usr/share/licenses/Qt/$license" "$dist/LICENSE-Qt-$license.txt"
 done
@@ -101,5 +105,7 @@ QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
     QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \
     OMARCHY_LOOK_SCREENSHOT="$build/preview.png" timeout 30 "$dist/$name"
 test -s "$build/preview.png"
+# How installed copies of the published version get this one.
+scripts/update-patch.sh "$build/src/app/update/rill-patch" "$dist/$name" "$dist"
 (cd "$dist" && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum -c SHA256SUMS)
 [[ -z $commit ]] || echo "$commit" > "$build/commit"

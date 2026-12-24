@@ -59,7 +59,10 @@ from Actions. Its `Rill-linux-x86_64` artifact holds one set of files, all built
 
 - `rill-reader-<version>-1-x86_64.pkg.tar.zst`, the Arch package. Its version names the commit.
 - `Rill-<version>-x86_64.AppImage`, for other distributions.
-- `LICENSE-*.txt`, the licenses of Rill, Readability.js, and Qt and xcb-util-cursor inside the AppImage.
+- `Rill-<version>-x86_64-from-<older>.patch`, once a version is published. The AppImage of that version
+  downloads it to [update itself](settings-and-data.md#updates).
+- `LICENSE-*.txt`, the licenses of Rill, Readability.js, and Qt, xcb-util-cursor, zstd and Monocypher inside
+  the AppImage.
 - `SHA256SUMS`, which covers all of them.
 
 Unpack the artifact and run `sha256sum -c SHA256SUMS`. On Arch and Omarchy, install the package:
@@ -108,6 +111,14 @@ The files are in `build/downloads/`. `scripts/verify-downloads.sh DIR SCREENSHOT
 unpacked artifact in `DIR` instead and saves pictures of the window. Each build also works
 alone: the first two commands leave the AppImage in `build/appimage/dist/`, the third
 leaves the package of the checked-out commit in `build/arch/dist/`.
+
+### Updates
+
+Only these two builds, the AppImage and the macOS download, update themselves. They set `-DRILL_UPDATES=ON`,
+which makes CMake download zstd and Monocypher and also builds `tst_updatepatch` and the tool that makes the
+patches. After a change in `src/app/update/`, update real packages from one version to the next with
+`scripts/test-update.sh`, in the AppImage builder after `scripts/appimage.sh`, and with
+`scripts/test-update-macos.sh` on a Mac. Both use a key of their own and never contact the real server.
 
 ## Windows 11 (x64)
 
@@ -207,7 +218,7 @@ screen. Apart from Xcode, CMake and Ninja it needs Rosetta and two items in your
 SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=PROFILE scripts/macos-release.sh
 ```
 
-The DMG is then in `build/macos/dist/`. Apple usually answers within minutes, but can take longer.
+The DMG is then in `build/macos/dist/`, with a small patch from the published version if there is one. Apple usually answers within minutes, but can take longer.
 
 The [command-line options](settings-and-data.md#options) work on the bundle's executable, e.g.
 `build-release/src/app/Rill.app/Contents/MacOS/Rill --add <url>`. Data lives in

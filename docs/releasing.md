@@ -33,6 +33,31 @@ instructions](building.md#macos-download) describe both. Before tagging, check f
 3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMG on a
 Mac that has never run Rill.
 
+## Assemble the release
+
+Unpack both artifacts of the tag's runs and put them together on Linux:
+
+```bash
+RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos-universal release
+```
+
+It checks both sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
+install a version only if that Ed25519 signature fits the [public key](../data/update-key.pem) built into them.
+Back up the private key offline. Without it, nobody's Rill can update itself, and everyone has to download the
+next version by hand. To change the key, first release a version that contains the new one and is still signed
+with the old one.
+
+Attach all files of `release/` at once to a stable release in Forgejo, on a tag of the form `v1.2.3`.
+downloads.zainou.com copies them from there once `rill` is among its projects, and takes files up to 300 MiB.
+The builds download the published version from it and check its signature to make the small patches, so publish
+one version before you tag the next. A tag's build fails if downloads.zainou.com cannot be reached. A copy that is several versions behind downloads the whole new version.
+
+Installed copies also rely on the following. Changing any of them leaves people on the version they have: the
+address, the file names of the AppImage, the DMG and the patches, `Rill.app` at the top of the DMG, what
+`rill --version` prints, the bundle identifier and the team that signs the Mac app.
+
+## What the mirror pushes
+
 The only refspecs passed to an atomic push are
 
 - `refs/heads/master:refs/heads/master`

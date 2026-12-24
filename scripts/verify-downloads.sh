@@ -14,17 +14,9 @@ arch_image=docker.io/library/archlinux:base-20261220.0.641360
 ubuntu_image=docker.io/library/ubuntu:24.04
 fail() { echo "verify-downloads: $1" >&2; exit 1; }
 
-# Exactly the files a release offers, each with a checksum that matches.
-(cd "$downloads" && sha256sum --strict -c SHA256SUMS) || fail "the checksums do not match"
-listed=$(cut -c67- "$downloads/SHA256SUMS" | LC_ALL=C sort)
-present=$(find "$downloads" -mindepth 1 -printf '%P\n' | grep -vx SHA256SUMS | LC_ALL=C sort)
-[[ $listed == "$present" ]] || fail "SHA256SUMS does not list exactly the files beside it"
-appimage=$(grep -xE 'Rill-[0-9.]+-x86_64\.AppImage' <<< "$listed") || fail "there is no AppImage"
-package=$(grep -xE 'rill-reader-[0-9.]+\.r[0-9]+\.g[0-9a-f]+-[0-9]+-x86_64\.pkg\.tar\.zst' <<< "$listed") || fail "there is no Arch package"
-version=${appimage#Rill-}
-[[ $package == "rill-reader-${version%-x86_64.AppImage}.r"* ]] || fail "$appimage and $package are different versions"
-expected=$(printf '%s\n' "$appimage" "$package" LICENSE-{Qt-GPL-3,Qt-LGPL-3,Readability,Rill,xcb-util-cursor}.txt | LC_ALL=C sort)
-[[ $listed == "$expected" ]] || fail "expected these files: $expected"
+# shellcheck source=scripts/linux-downloads.bash
+. scripts/linux-downloads.bash
+linux_downloads "$downloads"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
