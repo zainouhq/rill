@@ -20,7 +20,9 @@ target_include_directories(rillupdatedeps SYSTEM PUBLIC ${zstd_SOURCE_DIR}/lib
 
 qt_add_library(rillupdate STATIC Installer.h Patch.h Patch.cpp Run.h Signature.h Signature.cpp)
 if(APPLE)
-    target_sources(rillupdate PRIVATE MacInstaller.cpp)
+    enable_language(OBJCXX)
+    target_sources(rillupdate PRIVATE MacInstaller.cpp MacRunning.h MacRunning.mm)
+    target_link_libraries(rillupdate PRIVATE "-framework AppKit")
 else()
     target_sources(rillupdate PRIVATE AppImageInstaller.cpp)
 endif()

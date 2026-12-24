@@ -53,7 +53,8 @@ General opens it. Without a restart, the next start does. Your library, accounts
 
 Turn off **Automatic updates** in Settings → General to have Rill look only when you choose **Check for
 updates**. If Rill can't write to the folder it is in, it says so and offers the download page. It does the same if
-a version can't be installed, and downloads that version again only when you choose **Check for updates**.
+a version can't be installed, and tries that version again after a week or when you choose **Check for updates**.
+On macOS, an update waits until the last window closes if you have several libraries open.
 
 A package updates with your system, and a build of your own when you rebuild it. Neither has these settings.
 

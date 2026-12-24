@@ -3,13 +3,29 @@
 #   scripts/update-patch.sh RILL_PATCH NEW DIR
 # RILL_PATCH is the built tool (src/app/update/rill-patch). NEW is the finished Rill-<version>-x86_64.AppImage or,
 # on macOS, the finished Rill-<version>-macos-universal.dmg. Without a published version there is nothing to do.
-# RILL_RELEASES names another place than downloads.zainou.com. Written for macOS's stock bash 3.2.
+# RILL_RELEASES names another place than downloads.zainou.com. Only the build of a tag fails if that cannot be
+# reached. Written for macOS's stock bash 3.2.
 set -euo pipefail
 tool=$1
 new=$2
 dir=$3
 releases=${RILL_RELEASES:-https://downloads.zainou.com/rill}
+public=${RILL_UPDATE_KEY_FILE:-$(cd "$(dirname "$0")/.." && pwd)/data/update-key.pem}
 fail() { echo "update-patch: $1" >&2; exit 1; }
+unreachable() {
+    case ${GITHUB_REF:-} in refs/tags/*) fail "$1" ;; esac
+    echo "update-patch: $1, so there is no patch"
+    exit 0
+}
+newer() {      # newer A B
+    local a b i
+    IFS=. read -r -a a <<< "$1"
+    IFS=. read -r -a b <<< "$2"
+    for i in 0 1 2; do
+        if ((10#${a[i]} != 10#${b[i]})); then ((10#${a[i]} > 10#${b[i]})); return; fi
+    done
+    return 1
+}
 
 name=$(basename "$new")
 version=${name#Rill-}
@@ -29,21 +45,24 @@ cleanup() {
 }
 trap cleanup EXIT
 answer=$(curl -sSL --retry 3 -o "$work/SHA256SUMS" -w '%{http_code} %{url_effective}' "$releases/latest/SHA256SUMS") ||
-    fail "cannot reach $releases"
+    unreachable "cannot reach $releases"
 if [ "${answer%% *}" = 404 ]; then
     echo "update-patch: no version is published, so there is no patch to make"
     exit 0
 fi
-[ "${answer%% *}" = 200 ] || fail "$releases answered ${answer%% *}"
+[ "${answer%% *}" = 200 ] || unreachable "$releases answered ${answer%% *}"
 [[ $answer =~ /v([0-9]+\.[0-9]+\.[0-9]+)/SHA256SUMS$ ]] || fail "$releases does not say which version is the latest"
 old=${BASH_REMATCH[1]}
-if [ "$old" = "$version" ]; then
-    echo "update-patch: $version is published already, so there is no patch to make"
+curl -fsSL --retry 3 -o "$work/SHA256SUMS.sig" "$releases/v$old/SHA256SUMS.sig" || fail "version $old has no signature"
+"$tool" verify "$public" "$work/SHA256SUMS" "$work/SHA256SUMS.sig" || fail "the signature of version $old is not valid"
+if ! newer "$version" "$old"; then
+    echo "update-patch: $old is published already, so there is no patch to make"
     exit 0
 fi
 
 before=Rill-$old-$system.${name##*.}
-grep -F "  $before" "$work/SHA256SUMS" > "$work/sum" || fail "version $old has no $before"
+awk -v name="$before" '$2 == name' "$work/SHA256SUMS" > "$work/sum"
+[ -s "$work/sum" ] || fail "version $old has no $before"
 curl -fsSL --retry 3 -o "$work/$before" "$releases/v$old/$before"
 if command -v sha256sum >/dev/null; then check=(sha256sum -c); else check=(shasum -a 256 -c); fi
 (cd "$work" && "${check[@]}" sum >/dev/null) || fail "$before does not match its checksum"

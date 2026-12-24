@@ -3,11 +3,12 @@
 #include <QProcess>
 #include <atomic>
 
-// Runs a program to its end in a worker thread. Returns whether it succeeded, with what it printed.
+// Runs a program to its end in a worker thread. Returns whether it succeeded, with what it printed
+// on standard output. Libraries and the system print warnings on the other one, which goes to the log.
 inline bool runProgram(const QString& program, const QStringList& arguments, const std::atomic<bool>& cancelled,
                        QString* output = nullptr) {
     QProcess process;
-    process.setProcessChannelMode(QProcess::MergedChannels);
+    process.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     process.setStandardInputFile(QProcess::nullDevice());
     process.start(program, arguments, QIODevice::ReadOnly);
     while (!process.waitForFinished(200)) {
@@ -17,7 +18,7 @@ inline bool runProgram(const QString& program, const QStringList& arguments, con
         process.waitForFinished(5000);
         return false;
     }
-    if (output) *output = QString::fromUtf8(process.readAll()).trimmed();
+    if (output) *output = QString::fromUtf8(process.readAllStandardOutput()).trimmed();
     return process.error() == QProcess::UnknownError && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
 }
 

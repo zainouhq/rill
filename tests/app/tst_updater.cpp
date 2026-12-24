@@ -20,7 +20,7 @@ public:
     bool writable() const override { return canWrite; }
     QString package(const QString& v) const override { return "Rill-" + v + ".bin"; }
     QString patch(const QString& v) const override { return "Rill-" + v + "-from-1.0.0.patch"; }
-    QString lockFile() const override { return m_dir + "/update.lock"; }
+    QString lockFile() const override { return m_dir + (noCaches ? "/rill.conf/update.lock" : "/update.lock"); }
     QString downloadPath() const override { return m_dir + "/cache/download"; }
     bool verify(const QByteArray& checksums, const QByteArray& signature) const override { return signature == "signed " + sha256(checksums); }
     bool has(const QString& v) override { return v == there; }
@@ -32,11 +32,11 @@ public:
         return (isPatch && badPatch) || broken ? QStringLiteral("no") : QString();
     }
     QString waiting() override { return staged; }
-    QString finish(const QString& v) override { calls << "finish " + v; return {}; }
+    QString finish(const QString& v) override { calls << "finish " + v; return finishError; }
     bool reopen(const QStringList& arguments) override { calls << "reopen " + arguments.join(' '); return canReopen; }
 
-    bool canWrite = true, badPatch = false, broken = false, hold = false, canReopen = false;
-    QString there, staged;
+    bool canWrite = true, badPatch = false, broken = false, hold = false, canReopen = false, noCaches = false;
+    QString there, staged, finishError;
     QStringList calls;
     QSemaphore release;
 private:
@@ -151,8 +151,8 @@ private slots:
         QCOMPARE(updater->version(), "1.0.1");
         QCOMPARE(installer->calls.size(), problem == 3 ? 1 : 0);
         QVERIFY(!QFile::exists(installer->downloadPath()));
-        // What was downloaded and did not work is not downloaded again every day, but on request.
-        if (problem >= 2) {
+        // What does not work on this system is not downloaded again every day, but on request and after a week.
+        if (problem == 3) {
             const qsizetype calls = installer->calls.size();
             settings->setLastUpdateCheck(0);
             create();
@@ -167,7 +167,17 @@ private slots:
             updater->check();
             QTRY_VERIFY(paths().contains("/v1.0.1/Rill-1.0.1.bin"));
             QTRY_COMPARE(updater->state(), Updater::Failed);
+            settings->setFailedUpdate("1.0.1", QDateTime::currentSecsSinceEpoch() - 8 * 24 * 60 * 60);
+            settings->setLastUpdateCheck(0);
             create();
+            server->requests.clear();
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Cannot install Rill 1.0.1"));
+            updater->start(0);
+            QTRY_VERIFY(paths().contains("/v1.0.1/Rill-1.0.1.bin"));
+            QTRY_COMPARE(updater->state(), Updater::Failed);
+            create();
+        } else {
+            QCOMPARE(settings->failedUpdate(), QString());
         }
         // The next good release still arrives.
         release("1.0.2");
@@ -310,8 +320,61 @@ private slots:
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression("cannot start again"));
         updater->resume();
         QCOMPARE(installer->calls, QStringList{"reopen --db /x y.db"});
-        QCOMPARE(updater->state(), Updater::Failed);
+        QCOMPARE(updater->state(), Updater::Ready);
         QVERIFY(!updater->restarting());
+        // Only one copy is started, even if quitting takes a while.
+        installer->calls.clear();
+        installer->canReopen = true;
+        updater->restart();
+        updater->resume();
+        QCOMPARE(installer->calls.size(), 1);
+    }
+    void anUnfinishedNewerVersionKeepsTheReadyOne_data() {
+        QTest::addColumn<bool>("download");
+        QTest::newRow("quit during a check") << false;
+        QTest::newRow("quit during a download") << true;
+    }
+    void anUnfinishedNewerVersionKeepsTheReadyOne() {
+        QFETCH(bool, download);
+        installer->staged = "1.0.1";
+        updater->start(60000);
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        release("1.0.2", false);
+        server->route(download ? "/v1.0.2/Rill-1.0.2.bin" : "/latest/SHA256SUMS", [](const auto&) {
+            FakeHttpServer::Response endless;
+            endless.body = "x";
+            endless.streamIntervalMs = 10;
+            return endless;
+        });
+        updater->check();
+        if (download) QTRY_VERIFY(QFile::exists(installer->downloadPath()));
+        QCOMPARE(updater->state(), download ? Updater::Downloading : Updater::Checking);
+        quit();
+        QCOMPARE(installer->calls, QStringList{"finish 1.0.1"});
+        QVERIFY(!QFile::exists(installer->downloadPath()));
+        QLockFile other(installer->lockFile());
+        QVERIFY(other.tryLock());
+    }
+    void saysThatItCannotWork() {
+        // Without a caches folder an update never works, which is not the same as another Rill at work.
+        QVERIFY(QFile(dir->filePath("rill.conf")).open(QIODevice::ReadWrite));
+        installer->noCaches = true;
+        create();
+        release("1.0.1");
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("cannot write in the caches folder"));
+        updater->start(0);
+        QTRY_COMPARE(updater->state(), Updater::Failed);
+        QVERIFY(settings->lastUpdateCheck() > 0);
+    }
+    void anErrorAsRillQuitsIsShownAtTheNextStart() {
+        installer->staged = "1.0.1";
+        installer->finishError = "not permitted";
+        settings->setLastUpdateCheck(QDateTime::currentSecsSinceEpoch());
+        updater->start(60000);
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Cannot install Rill 1.0.1 - not permitted"));
+        quit();
+        QCOMPARE(settings->lastUpdateCheck(), 0);
     }
     void quittingInstallsOnlyWhatIsWanted() {
         installer->staged = "1.0.1";

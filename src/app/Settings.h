@@ -80,9 +80,10 @@ public:
     void setAutomaticUpdates(bool v) { if (v != automaticUpdates()) set("updates/automatic", v); }
     qint64 lastUpdateCheck() const { return get("updates/lastCheck", 0).toLongLong(); }   // seconds since the epoch
     void setLastUpdateCheck(qint64 v) { set("updates/lastCheck", v); }
-    // Not downloaded again unless the user asks.
+    // The version that could not be installed, and when.
     QString failedUpdate() const { return get("updates/failed", QString()).toString(); }
-    void setFailedUpdate(const QString& v) { set("updates/failed", v); }
+    qint64 failedUpdateAt() const { return get("updates/failedAt", 0).toLongLong(); }
+    void setFailedUpdate(const QString& v, qint64 at) { set("updates/failed", v); set("updates/failedAt", at); }
     int accountsWidth() const { return getInt(AccountsWidth); }
     void setAccountsWidth(int v) { setInt(AccountsWidth, v); }
     int sidebarWidth() const { return getInt(SidebarWidth); }

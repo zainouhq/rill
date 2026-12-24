@@ -18,7 +18,7 @@ work=$(mktemp -d /tmp/update.XXXXXX)
 chmod 755 "$work"
 server=
 finish() {
-    if (($1)); then tail -n 40 /home/reader/errors "$work/requests" >&2 || true; fi
+    if (($1)) && [[ -f $work/requests ]]; then tail -n 40 /home/reader/errors "$work/requests" >&2 || true; fi
     [[ -z $server ]] || kill "$server"
     rm -rf "$work"
 }
@@ -40,7 +40,7 @@ for version in $old $new; do
     cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DRILL_BUILD_TESTS=OFF -DRILL_BUNDLE_QT=ON -DRILL_UPDATES=ON \
         -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PROJECT_rill_INCLUDE="$build/version.cmake" -DRILL_UPDATE_KEY_FILE="$build/key.pem" \
         -DRILL_UPDATE_URL="http://127.0.0.1:$port/rill" >/dev/null
-    cmake --build "$build" | tail -1
+    cmake --build "$build" > "$work/build.log" || { cat "$work/build.log" >&2; exit 1; }
     cp -a "$base" "$work/AppDir-$version"
     cmake --install "$build" --prefix "$work/install" >/dev/null
     cp "$work/install/bin/rill" "$work/AppDir-$version/usr/bin/rill"

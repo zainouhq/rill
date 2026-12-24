@@ -1,7 +1,9 @@
 #include "update/Patch.h"
+#include "update/Run.h"
 #include "update/Signature.h"
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
@@ -125,10 +127,24 @@ private slots:
         QVERIFY(file.open(QIODevice::WriteOnly));
         QDataStream out(&file);
         out.setVersion(QDataStream::Qt_6_0);
-        out << quint32(0x52494c31) << quint32(2) << QString(".") << quint8(0) << quint16(0755) << path << quint8(0) << quint16(0755);
+        out << quint32(0x52494c31) << quint32(2) << QString(".") << quint8(0) << path << quint8(0);
         file.close();
         QVERIFY(QDir().mkpath(at("old")));
         QVERIFY(applyPatch(at("old"), at("patch"), at("made")).startsWith("the patch is damaged"));
+    }
+    void warningsDoNotHideTheVersion() {
+        write(at("program"), "#!/bin/sh\necho 'a library warns' >&2\necho \"rill 1.0.1\"\n", true);
+        write(at("broken"), "#!/bin/sh\necho \"rill 1.0.1\"\nexit 1\n", true);
+        std::atomic<bool> cancelled = false;
+        QCOMPARE(versionOf(at("program"), cancelled), "1.0.1");
+        QCOMPARE(versionOf(at("broken"), cancelled), QString());
+        QCOMPARE(versionOf(at("absent"), cancelled), QString());
+        cancelled = true;
+        QElapsedTimer time;
+        time.start();
+        write(at("slow"), "#!/bin/sh\nexec sleep 30\n", true);
+        QCOMPARE(versionOf(at("slow"), cancelled), QString());
+        QVERIFY(time.elapsed() < 5000);
     }
     // A signature that openssl made, as scripts/assemble-release.sh does.
     void signatures() {

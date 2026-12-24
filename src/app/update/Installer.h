@@ -22,9 +22,10 @@ public:
     virtual bool has(const QString& version) = 0;
     // Consumes `file`, which is package() or patch() with the right checksum. `sha256` is package()'s, in hex.
     virtual QString install(const QString& file, bool isPatch, const QString& version, const QByteArray& sha256) = 0;
-    // An update that an earlier process prepared and that only finish() is missing for.
-    virtual QString waiting() { return {}; }
-    // Called as Rill quits.
+    // An update that an earlier process prepared and that only finish() is missing for. Deletes what one that was
+    // killed left behind.
+    virtual QString waiting() = 0;
+    // Called as Rill quits, after cancel() and with nothing else running.
     virtual QString finish(const QString&) { return {}; }
     // Makes has(), install() and waiting() fail soon, because quitting waits for them.
     virtual void cancel() {}
@@ -32,6 +33,6 @@ public:
     virtual bool reopen(const QStringList& arguments) = 0;
 };
 
-// null for a copy that did not come as one of those, such as a build started from its folder. `publicKey` is the
+// null for a program outside an AppImage or an app bundle. `publicKey` is the
 // release key in base64, as in data/update-key.pem.
 std::shared_ptr<Installer> installerForThisCopy(const QByteArray& publicKey);

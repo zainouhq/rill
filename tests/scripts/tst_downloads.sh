@@ -6,7 +6,7 @@ source=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/scripts" "$work/tests"
-cp "$source"/scripts/{collect,verify}-downloads.sh "$work/scripts/"
+cp "$source"/scripts/{collect-downloads.sh,verify-downloads.sh,linux-downloads.bash} "$work/scripts/"
 cp -r "$source/tests/packaging" "$source/tests/fixtures" "$work/tests/"
 cd "$work"
 

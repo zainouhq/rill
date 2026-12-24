@@ -7,6 +7,7 @@
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
+#include <QLockFile>
 #include <QStandardPaths>
 #include <QVersionNumber>
 #include <cstdio>
@@ -39,10 +40,19 @@ public:
         return QVersionNumber::fromString(versionOf(m_image, m_cancelled)) >= QVersionNumber::fromString(version);
     }
     void cancel() override { m_cancelled = true; }
+    QString waiting() override {
+        if (!QFileInfo::exists(QFileInfo(lockFile()).absolutePath())) return {};
+        QLockFile lock(lockFile());
+        lock.setStaleLockTime(0);
+        if (!lock.tryLock()) return {};
+        QFile::remove(downloadPath());
+        QFile::remove(patched());
+        return {};
+    }
     QString install(const QString& file, bool isPatch, const QString& version, const QByteArray& sha256) override {
         QString image = file;
         if (isPatch) {
-            image = QFileInfo(m_image).absolutePath() + "/.rill-update.new";
+            image = patched();
             QFile::remove(image);
             QString error = applyPatch(m_image, file, image, &m_cancelled);
             QCryptographicHash hash(QCryptographicHash::Sha256);
@@ -62,6 +72,7 @@ public:
     bool reopen(const QStringList& arguments) override { return startAfterExit(m_image, arguments); }
 
 private:
+    QString patched() const { return QFileInfo(m_image).absolutePath() + "/.rill-update.new"; }
     QString replace(const QString& image, const QString& version) {
         const QByteArray from = QFile::encodeName(image), to = QFile::encodeName(m_image);
         struct stat old;

@@ -18,7 +18,7 @@
 Q_LOGGING_CATEGORY(lcUpdate, "rill.update", QtInfoMsg)
 
 namespace {
-constexpr qint64 Day = 24 * 60 * 60;
+constexpr qint64 Day = 24 * 60 * 60, Week = 7 * Day;
 constexpr qint64 MostText = 64 * 1024;       // SHA256SUMS and its signature
 constexpr qint64 MostPackage = 1LL << 30;
 constexpr int Quarter = 15 * 60 * 1000, Hour = 4 * Quarter;
@@ -41,9 +41,16 @@ Updater::Updater(std::shared_ptr<Installer> installer, const QString& address, c
     });
     connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
         m_installer->cancel();
-        if (m_state != Ready || (!m_settings.automaticUpdates() && !m_asked)) return;
-        if (const QString error = m_installer->finish(m_version); !error.isEmpty())
-            qCWarning(lcUpdate).noquote() << "Cannot install Rill" << m_version << "-" << error;
+        m_work.waitForFinished();
+        if (m_lock.isLocked()) {      // an unfinished newer version must not keep the ready one out
+            QFile::remove(m_installer->downloadPath());
+            m_lock.unlock();
+        }
+        if (m_ready.isEmpty() || (!m_settings.automaticUpdates() && !m_wanted)) return;
+        const QString error = m_installer->finish(m_ready);
+        if (error.isEmpty()) return;
+        qCWarning(lcUpdate).noquote() << "Cannot install Rill" << m_ready << "-" << error;
+        m_settings.setLastUpdateCheck(0);      // so that the next start says what can be done
     });
 }
 
@@ -55,7 +62,9 @@ Updater::~Updater() {
 
 void Updater::start(int firstMs) {
     run([installer = m_installer] { return installer->waiting(); }, [this](const QString& version) {
-        if (!version.isEmpty() && m_state == Idle) setState(Ready, version);
+        if (version.isEmpty() || !m_ready.isEmpty()) return;
+        m_ready = version;
+        if (m_state == Idle) setState(Ready, version);
     });
     m_timer.start(firstMs);
 }
@@ -72,32 +81,22 @@ void Updater::check(bool asked) {
         m_asked = m_asked || asked;
         return;
     }
-    m_asked = asked || (m_asked && m_state == Ready);
-    m_before = m_state == Ready || m_state == Available || m_state == Failed ? m_state : Idle;
-    m_known = m_version;
+    m_asked = asked;
     setState(Checking, m_version);
-    // The redirect names the newest version. Only the signed list decides whether that is believed.
-    QNetworkReply* reply = get(QStringLiteral("latest/SHA256SUMS"), false);
-    connect(reply, &QNetworkReply::finished, this, [this, reply] {
+    read(QStringLiteral("latest/SHA256SUMS"), [this](const QByteArray& checksums, const QUrl& address) {
+        // The redirect names the newest version. Only the signed list decides whether that is believed.
         static const QRegularExpression folder(QStringLiteral("/v(\\d+\\.\\d+\\.\\d+)/SHA256SUMS$"));
-        // Not the parsed LocationHeader, which Qt leaves empty for an address without a host.
-        const auto match = folder.match(QUrl::fromEncoded(reply->rawHeader("Location")).path());
-        if (reply->error() != QNetworkReply::NoError || !match.hasMatch()) return offline();
+        const auto match = folder.match(address.path());
+        if (!match.hasMatch()) return offline();
         const QString version = match.captured(1);
-        if (m_before == Ready && !newer(version, m_known)) {
+        if (!newer(version, m_ready.isEmpty() ? m_installed : m_ready)) {
             checked();
-            return setState(Ready, m_known);
+            return settle(m_asked ? Current : Idle);
         }
-        if (!newer(version, m_installed)) {
-            checked();
-            return setState(m_asked ? Current : Idle, {});
-        }
-        read('v' + version + QStringLiteral("/SHA256SUMS"), [this, version](const QByteArray& checksums) {
-            read('v' + version + QStringLiteral("/SHA256SUMS.sig"), [this, version, checksums](const QByteArray& signature) {
-                m_version = version;
-                if (!m_installer->verify(checksums, signature)) return fail(QStringLiteral("its signature is not valid"));
-                found(version, checksums);
-            });
+        read('v' + version + QStringLiteral("/SHA256SUMS.sig"), [this, version, checksums](const QByteArray& signature, const QUrl&) {
+            m_version = version;
+            if (!m_installer->verify(checksums, signature)) return fail(QStringLiteral("its signature is not valid"));
+            found(version, checksums);
         });
     });
 }
@@ -107,7 +106,9 @@ void Updater::found(const QString& version, const QByteArray& checksums) {
     // The name in the signed list ties it to this version.
     if (checksum(m_installer->package(version)).isEmpty()) return fail(QStringLiteral("it has no file for this system"));
     if (m_settings.automaticUpdates() && m_installer->writable()) {
-        if (!m_asked && m_settings.failedUpdate() == version) return fail(QStringLiteral("it failed before"));
+        // Not the whole download again every day. The reason may be gone after a week, such as a full disk.
+        if (!m_asked && m_settings.failedUpdate() == version && qAbs(now() - m_settings.failedUpdateAt()) < Week)
+            return fail(QStringLiteral("it failed before"));
         return installFound();
     }
     checked();
@@ -117,22 +118,18 @@ void Updater::found(const QString& version, const QByteArray& checksums) {
 void Updater::install() {
     if (m_state != Available || !m_installer->writable()) return;
     m_asked = true;
-    m_before = Available;
-    m_known = m_version;
     installFound();
 }
 
 void Updater::installFound() {
     // Another Rill, with another library, is installing. It may be done by the next check.
     QDir().mkpath(QFileInfo(m_installer->lockFile()).absolutePath());
-    if (!m_lock.tryLock()) return settle(m_before, m_known);
+    if (!m_lock.tryLock())
+        return m_lock.error() == QLockFile::LockFailedError ? offline() : fail(QStringLiteral("cannot write in the caches folder"));
     setState(Downloading, m_version);
     run([installer = m_installer, version = m_version] { return installer->has(version) ? version : QString(); },
         [this](const QString& there) {
-            if (!there.isEmpty()) {
-                checked();
-                return settle(Ready, m_version);
-            }
+            if (!there.isEmpty()) return prepared();
             download(!checksum(m_installer->patch(m_version)).isEmpty());
         });
 }
@@ -141,7 +138,8 @@ void Updater::download(bool isPatch) {
     const QString name = isPatch ? m_installer->patch(m_version) : m_installer->package(m_version);
     auto file = std::make_shared<QFile>(m_installer->downloadPath());
     auto hash = std::make_shared<QCryptographicHash>(QCryptographicHash::Sha256);
-    if (!QDir().mkpath(QFileInfo(*file).absolutePath()) || !file->open(QIODevice::WriteOnly | QIODevice::Truncate))
+    file->remove();
+    if (!QDir().mkpath(QFileInfo(*file).absolutePath()) || !file->open(QIODevice::WriteOnly | QIODevice::NewOnly))
         return fail(file->errorString());
     QNetworkReply* reply = get('v' + m_version + '/' + name);
     const auto save = [reply, file, hash] {
@@ -158,17 +156,14 @@ void Updater::download(bool isPatch) {
         const bool tooLarge = file->size() > MostPackage;
         const auto failed = [this, file, isPatch](const QString& error) {
             file->remove();
-            if (!isPatch) {
-                m_settings.setFailedUpdate(m_version);
-                return fail(error);
-            }
+            if (!isPatch) return fail(error);
             qCInfo(lcUpdate).noquote() << "Downloading all of Rill" << m_version << "because the patch failed:" << error;
             download(false);
         };
         if (!written) return failed(file->errorString());
         if (!complete && !m_asked && !m_settings.automaticUpdates()) {
             file->remove();
-            return settle(m_before, m_known);
+            return settle(Idle);
         }
         if (tooLarge) return failed(QStringLiteral("the download is too large"));
         if (!complete && !isPatch) {
@@ -181,35 +176,36 @@ void Updater::download(bool isPatch) {
         if (hash->result().toHex() != checksum(name)) return failed(QStringLiteral("the download is damaged"));
         run([installer = m_installer, path = file->fileName(), isPatch, version = m_version,
              sha256 = checksum(m_installer->package(m_version))] { return installer->install(path, isPatch, version, sha256); },
-            [this, failed](const QString& error) {
-                if (!error.isEmpty()) return failed(error);
-                checked();
-                settle(Ready, m_version);
+            [this, failed, isPatch](const QString& error) {
+                if (error.isEmpty()) return prepared();
+                if (!isPatch) m_settings.setFailedUpdate(m_version, now());
+                failed(error);
             });
     });
 }
 
 void Updater::restart() {
-    if (m_state != Ready || m_restarting) return;
-    m_asked = true;
+    if (m_ready.isEmpty() || m_restarting) return;
+    m_wanted = true;
     m_restarting = true;
     emit changed();
     resume();
 }
 
 void Updater::resume() {
-    if (!m_restarting || m_busy()) return;
-    if (m_installer->reopen(m_arguments)) return QCoreApplication::quit();
+    if (!m_restarting || m_reopening || m_busy()) return;
+    m_reopening = m_installer->reopen(m_arguments);
+    if (m_reopening) return QCoreApplication::quit();
+    qCWarning(lcUpdate) << "Rill cannot start again by itself";
     m_restarting = false;
-    fail(QStringLiteral("Rill cannot start again by itself"));
+    emit changed();
 }
 
 void Updater::openDownloads() { QDesktopServices::openUrl(QUrl(m_address + '/')); }
 
-QNetworkReply* Updater::get(const QString& path, bool follow) {
+QNetworkReply* Updater::get(const QString& path) {
     QNetworkRequest request(QUrl(m_address + '/' + path));
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, int(follow ? QNetworkRequest::NoLessSafeRedirectPolicy
-                                                                              : QNetworkRequest::ManualRedirectPolicy));
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, int(QNetworkRequest::NoLessSafeRedirectPolicy));
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
     request.setTransferTimeout(60000);       // without any progress
     m_reply = m_nam.get(request);
@@ -217,12 +213,12 @@ QNetworkReply* Updater::get(const QString& path, bool follow) {
     return m_reply;
 }
 
-void Updater::read(const QString& path, std::function<void(QByteArray)> done) {
+void Updater::read(const QString& path, std::function<void(QByteArray, QUrl)> done) {
     QNetworkReply* reply = get(path);
     connect(reply, &QNetworkReply::downloadProgress, this, [reply](qint64 received) { if (received > MostText) reply->abort(); });
     connect(reply, &QNetworkReply::finished, this, [this, reply, done = std::move(done)] {
         if (reply->error() != QNetworkReply::NoError) return offline();
-        done(reply->readAll());
+        done(reply->readAll(), reply->url());
     });
 }
 
@@ -232,27 +228,32 @@ void Updater::run(std::function<QString()> work, std::function<void(QString)> do
         watcher->deleteLater();
         done(watcher->result());
     });
-    watcher->setFuture(QtConcurrent::run(std::move(work)));
+    m_work = QtConcurrent::run(std::move(work));
+    watcher->setFuture(m_work);
 }
 
 void Updater::checked() { m_settings.setLastUpdateCheck(now()); }
 
-// Tried again at the next tick, not only the next day.
-void Updater::offline() {
-    if (m_asked && m_before == Idle) return settle(Offline, {});
-    settle(m_before, m_known);
+void Updater::prepared() {
+    checked();
+    m_ready = m_version;
+    m_wanted = m_wanted || m_asked;
+    settle(Ready, m_ready);
 }
+
+// Tried again at the next tick, not only the next day.
+void Updater::offline() { settle(m_asked ? Offline : Idle); }
 
 void Updater::fail(const QString& error) {
     qCWarning(lcUpdate).noquote() << "Cannot install Rill" << m_version << "-" << error;
     checked();
-    if (m_before == Ready && m_state != Ready) return settle(Ready, m_known);
     settle(Failed, m_version);
 }
 
 void Updater::settle(State state, const QString& version) {
     m_lock.unlock();
-    setState(state, version);
+    if (m_ready.isEmpty()) setState(state, version);
+    else setState(Ready, m_ready);
 }
 
 QString Updater::status() const {

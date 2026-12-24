@@ -14,12 +14,14 @@ macos=$(realpath -e "$2")
 [[ ! -e $3 ]] || fail "$3 exists"
 openssl pkey -in "$key" -pubout | cmp -s - "$public" || fail "this is not the key that Rill knows"
 
-(cd "$linux" && sha256sum --quiet --strict -c SHA256SUMS) || fail "the Linux downloads do not match their checksums"
+# shellcheck source=scripts/linux-downloads.bash
+. "$(dirname "$0")/linux-downloads.bash"
+linux_downloads "$linux"
 (cd "$macos" && sha256sum --quiet --strict -c SHA256SUMS-macos) || fail "the macOS download does not match its checksum"
-version=$(basename "$linux"/Rill-*-x86_64.AppImage -x86_64.AppImage)
-version=${version#Rill-}
-[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "expected one AppImage"
-[[ -s $macos/Rill-$version-macos-universal.dmg ]] || fail "the macOS download is not version $version"
+dmg=Rill-$version-macos-universal
+mac=$(cut -c67- "$macos/SHA256SUMS-macos" | LC_ALL=C sort)
+grep -qxF "$dmg.dmg" <<< "$mac" || fail "the macOS download is not version $version"
+[[ $(grep -vxF "$dmg.dmg" <<< "$mac" || true) =~ ^($dmg-from-[0-9.]+\.patch)?$ ]] || fail "expected only $dmg.dmg and its patch, not: $mac"
 
 out=$(realpath -m "$3")
 work=$(mktemp -d)

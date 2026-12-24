@@ -49,8 +49,8 @@ with the old one.
 
 Attach all files of `release/` at once to a stable release in Forgejo, on a tag of the form `v1.2.3`.
 downloads.zainou.com copies them from there once `rill` is among its projects, and takes files up to 300 MiB.
-The builds download the published version from it to make the small patches, so publish one version before you
-tag the next. A copy that is several versions behind downloads the whole new version.
+The builds download the published version from it and check its signature to make the small patches, so publish
+one version before you tag the next. A tag's build fails if downloads.zainou.com cannot be reached. A copy that is several versions behind downloads the whole new version.
 
 Installed copies also rely on the following. Changing any of them leaves people on the version they have: the
 address, the file names of the AppImage, the DMG and the patches, `Rill.app` at the top of the DMG, what

@@ -16,10 +16,10 @@
 #include <sys/xattr.h>
 #endif
 
-// The file is a QDataStream: Magic, the number of entries, then for each its path, kind and permissions, and
+// The file is a QDataStream: Magic, the number of entries, then for each its path, kind and
 //   Link: where it points
-//   Same: nothing, the old version has it
-//   New:  its size and a zstd frame, whose dictionary is the old file at that path if there is one
+//   Same: its permissions, the old version has the rest
+//   New:  its permissions, size and a zstd frame, whose dictionary is the old file at that path if there is one
 // Folders come before what is in them. A single file is one entry with the path ".".
 namespace {
 constexpr quint32 Magic = 0x52494c31;   // RIL1
@@ -143,8 +143,8 @@ QString makePatch(const QString& from, const QString& to, const QString& patch) 
             const QString old = at(from, path), current = at(to, path);
             const mode_t mode = modeOf(current);
             const quint16 permissions = mode & 0777;
-            if (S_ISDIR(mode)) out << path << quint8(Folder) << permissions;
-            else if (S_ISLNK(mode)) out << path << quint8(Link) << permissions << QFileInfo(current).readSymLink();
+            if (S_ISDIR(mode)) out << path << quint8(Folder);
+            else if (S_ISLNK(mode)) out << path << quint8(Link) << QFileInfo(current).readSymLink();
             else if (!S_ISREG(mode)) stop(QStringLiteral("not a file:"), current);
             else if (sameContent(old, current)) out << path << quint8(Same) << permissions;
             else out << path << quint8(New) << permissions << qint64(QFileInfo(current).size()) << compress(old, current);
@@ -171,8 +171,7 @@ QString applyPatch(const QString& from, const QString& patch, const QString& to,
             if (cancelled && *cancelled) stop(QStringLiteral("cancelled"), to);
             QString path;
             quint8 kind = 0;
-            quint16 permissions = 0;
-            in >> path >> kind >> permissions;
+            in >> path >> kind;
             if (in.status() != QDataStream::Ok || path.isEmpty() || path != QDir::cleanPath(path) || path.startsWith('/')
                 || path == u".." || path.startsWith(QLatin1String("../")))
                 stop(QStringLiteral("the patch is damaged at"), path);
@@ -187,6 +186,8 @@ QString applyPatch(const QString& from, const QString& patch, const QString& to,
                 links.append({target, current});    // last, so that nothing is written through one
                 continue;
             }
+            quint16 permissions = 0;
+            in >> permissions;
             if (kind == Same) {
                 if (!isPlainFile(old)) stop(QStringLiteral("the old version lacks"), path);
                 copy(old, current);

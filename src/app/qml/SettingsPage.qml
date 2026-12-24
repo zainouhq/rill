@@ -345,13 +345,13 @@ FocusScope {
                             readonly property bool install: updateRow.status === "available" && page.updates.canInstall
                             enabled: !updateRow.busy && page.updates !== null && !page.updates.restarting
                             glyph: updateRow.status === "ready" ? "Restart to update" : install ? "Install"
-                                 : updateRow.status === "available" || updateRow.status === "failed" ? "Open downloads" : "Check for updates"
+                                 : updateRow.status === "available" ? "Open downloads" : "Check for updates"
                             label: glyph
                             onClicked: {
                                 forceActiveFocus()
                                 if (updateRow.status === "ready") page.updates.restart()
                                 else if (install) page.updates.install()
-                                else if (updateRow.status === "available" || updateRow.status === "failed") page.updates.openDownloads()
+                                else if (updateRow.status === "available") page.updates.openDownloads()
                                 else page.updates.check()
                             }
                         }

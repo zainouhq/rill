@@ -106,7 +106,7 @@ Item {
             verify(row.visible && toggle.visible)
             compare(row.label, "Rill 1.0.0")
             const steps = [["idle", "Check for updates", "check"], ["current", "Check for updates", "check"], ["offline", "Check for updates", "check"],
-                           ["available", "Install", "install"], ["ready", "Restart to update", "restart"], ["failed", "Open downloads", "openDownloads"]]
+                           ["available", "Install", "install"], ["ready", "Restart to update", "restart"], ["failed", "Check for updates", "check"]]
             for (const [status, label, call] of steps) {
                 updates.restarting = false
                 updates.calls = []

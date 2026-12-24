@@ -1,4 +1,5 @@
 #include "Installer.h"
+#include "MacRunning.h"
 #include "Patch.h"
 #include "Run.h"
 #include "Signature.h"
@@ -17,8 +18,8 @@
 #include <sys/time.h>
 
 namespace {
-// Prepares the new Rill.app in the caches folder and swaps it with the old one as Rill quits. Until then the
-// browser engine can still start its helper from the old one.
+// Prepares the new Rill.app in the caches folder and swaps it with the old one as the last Rill quits. Until then
+// the browser engine can still start its helper from the old one.
 class MacInstaller : public Installer {
 public:
     MacInstaller(const QString& app, const QByteArray& key) : m_app(app), m_key(key) {}
@@ -86,15 +87,18 @@ public:
         lock.setStaleLockTime(0);
         m_cancelled = false;
         if (!lock.tryLock() || number(m_app) >= QVersionNumber::fromString(version)) return {};
+        if (isOpenElsewhere(m_app)) return {};      // with another library
         if (number(m_ready) != QVersionNumber::fromString(version) || !isOurs(m_ready))
             return QStringLiteral("the prepared app was changed");
         if (renamex_np(QFile::encodeName(m_ready).constData(), QFile::encodeName(m_app).constData(), RENAME_SWAP) != 0) {
-            const QString error = QString::fromLocal8Bit(std::strerror(errno));
-            // Offer the download page from now on, not the same restart again.
-            QFile refused(m_dir + "/refused-" + rill::version());
-            [[maybe_unused]] const bool noted = refused.open(QIODevice::WriteOnly);
-            QDir(m_ready).removeRecursively();
-            return error;
+            const int error = errno;
+            if (error == EPERM || error == EACCES) {
+                // Offer the download page from now on, not the same restart again.
+                QFile refused(m_dir + "/refused-" + rill::version());
+                [[maybe_unused]] const bool noted = refused.open(QIODevice::WriteOnly);
+                QDir(m_ready).removeRecursively();
+            }
+            return QString::fromLocal8Bit(std::strerror(error));
         }
         utimes(QFile::encodeName(m_app).constData(), nullptr);   // Launch Services notices the new version by the date
         return {};
