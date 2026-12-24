@@ -77,6 +77,28 @@ function Wait-Updated {
     if (Compare-Object (& $files "$work\stage-$new") (& $files "$folder\app")) { Fail 'the installed files are not those of the new version' }
 }
 
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class Mouse {
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, int[] sides);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint message, IntPtr keys, IntPtr position);
+    // Presses the left button at a place given from the window's right and top edges.
+    public static void Press(IntPtr window, int right, int top) {
+        SetThreadDpiAwarenessContext(new IntPtr(-4));      // real pixels
+        var sides = new int[4];
+        GetClientRect(window, sides);
+        int dpi = (int)GetDpiForWindow(window);
+        var position = new IntPtr((top * dpi / 96) << 16 | (sides[2] - right * dpi / 96));
+        PostMessage(window, 0x200, IntPtr.Zero, position);
+        PostMessage(window, 0x201, new IntPtr(1), position);
+        PostMessage(window, 0x202, IntPtr.Zero, position);
+    }
+}
+'@
+
 $profileNames = 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'QT_FORCE_STDERR_LOGGING'
 $profileBefore = @{}
 foreach ($variable in $profileNames) { $profileBefore[$variable] = [Environment]::GetEnvironmentVariable($variable) }
@@ -171,19 +193,13 @@ try {
     if (@(Select-String -SimpleMatch "$file " "$work\requests").Count -ne $requests) { Fail 'downloaded again after a crash' }
     'Updated after a crash without another download'
 
-    # Restart to update, as someone presses it.
+    # Restart to update, as someone presses it. Animations would stand still while the screen is locked.
     Install-Old
+    Set-Content "$env:LOCALAPPDATA\rill\rill.conf" "[ui]`nreduceMotion=true"
     $rill = Open-Rill
     Wait-Ready
-    Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-    $condition = New-Object Windows.Automation.PropertyCondition ([Windows.Automation.AutomationElement]::NameProperty), 'Restart to update'
-    $script:button = $null
-    Wait-Until 'the button' {
-        $script:button = [Windows.Automation.AutomationElement]::FromHandle($rill.MainWindowHandle).FindFirst('Descendants', $condition)
-        $script:button
-    }
-    $script:button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
-    if (-not $rill.WaitForExit(30000)) { Fail 'Rill did not restart' }
+    # The button is 44 from the right in a banner 36 high.
+    Wait-Until 'the restart' { [Mouse]::Press($rill.MainWindowHandle, 60, 18); $rill.WaitForExit(1000) } 30
     Wait-Until 'the new window' {
         $script:next = Get-CimInstance Win32_Process -Filter "Name = 'rill.exe'" | Where-Object { $_.ExecutablePath -eq $app } | Select-Object -First 1
         $script:next -and (Get-Process -Id $script:next.ProcessId -ErrorAction SilentlyContinue).MainWindowHandle -ne 0
