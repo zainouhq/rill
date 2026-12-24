@@ -1,0 +1,12 @@
+{
+  "name": "rill-website",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "check": "node check.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.173.1"
+  }
+}

@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Rill — RSS reader for Linux and macOS</title>
+<meta name="description" content="Rill is a quiet, keyboard-first RSS reader for Linux and macOS. Follow sites, sync with FreshRSS or Miniflux, and save pages to read offline. Free and open source.">
+<link rel="canonical" href="https://rill.zainou.com/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://rill.zainou.com/">
+<meta property="og:title" content="Rill: every site you follow, in one stream">
+<meta property="og:description" content="A quiet, keyboard-first RSS reader for Linux and macOS.">
+<meta property="og:image" content="https://rill.zainou.com/share.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Every site you follow, in one stream. Headlines float down a colorful river.">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="stylesheet" href="site.css">
+<main class="map">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+    <g id="old"></g><g id="river"></g><g id="headlines"></g>
+    <path id="lake" transform="translate(0 2720)" d="M-20 3790C120 3700 260 3742 420 3700C540 3668 610 3640 720 3642C850 3640 920 3690 1060 3702C1210 3716 1320 3672 1460 3752V4600H-20Z" style="fill:var(--ink)"/>
+  </defs></svg>
+  <svg class="band wide" viewBox="0 0 1440 7100" aria-hidden="true"><use href="#old"/><use href="#river"/><path class="current"/><use href="#headlines"/><use href="#lake"/></svg>
+  <header class="topbar">
+    <div class="brand"><svg viewBox="50 50 360 360" fill="none" stroke="currentColor"><path d="M170 78H78V382H382V290" stroke-width="32"/><path d="M137 142H241L320 221V327M137 228H198L235 265V327" stroke-width="40"/><path d="M130 308H171" stroke-width="41"/></svg> Rill</div>
+    <nav class="links"><a href="#keys">Keyboard</a><a href="#keep">Highlights</a><a href="#later">Read Later</a><a href="https://git.zainou.com/peter/rill">Source</a></nav>
+  </header>
+  <section class="hero">
+    <h1>Every site you follow, in one stream.</h1>
+    <p>Rill is a quiet RSS reader for Linux and macOS, made for the keyboard. The newest story comes first, and the list has an end.</p>
+    <div class="go">
+      <button class="pill" data-install><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</button>
+      <div class="controls"><button data-do="j"><kbd>J</kbd> Downstream</button><button data-do="k"><kbd>K</kbd> Back</button></div>
+    </div>
+    <p class="hint">Version 0.1.0. Free and open source.</p>
+  </section>
+  <svg class="band small" viewBox="655 20 700 740" aria-hidden="true"><use href="#old"/><use href="#river"/><path class="current"/><use href="#headlines"/></svg>
+  <section class="app">
+    <div class="shot" data-wide="t" data-narrow="s">
+      <a title="Open the full screenshot"><picture><source media="(max-width: 999px)"><img alt="Rill with an article open"></picture></a>
+      <div class="wears">
+        <span>On Omarchy, Rill wears your theme.</span>
+        <div role="group" aria-label="Preview an Omarchy theme"></div>
+        <span>Everywhere else it goes light or dark, like this page.</span>
+      </div>
+    </div>
+  </section>
+  <section class="bring">
+    <h2>Bring your sources along.</h2>
+    <p>Paste a site address and Rill finds its feeds. Coming from another reader? Import your folders as an OPML file. If you use FreshRSS or Miniflux, connect as many accounts as you like. Stars and read marks stay in sync.</p>
+  </section>
+  <svg class="band small" viewBox="780 2690 700 680" aria-hidden="true"><use href="#old"/><use href="#river"/><path class="current"/><use href="#headlines"/></svg>
+  <section class="keys" id="keys">
+    <h2>Leave the mouse on the bank.</h2>
+    <p>Read, sort and save a whole morning of stories from the letter keys. They run this page too, so go ahead and star something.</p>
+    <div class="board" role="group" aria-label="Rill’s letter keys"></div>
+    <p class="does"></p>
+    <button class="text-link" data-do="?">See every shortcut</button>
+  </section>
+  <svg class="band small" viewBox="-20 3850 700 560" aria-hidden="true"><use href="#old"/><use href="#river"/><path class="current"/><use href="#headlines"/></svg>
+  <section class="keep" id="keep">
+    <h2>Read the whole story. <br>Keep the best line.</h2>
+    <p>Some feeds only carry the first few lines, so <strong>T</strong> brings in the full article, and <strong>→</strong> opens its web page inside Rill. Once a story is in Read Later, select a sentence and press <strong>H</strong> to mark it and leave yourself a note.</p>
+    <article class="pane">
+      <header><button data-do="t"><kbd>T</kbd> <span>Show the feed’s version</span></button><button data-do="h"><kbd>H</kbd> Highlight a selection</button></header>
+      <div class="story">
+        <h3>What makes a map legible?</h3>
+        <p class="cut">Every map begins with a decision about what to leave out. The surveyor sees a thousand things from the…</p>
+        <p class="full">Every map begins with a decision about what to leave out. The surveyor sees a thousand things from the hilltop, and the engraver keeps perhaps thirty of them.</p>
+        <p class="full">I used to think of this as loss. After a winter in the archive I have come around to the opposite view. <mark data-note="Use this for the talk in March">A good map is an act of attention.</mark> Somebody stood in the rain and decided that this wall mattered and that one did not.</p>
+        <p class="full">Look at the blank areas on an old sheet and you will see how much work they do. The empty moor makes the single path across it impossible to miss.</p>
+      </div>
+    </article>
+  </section>
+  <svg class="band small" viewBox="740 5340 700 640" aria-hidden="true"><use href="#old"/><use href="#river"/><path class="current"/><use href="#headlines"/></svg>
+  <section class="later" id="later">
+    <h2>Save it for later.</h2>
+    <p>Press <strong>L</strong> on a story, or <strong data-mac="⌘L">Ctrl+L</strong> to paste any address. Rill keeps the text on your computer, so you can read it without a connection.</p>
+    <div class="shot" data-wide="r" data-narrow="q">
+      <a title="Open the full screenshot"><picture><source media="(max-width: 999px)" width="720" height="960"><img alt="Read Later in Rill, with a tagged and highlighted article open" width="1440" height="992" loading="lazy"></picture></a>
+    </div>
+    <ul class="facts">
+      <li><strong>On your other computers</strong> Sync saved pages, tags, highlights and notes through a WebDAV folder of your own, for example on Nextcloud.</li>
+      <li><strong>From your browser</strong> On Linux, <a href="https://git.zainou.com/peter/rill/src/branch/master/docs/browser.md">an extension</a> saves the tab you’re looking at.</li>
+      <li><strong>When you need it again</strong> Press / to search the full text of everything in your library.</li>
+      <li><strong>In your scripts</strong> <a href="https://git.zainou.com/peter/rill/src/branch/master/docs/cli.md">The rill command</a> can search, save and export too.</li>
+    </ul>
+  </section>
+  
+<svg class="band small" viewBox="740 5990 700 600" aria-hidden="true"><use href="#old"/><use href="#river"/><path class="current"/><use href="#headlines"/><use href="#lake"/></svg>
+  <section class="lake">
+    <svg class="tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M4 12.5L9.5 18L20 6.5"/></svg>
+    <h2>You’re all caught up.</h2>
+    <p class="kept" hidden></p>
+    <p class="unkept">That’s the end of the stream. The stories you star or save will be here when you want them again.</p>
+    <button class="pill" data-install><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</button>
+    <nav class="links" aria-label="More about Rill">
+      <a href="https://downloads.zainou.com/rill/v0.1.0/#notes">What’s in 0.1.0</a>
+      <a href="https://git.zainou.com/peter/rill/src/branch/master/docs/using-rill.md">Guide</a>
+      <a href="https://git.zainou.com/peter/rill">Source</a>
+      <a href="https://github.com/zainouhq/rill/issues">Report a problem</a>
+      <a href="https://zainou.com/">Made by Zainou</a>
+    </nav>
+  </section>
+  <button class="pen" hidden><kbd>H</kbd> Highlight</button>
+  <div class="hud"><kbd></kbd><span role="status"></span><button hidden>Undo</button></div>
+  <dialog class="every-key" aria-label="Every shortcut">
+    <form method="dialog"><button aria-label="Close">×</button></form>
+    <h2>Every shortcut</h2>
+    <p>In Rill, press ? to open this list.</p>
+    <div class="groups"></div>
+  </dialog>
+<dialog class="install" aria-label="Get Rill">
+    <form method="dialog"><button aria-label="Close">×</button></form>
+    <h2>Get Rill 0.1.0</h2>
+    <section>
+      <h3>Linux</h3>
+      <a class="pill" href="https://downloads.zainou.com/rill/v0.1.0/Rill-0.1.0-x86_64.AppImage">AppImage <small>152 MB</small></a>
+      <p>For Omarchy and other x86-64 systems with glibc 2.39 or newer, as in Ubuntu 24.04. Make the file executable and open it. It updates itself.</p>
+    </section>
+    <section data-system="mac">
+      <h3>macOS</h3>
+      <a class="pill" href="https://downloads.zainou.com/rill/v0.1.0/Rill-0.1.0-macos-universal.dmg">Disk image <small>220 MB</small></a>
+      <p>For macOS 14.4 or newer, on Apple silicon and Intel. Drag Rill into Applications. It updates itself. The Mac app is newer than the Linux one and less tested.</p>
+    </section>
+    <p>There’s no Windows download yet, but you can <a href="https://git.zainou.com/peter/rill/src/branch/master/docs/building.md#windows-11-x64">build it yourself</a>. Checksums and licenses are with <a href="https://downloads.zainou.com/rill/">all the files</a>.</p>
+  </dialog>
+</main>
+<script src="map.js"></script>
+<script src="page.js"></script>
+</html>
