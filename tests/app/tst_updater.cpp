@@ -151,12 +151,59 @@ private slots:
         QCOMPARE(updater->version(), "1.0.1");
         QCOMPARE(installer->calls.size(), problem == 3 ? 1 : 0);
         QVERIFY(!QFile::exists(installer->downloadPath()));
+        // What was downloaded and did not work is not downloaded again every day, but on request.
+        if (problem >= 2) {
+            const qsizetype calls = installer->calls.size();
+            settings->setLastUpdateCheck(0);
+            create();
+            server->requests.clear();
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Cannot install Rill 1.0.1"));
+            updater->start(0);
+            QTRY_COMPARE(updater->state(), Updater::Failed);
+            QVERIFY(!paths().contains("/v1.0.1/Rill-1.0.1.bin"));
+            QCOMPARE(installer->calls.size(), calls);
+            QVERIFY(settings->lastUpdateCheck() > 0);
+            QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Cannot install Rill 1.0.1"));
+            updater->check();
+            QTRY_VERIFY(paths().contains("/v1.0.1/Rill-1.0.1.bin"));
+            QTRY_COMPARE(updater->state(), Updater::Failed);
+            create();
+        }
         // The next good release still arrives.
         release("1.0.2");
         installer->broken = false;
-        updater->check();
+        updater->start(0);
+        settings->setLastUpdateCheck(0);
         QTRY_COMPARE(updater->state(), Updater::Ready);
         QCOMPARE(updater->version(), "1.0.2");
+    }
+    void aLostConnectionIsNotAFailure() {
+        release("1.0.1");
+        for (const QString& name : {QStringLiteral("Rill-1.0.1.bin"), QStringLiteral("Rill-1.0.1-from-1.0.0.patch")})
+            server->route("/v1.0.1/" + name, [](const auto&) {
+                FakeHttpServer::Response cut;
+                cut.body = "all of 1.0.1";
+                cut.cutAfter = 4;
+                return cut;
+            });
+        updater->start(0);
+        QTRY_VERIFY(paths().contains("/v1.0.1/Rill-1.0.1.bin"));
+        QTRY_COMPARE(updater->state(), Updater::Idle);
+        QCOMPARE(installer->calls, QStringList());
+        QCOMPARE(settings->lastUpdateCheck(), 0);       // tried again today
+        QCOMPARE(settings->failedUpdate(), QString());
+        QVERIFY(!QFile::exists(installer->downloadPath()));
+        updater->check();
+        QTRY_COMPARE(updater->state(), Updater::Offline);
+        release("1.0.1");
+        updater->check();
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+    }
+    void followsARedirectWithoutAHost() {
+        release("1.0.1");
+        server->routeStatic("/latest/SHA256SUMS", 302, {}, {{"Location", "/v1.0.1/SHA256SUMS"}});
+        updater->check();
+        QTRY_COMPARE(updater->state(), Updater::Ready);
     }
     void neverGoesBack() {
         release("1.0.0");

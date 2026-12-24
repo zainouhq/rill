@@ -17,7 +17,12 @@ DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends xv
 work=$(mktemp -d /tmp/update.XXXXXX)
 chmod 755 "$work"
 server=
-trap '[[ -z $server ]] || kill "$server"; rm -rf "$work"' EXIT
+finish() {
+    if (($1)); then tail -n 40 /home/reader/errors "$work/requests" >&2 || true; fi
+    [[ -z $server ]] || kill "$server"
+    rm -rf "$work"
+}
+trap 'finish $?' EXIT
 
 mkdir -p "$build"
 openssl genpkey -algorithm ed25519 -out "$work/key.pem" 2>/dev/null
@@ -28,6 +33,7 @@ release=$site/v$new
 file=Rill-$new-x86_64.AppImage
 patch=Rill-$new-x86_64-from-$old.patch
 mkdir -p "$release"
+packing=()
 for version in $old $new; do
     # Runs right after project(), so everything below it sees the other version.
     echo "set(PROJECT_VERSION $version)" > "$build/version.cmake"
@@ -35,13 +41,14 @@ for version in $old $new; do
         -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_PROJECT_rill_INCLUDE="$build/version.cmake" -DRILL_UPDATE_KEY_FILE="$build/key.pem" \
         -DRILL_UPDATE_URL="http://127.0.0.1:$port/rill" >/dev/null
     cmake --build "$build" | tail -1
-    rm -rf "$work/AppDir"
-    cp -a "$base" "$work/AppDir"
+    cp -a "$base" "$work/AppDir-$version"
     cmake --install "$build" --prefix "$work/install" >/dev/null
-    cp "$work/install/usr/bin/rill" "$work/AppDir/usr/bin/rill" 2>/dev/null || cp "$work/install/bin/rill" "$work/AppDir/usr/bin/rill"
+    cp "$work/install/bin/rill" "$work/AppDir-$version/usr/bin/rill"
     ARCH=x86_64 VERSION=$version "$tools/squashfs-root/AppRun" --no-appstream --runtime-file "$tools/runtime" \
-        "$work/AppDir" "$work/Rill-$version-x86_64.AppImage" >/dev/null 2>&1
+        "$work/AppDir-$version" "$work/Rill-$version-x86_64.AppImage" >/dev/null 2>&1 &
+    packing+=($!)
 done
+for job in "${packing[@]}"; do wait "$job"; done
 mv "$work/$file" "$release/"
 "$build/src/app/update/rill-patch" make "$work/Rill-$old-x86_64.AppImage" "$release/$file" "$release/$patch"
 ls -l "$release"

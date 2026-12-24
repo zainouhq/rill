@@ -21,6 +21,7 @@ namespace {
 constexpr qint64 Day = 24 * 60 * 60;
 constexpr qint64 MostText = 64 * 1024;       // SHA256SUMS and its signature
 constexpr qint64 MostPackage = 1LL << 30;
+constexpr int Quarter = 15 * 60 * 1000, Hour = 4 * Quarter;
 
 qint64 now() { return QDateTime::currentSecsSinceEpoch(); }
 bool newer(const QString& a, const QString& b) { return QVersionNumber::fromString(a) > QVersionNumber::fromString(b); }
@@ -60,7 +61,7 @@ void Updater::start(int firstMs) {
 }
 
 void Updater::tick() {
-    m_timer.setInterval(15 * 60 * 1000);
+    m_timer.setInterval(Quarter);
     const qint64 last = m_settings.lastUpdateCheck(), time = now();
     if (m_settings.automaticUpdates() && (time < last || time - last >= Day)) check(false);
 }
@@ -79,7 +80,8 @@ void Updater::check(bool asked) {
     QNetworkReply* reply = get(QStringLiteral("latest/SHA256SUMS"), false);
     connect(reply, &QNetworkReply::finished, this, [this, reply] {
         static const QRegularExpression folder(QStringLiteral("/v(\\d+\\.\\d+\\.\\d+)/SHA256SUMS$"));
-        const auto match = folder.match(reply->header(QNetworkRequest::LocationHeader).toUrl().path());
+        // Not the parsed LocationHeader, which Qt leaves empty for an address without a host.
+        const auto match = folder.match(QUrl::fromEncoded(reply->rawHeader("Location")).path());
         if (reply->error() != QNetworkReply::NoError || !match.hasMatch()) return offline();
         const QString version = match.captured(1);
         if (m_before == Ready && !newer(version, m_known)) {
@@ -104,7 +106,10 @@ void Updater::found(const QString& version, const QByteArray& checksums) {
     m_checksums = checksums;
     // The name in the signed list ties it to this version.
     if (checksum(m_installer->package(version)).isEmpty()) return fail(QStringLiteral("it has no file for this system"));
-    if (m_settings.automaticUpdates() && m_installer->writable()) return installFound();
+    if (m_settings.automaticUpdates() && m_installer->writable()) {
+        if (!m_asked && m_settings.failedUpdate() == version) return fail(QStringLiteral("it failed before"));
+        return installFound();
+    }
     checked();
     setState(Available, version);
 }
@@ -142,7 +147,7 @@ void Updater::download(bool isPatch) {
     const auto save = [reply, file, hash] {
         const QByteArray bytes = reply->readAll();
         hash->addData(bytes);
-        if (file->size() + bytes.size() > MostPackage || file->write(bytes) != bytes.size()) reply->abort();
+        if (file->write(bytes) != bytes.size() || file->size() > MostPackage) reply->abort();
     };
     connect(reply, &QNetworkReply::readyRead, this, save);
     connect(reply, &QNetworkReply::finished, this, [this, reply, file, hash, save, name, isPatch] {
@@ -150,9 +155,13 @@ void Updater::download(bool isPatch) {
         if (complete) save();
         const bool written = file->error() == QFile::NoError && file->flush();
         file->close();
+        const bool tooLarge = file->size() > MostPackage;
         const auto failed = [this, file, isPatch](const QString& error) {
             file->remove();
-            if (!isPatch) return fail(error);
+            if (!isPatch) {
+                m_settings.setFailedUpdate(m_version);
+                return fail(error);
+            }
             qCInfo(lcUpdate).noquote() << "Downloading all of Rill" << m_version << "because the patch failed:" << error;
             download(false);
         };
@@ -160,6 +169,13 @@ void Updater::download(bool isPatch) {
         if (!complete && !m_asked && !m_settings.automaticUpdates()) {
             file->remove();
             return settle(m_before, m_known);
+        }
+        if (tooLarge) return failed(QStringLiteral("the download is too large"));
+        if (!complete && !isPatch) {
+            qCInfo(lcUpdate).noquote() << "Rill" << m_version << "did not arrive:" << reply->errorString();
+            file->remove();
+            if (m_timer.isActive()) m_timer.start(Hour);    // not all of it every quarter of an hour
+            return offline();
         }
         if (!complete) return failed(reply->errorString());
         if (hash->result().toHex() != checksum(name)) return failed(QStringLiteral("the download is damaged"));

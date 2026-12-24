@@ -52,7 +52,8 @@ megabytes that changed, and checks that Zainou signed it. **Restart to update** 
 General opens it. Without a restart, the next start does. Your library, accounts and settings stay as they are.
 
 Turn off **Automatic updates** in Settings → General to have Rill look only when you choose **Check for
-updates**. If Rill can't write to the folder it is in, it says so and offers the download page.
+updates**. If Rill can't write to the folder it is in, it says so and offers the download page. It does the same if
+a version can't be installed, and downloads that version again only when you choose **Check for updates**.
 
 A package updates with your system, and a build of your own when you rebuild it. Neither has these settings.
 
