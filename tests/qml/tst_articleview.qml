@@ -1886,7 +1886,8 @@ Item {
                 }
                 web().loadingChanged.connect(again)
                 expectLoad(() => { App.settings.readingLineHeight = 150 })
-                tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !web().loading, 3000)
+                // Until it settles, the old document or the new one still at its top can be showing.
+                tryVerify(() => App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && view.settling === null, 5000)
                 tryVerify(() => topParagraph() === "p70", 3000, "top paragraph after two changes " + topParagraph())
                 // The next restyle starts from the restored position too.
                 expectLoad(() => { App.settings.readingLineHeight = 140 })
@@ -1917,7 +1918,7 @@ Item {
             view.renderedKeyChanged.connect(next)
             try {
                 App.settings.readingLineHeight = 180
-                tryVerify(() => queued && App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && !web().loading, 5000)
+                tryVerify(() => queued && App.settings.readingMeasure === 72 && view.renderedKey === view.renderKey && !view.transitioning && view.settling === null, 5000)
             } finally {
                 view.renderedKeyChanged.disconnect(next)
             }
