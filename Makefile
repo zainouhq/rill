@@ -41,7 +41,7 @@ STAGE := $(BUILD_DIR)/dmg
 DMG   := $(BUILD_DIR)/Rill-$(VERSION)-$(ARCH).dmg
 CMAKE_CONFIGURE := cmake -S . -G "$(GENERATOR)" $(if $(QT_PREFIX),-DCMAKE_PREFIX_PATH="$(QT_PREFIX)") $(CMAKE_FLAGS)
 
-.PHONY: app run dmg test clean help
+.PHONY: app run deploy dmg test clean help
 
 app:
 	$(CMAKE_CONFIGURE) -B "$(BUILD_DIR)" -DCMAKE_BUILD_TYPE=Release -DRILL_BUILD_TESTS=OFF
@@ -55,24 +55,20 @@ else
 endif
 
 ifeq ($(UNAME),Darwin)
-dmg: app
+# A copy of the app with Qt in it, not yet signed.
+deploy: app
 	@[ -n "$(MACDEPLOYQT)" ] || { echo "make dmg: macdeployqt not found; install Qt (brew install qt) or set MACDEPLOYQT" >&2; exit 1; }
-	rm -rf "$(STAGE)" "$(DMG)"
+	rm -rf "$(STAGE)"
 	mkdir -p "$(STAGE)"
 	ditto "$(APP)" "$(STAGE)/Rill.app"
 	"$(MACDEPLOYQT)" "$(STAGE)/Rill.app" -qmldir="$(CURDIR)/src/app/qml" -always-overwrite
 	for library in $(EXTRA_LIBRARIES); do ditto "$$library" "$(STAGE)/Rill.app/Contents/Frameworks/$$(basename "$$library")"; done
 	minimum=$$(xcrun vtool -show-build "$(STAGE)/Rill.app/Contents/MacOS/Rill" | awk '$$1 == "minos" { v = $$2 } END { print v }'); \
 		plutil -replace LSMinimumSystemVersion -string "$$minimum" "$(STAGE)/Rill.app/Contents/Info.plist"
-	scripts/macos-sign.sh "$(STAGE)/Rill.app" "$(SIGN_IDENTITY)"
-	# The app needs its own ticket to start on a Mac that is offline, because it leaves the DMG behind.
-	[ -z "$(NOTARY_PROFILE)" ] || scripts/macos-notarize.sh "$(STAGE)/Rill.app" "$(NOTARY_PROFILE)"
-	ln -s /Applications "$(STAGE)/Applications"
-	hdiutil create -volname "Rill $(VERSION)" -srcfolder "$(STAGE)" -ov -format ULMO "$(DMG)"
-	[ "$(SIGN_IDENTITY)" = - ] || codesign --sign "$(SIGN_IDENTITY)" --timestamp "$(DMG)"
-	[ -z "$(NOTARY_PROFILE)" ] || scripts/macos-notarize.sh "$(DMG)" "$(NOTARY_PROFILE)"
-	hdiutil verify "$(DMG)"
-	@echo "Built $(DMG)"
+
+dmg: deploy
+	rm -f "$(DMG)"
+	SIGN_IDENTITY="$(SIGN_IDENTITY)" NOTARY_PROFILE="$(NOTARY_PROFILE)" scripts/macos-dmg.sh "$(STAGE)" "$(DMG)" "$(VERSION)"
 else
 dmg:
 	@echo "make dmg: a DMG can only be built on macOS" >&2; exit 1

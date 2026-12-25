@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Updates a signed Rill.app from one version to the next through a local server, as docs/building.md describes. Needs
+# Updates a signed Rill.app from one version to the next through a local server, as docs/building.md describes: the
+# download for this Mac's processor, and the universal one, which turns into it. Needs
 # SIGN_IDENTITY, the Developer ID certificate that installed copies trust, and a current OpenSSL first on PATH. It
 # opens Rill windows for a few minutes. It has a home folder and an update key of its own, and never contacts
 # downloads.zainou.com. Written for macOS's stock bash 3.2.
@@ -24,8 +25,10 @@ cleanup() {
 trap cleanup EXIT
 old=90.0.0 new=90.0.1 port=8197
 release=$work/site/rill/v$new
-file=Rill-$new-macos-universal.dmg
-patch=Rill-$new-macos-universal-from-$old.patch
+processor=x86_64
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then processor=arm64; fi
+file=Rill-$new-macos-$processor.dmg
+patch=Rill-$new-macos-$processor-from-$old.patch
 
 mkdir -p "$build" "$release" "$work/apps"
 openssl genpkey -algorithm ed25519 -out "$work/key.pem" 2>/dev/null || fail "install a current OpenSSL and put it first on PATH"
@@ -34,16 +37,20 @@ openssl pkey -in "$work/key.pem" -pubout -out "$build/key.pem"
 for version in $old $new; do
     # Runs right after project(), so everything below it sees the other version.
     echo "set(PROJECT_VERSION $version)" > "$build/version.cmake"
-    make dmg VERSION="$version" BUILD_DIR="$build" ARCH=macos-universal QT_PREFIX="$qt" MACDEPLOYQT="$qt/bin/macdeployqt" \
-        EXTRA_LIBRARIES="'$qt/lib/libcrypto.3.dylib' '$qt/lib/libssl.3.dylib'" SIGN_IDENTITY="$SIGN_IDENTITY" \
-        CMAKE_FLAGS="-DRILL_UPDATES=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4 '-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local' \
+    make deploy BUILD_DIR="$build" QT_PREFIX="$qt" MACDEPLOYQT="$qt/bin/macdeployqt" \
+        EXTRA_LIBRARIES="'$qt/lib/libcrypto.3.dylib' '$qt/lib/libssl.3.dylib'" \
+        CMAKE_FLAGS="-DRILL_UPDATES=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.4 '-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64' '-DCMAKE_IGNORE_PREFIX_PATH=/opt/homebrew;/usr/local' \
             '-DCMAKE_PROJECT_rill_INCLUDE=$build/version.cmake' '-DRILL_UPDATE_KEY_FILE=$build/key.pem' \
             -DRILL_UPDATE_URL=http://127.0.0.1:$port/rill" > "$work/build.log" 2>&1 || { tail -30 "$work/build.log" >&2; exit 1; }
-    mkdir "$work/$version"
-    ditto "$build/dmg/Rill.app" "$work/$version/Rill.app"
+    for kind in $processor universal; do
+        mkdir -p "$work/$version/$kind"
+        ditto "$build/dmg/Rill.app" "$work/$version/$kind/Rill.app"
+        scripts/macos-slim.sh "$work/$version/$kind/Rill.app" "$kind"
+        scripts/macos-sign.sh "$work/$version/$kind/Rill.app" "$SIGN_IDENTITY"
+    done
 done
-mv "$build/$file" "$work/good.dmg"
-"$build/src/app/update/rill-patch" make "$work/$old/Rill.app" "$work/$new/Rill.app" "$work/good.patch"
+hdiutil create -quiet -volname Rill -srcfolder "$work/$new/$processor" -format ULMO "$work/good.dmg"
+"$build/src/app/update/rill-patch" make "$work/$old/$processor/Rill.app" "$work/$new/$processor/Rill.app" "$work/good.patch"
 ls -l "$work/good.dmg" "$work/good.patch"
 python3 -I scripts/update-server.py "$work/site" "$new" "$port" > "$work/port" 2> "$work/requests" &
 server=$!
@@ -56,10 +63,10 @@ publish() {    # publish KEY DMG [PATCH]
     openssl pkeyutl -sign -rawin -inkey "$1" -in "$release/SHA256SUMS" -out "$release/SHA256SUMS.sig"
 }
 version() { plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist"; }
-fresh() {
+fresh() {     # fresh [KIND]
     rm -rf "$app" "$home"
     mkdir -p "$home/Library/Caches"
-    ditto "$work/$old/Rill.app" "$app"
+    ditto "$work/$old/${1:-$processor}/Rill.app" "$app"
     : > "$work/requests"
 }
 start() {
@@ -88,7 +95,7 @@ updated() {
     local signer
     signer=$(codesign --display --verbose=2 "$app" 2>&1)
     grep -Fxq 'TeamIdentifier=GVHT3UBJT7' <<< "$signer" || fail "another team signed the app"
-    diff -r "$work/$new/Rill.app" "$app" || fail "the app is not the new one"
+    diff -r "$work/$new/$processor/Rill.app" "$app" || fail "the app is not the new one"
     [ "$("$app/Contents/MacOS/Rill" --version)" = "rill $new" ]
 }
 
@@ -109,16 +116,16 @@ printf x >> "$release/$patch"
 refused "damaged downloads"
 # A correctly signed list cannot vouch for an app that Zainou did not sign.
 mkdir "$work/adhoc"
-ditto "$work/$new/Rill.app" "$work/adhoc/Rill.app"
+ditto "$work/$new/$processor/Rill.app" "$work/adhoc/Rill.app"
 codesign --force --sign - "$work/adhoc/Rill.app" 2>/dev/null
 hdiutil create -quiet -volname Rill -srcfolder "$work/adhoc" -format UDRO "$work/adhoc.dmg"
-"$build/src/app/update/rill-patch" make "$work/$old/Rill.app" "$work/adhoc/Rill.app" "$work/adhoc.patch"
+"$build/src/app/update/rill-patch" make "$work/$old/$processor/Rill.app" "$work/adhoc/Rill.app" "$work/adhoc.patch"
 publish "$work/key.pem" "$work/adhoc.dmg" "$work/adhoc.patch"
 refused "app signed by someone else"
 
-for case in patch "whole download"; do
-    fresh
-    if [ "$case" = patch ]; then publish "$work/key.pem" "$work/good.dmg" "$work/good.patch"; else publish "$work/key.pem" "$work/good.dmg"; fi
+for case in patch "whole download" "universal copy"; do
+    if [ "$case" = "universal copy" ]; then fresh universal; else fresh; fi
+    if [ "$case" = "whole download" ]; then publish "$work/key.pem" "$work/good.dmg"; else publish "$work/key.pem" "$work/good.dmg" "$work/good.patch"; fi
     # As if Rill had been killed while it copied the new app.
     mkdir -p "$stage/new/image"
     hdiutil attach -quiet -nobrowse -readonly -mountpoint "$stage/new/image" "$work/good.dmg"
@@ -128,6 +135,7 @@ for case in patch "whole download"; do
     [ "$(version "$app")" = "$old" ] || fail "the app changed while it was running"
     if grep -qF "$stage" <<< "$(mount)"; then fail "the disk image is still mounted"; fi
     if [ "$case" = patch ] && grep -q "$file " "$work/requests"; then fail "the patch was not enough"; fi
+    if [ "$case" = "universal copy" ] && grep -q "$patch " "$work/requests"; then fail "tried a patch for another app"; fi
     quit
     updated
     start
@@ -135,7 +143,7 @@ for case in patch "whole download"; do
     until_true gone
     quit
     updated
-    echo "Updated on quitting with the $case"
+    echo "Updated on quitting: $case"
 done
 
 # A version that was ready when Rill crashed is installed later without another download.

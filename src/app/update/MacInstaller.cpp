@@ -10,11 +10,13 @@
 #include <QFileInfo>
 #include <QLockFile>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QVersionNumber>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 
 namespace {
@@ -34,9 +36,14 @@ public:
                && device(m_app) == device(QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation))
                && !QFileInfo::exists(m_dir + "/refused-" + rill::version());
     }
-    QString package(const QString& version) const override { return QStringLiteral("Rill-%1-macos-universal.dmg").arg(version); }
+    // The download for this Mac's processor. It also replaces the universal copy, and Intel's on Apple silicon.
+    QString package(const QString& version) const override {
+        return QStringLiteral("Rill-%1-macos-%2.dmg").arg(version, processor());
+    }
+    // Patches are made for copies that already are that download.
     QString patch(const QString& version) const override {
-        return QStringLiteral("Rill-%1-macos-universal-from-%2.patch").arg(version, rill::version());
+        if (isUniversal() || QSysInfo::buildCpuArchitecture() != processor()) return {};
+        return QStringLiteral("Rill-%1-macos-%2-from-%3.patch").arg(version, processor(), rill::version());
     }
     QString lockFile() const override { return m_dir + "/lock"; }
     QString downloadPath() const override { return m_dir + "/download"; }
@@ -110,6 +117,17 @@ public:
     }
 
 private:
+    // Not the one Rill was built for: Apple silicon runs Intel's programs too.
+    static QString processor() {
+        int arm = 0;
+        size_t size = sizeof arm;
+        const bool known = sysctlbyname("hw.optional.arm64", &arm, &size, nullptr, 0) == 0;
+        return known && arm ? QStringLiteral("arm64") : QStringLiteral("x86_64");
+    }
+    bool isUniversal() const {
+        QFile program(m_app + "/Contents/MacOS/Rill");
+        return !program.open(QIODevice::ReadOnly) || program.read(4) == QByteArrayView("\xca\xfe\xba\xbe", 4);
+    }
     bool run(const char* program, const QStringList& arguments, QString* output = nullptr) const {
         return runProgram(QLatin1String(program), arguments, m_cancelled, output);
     }

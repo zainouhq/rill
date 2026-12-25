@@ -25,12 +25,12 @@ run's commit is the tag's, unpack the artifact and run `sha256sum -c SHA256SUMS`
 whole set, licenses and `SHA256SUMS` included.
 
 The Forgejo workflow **macOS download** does the same for the Mac, on tags and on manual runs. It
-uploads the `Rill-macos-universal` artifact, a DMG for Apple silicon and Intel with
-`SHA256SUMS-macos`, only after Apple notarized the DMG and the app in it passed its checks. Check
+uploads the `Rill-macos` artifact, the DMGs `arm64` for Apple silicon, `x86_64` for Intel and `universal` with
+`SHA256SUMS-macos`, only after Apple notarized them and the apps in them passed their checks. Check
 the commit and the checksum as above. The runner's Mac needs someone logged in, the Zainou Developer
 ID certificate, which expires on 2028-01-22, and the `zainou-notary` credentials. The [build
 instructions](building.md#macos-download) describe both. Before tagging, check for a newer OpenSSL
-3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMG on a
+3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMGs on a
 Mac that has never run Rill.
 
 ## Assemble the release
@@ -38,7 +38,7 @@ Mac that has never run Rill.
 Unpack both artifacts of the tag's runs and put them together on Linux:
 
 ```bash
-RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos-universal release
+RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos release
 ```
 
 It checks both sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
@@ -53,8 +53,12 @@ The builds download the published version from it and check its signature to mak
 one version before you tag the next. A tag's build fails if downloads.zainou.com cannot be reached. A copy that is several versions behind downloads the whole new version.
 
 Installed copies also rely on the following. Changing any of them leaves people on the version they have: the
-address, the file names of the AppImage, the DMG and the patches, `Rill.app` at the top of the DMG, what
+address, the file names of the AppImage, the DMGs and the patches, `Rill.app` at the top of the DMG, what
 `rill --version` prints, the bundle identifier and the team that signs the Mac app.
+
+Copies of 0.1.0 know only the universal DMG, so keep it in every release. Later copies ask for their own processor's,
+and a universal one turns into that at its next update. Offer people the two small DMGs: once a release has them, link
+both in `website/public/index.html` instead of the universal one.
 
 ## What the mirror pushes
 

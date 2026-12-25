@@ -204,12 +204,14 @@ with Homebrew's Qt it runs only on the same processor and about the same macOS v
 
 ### macOS download
 
-`scripts/macos-release.sh` builds the DMG for other people. It uses Qt's own macOS kit and OpenSSL,
-which `scripts/macos-qt.sh` puts in `~/Library/Caches/rill-macos-qt`, so the app runs on Apple
-silicon and Intel from macOS 14.4 on. It signs the app with a Developer ID and the hardened runtime,
-has Apple notarize the app and the DMG, and then checks the finished app on both processors. Before
-that it runs the tests with the same Qt, except the QML tests, which open windows on the Mac's
-screen. Apart from Xcode, CMake and Ninja it needs Rosetta and two items in your keychain:
+`scripts/macos-release.sh` builds the DMGs for other people: one for Apple silicon, one for Intel and a
+universal one for both. It uses Qt's own macOS kit and OpenSSL, which `scripts/macos-qt.sh` puts in
+`~/Library/Caches/rill-macos-qt`, so the app runs from macOS 14.4 on. `scripts/macos-slim.sh` leaves out the
+parts of Qt that Rill never uses and, except in the universal one, the code for the other processor. That
+takes the app from about 800 MB to 330 MB on Apple silicon. It signs the app with a Developer ID and the
+hardened runtime, has Apple notarize each app and DMG, and then checks the finished apps on their processors.
+Before that it runs the tests with the same Qt, except the QML tests, which open windows on the Mac's screen.
+Apart from Xcode, CMake and Ninja it needs Rosetta and two items in your keychain:
 
 - a **Developer ID Application** certificate with its private key
 - App Store Connect credentials, saved with `xcrun notarytool store-credentials PROFILE`
@@ -218,7 +220,7 @@ screen. Apart from Xcode, CMake and Ninja it needs Rosetta and two items in your
 SIGN_IDENTITY="Developer ID Application: …" NOTARY_PROFILE=PROFILE scripts/macos-release.sh
 ```
 
-The DMG is then in `build/macos/dist/`, with a small patch from the published version if there is one. Apple usually answers within minutes, but can take longer.
+The DMGs are then in `build/macos/dist/`, each with a small patch from the published version if there is one. Apple usually answers within minutes, but can take longer.
 
 The [command-line options](settings-and-data.md#options) work on the bundle's executable, e.g.
 `build-release/src/app/Rill.app/Contents/MacOS/Rill --add <url>`. Data lives in
