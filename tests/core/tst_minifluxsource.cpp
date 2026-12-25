@@ -19,6 +19,22 @@ class tst_minifluxsource : public QObject {
     }
 
 
+    // Like QTest::qWaitFor, but wakes for each event. qWaitFor sleeps 10 ms between
+    // passes, and macOS stretches that for a background job until a fake server in
+    // this same thread misses the short deadline below.
+    template <typename Done>
+    static bool waitFor(Done done, int ms) {
+        QDeadlineTimer deadline(ms);
+        QTimer wake;
+        wake.start(ms);
+        while (!done()) {
+            if (deadline.hasExpired()) return false;
+            QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        return true;
+    }
+
     // One account on a fake server, refreshed through a SyncEngine whose
     // sources give up on a stalled reply quickly.
     struct Env {
@@ -50,7 +66,7 @@ class tst_minifluxsource : public QObject {
         bool refresh() {
             const auto n = finished.size();
             engine.refreshAll(true);
-            return QTest::qWaitFor([&] { return finished.size() > n; }, 10000);
+            return waitFor([&] { return finished.size() > n; }, 10000);
         }
         qint64 article(const QString& remoteId, qint64 account = 0) {
             const auto a = store.articleByRemoteId(account ? account : id, remoteId);
@@ -66,7 +82,7 @@ class tst_minifluxsource : public QObject {
             c.accountId = account ? account : id;
             std::optional<Result<Unit>> reply;
             engine.applySubscriptionChange(c, [&](Result<Unit> r) { reply = r; });
-            if (!QTest::qWaitFor([&] { return reply.has_value() && !engine.isSyncing(); }, 10000))
+            if (!waitFor([&] { return reply.has_value() && !engine.isSyncing(); }, 10000))
                 return Result<Unit>::failure("timed out");
             return *reply;
         }
