@@ -29,7 +29,11 @@ struct Peer {
     QString path() const { return dir.filePath("library.db"); }
     // Opens the library, made on the first call. The file may also be a copy put there before.
     bool open() {
-        if (!store.open(path())) return false;
+        QString error;
+        if (!store.open(path(), &error)) {
+            qWarning("%s did not open: %s", qPrintable(path()), qPrintable(error));
+            return false;
+        }
         store.setReadLaterClock([this] { return now(); });
         if (const auto account = store.accountByKind("readlater")) {
             feed = store.feeds(account->id).value(0).id;
