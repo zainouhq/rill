@@ -139,6 +139,61 @@ TestCase {
         }
     }
 
+    // Without a dot, gray text and dimmed pictures are what tells a read story from an unread one.
+    function test_readRowsFade_data() {
+        const palette = (accent, selection, background, foreground) =>
+            `accent = "${accent}"\nselection = "${selection}"\nbackground = "${background}"\nforeground = "${foreground}"\nbright_foreground = "${foreground}"\n`
+        return [
+            { tag: "dark", dark: true, colors: "" }, { tag: "light", dark: false, colors: "" },
+            // These palettes use one color for normal and bright text.
+            { tag: "rose-pine", dark: false, colors: palette("#56949f", "#dfdad9", "#faf4ed", "#575279") },
+            { tag: "everforest", dark: true, colors: palette("#7fbbb3", "#475258", "#2d353b", "#d3c6aa") }]
+    }
+    function test_readRowsFade(data) {
+        const original = row.model
+        const dark = Theme.dark
+        const motion = Style.reduceMotion
+        const names = ["storySource", "storyTime", "storySummary", "storyTitle"]
+        try {
+            if (data.colors) verify(TestSeed.writeTempFile("colors.toml", data.colors).length > 0)
+            verify(TestSeed.setTheme(data.dark, 12))
+            Style.reduceMotion = true
+            const icon = findChild(row, "storyFeedIcon")
+            for (const [selected, focused] of [[false, false], [true, false], [true, true]]) {
+                row.selected = selected
+                row.paneFocused = focused
+                row.model = Object.assign({}, original, {isRead: false, publishedAt: 1700000000})
+                compare(row.readness, 0)
+                compare(icon.opacity, 1)
+                const unread = Style.contrast(findChild(row, "storyTitle").color, row.surface)
+                row.model = Object.assign({}, row.model, {isRead: true})
+                compare(row.readness, 1)
+                verify(icon.opacity < 0.7)
+                for (const name of names) {
+                    const ratio = Style.contrast(findChild(row, name).color, row.surface)
+                    verify(ratio >= 4.5, name + " contrast " + ratio)
+                    verify(ratio < 4.8, name + " is not faded: " + ratio)
+                }
+                if (!selected) verify(unread / 4.5 > 1.4, "Read and unread titles look alike: " + unread)
+            }
+        } finally {
+            row.selected = row.paneFocused = false
+            row.model = original
+            Style.reduceMotion = motion
+            TestSeed.clearDesktopLibrary(0, dark)
+        }
+    }
+    function test_markingReadFadesAndBack() {
+        const original = row.model
+        try {
+            row.model = Object.assign({}, original, {isRead: true})
+            tryVerify(() => row.readness > 0 && row.readness < 1)
+            row.model = original                    // marked unread again halfway
+            tryCompare(row, "readness", 0)
+            verify(Qt.colorEqual(findChild(row, "storyTitle").color, Theme.brightForeground))
+        } finally { row.model = original }
+    }
+
     function test_unsupportedSwipesStayClosed() {
         const account = TestSeed.addRemoteAccount() // unknown provider
         const original = row.model

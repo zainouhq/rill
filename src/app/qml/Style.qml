@@ -26,7 +26,7 @@ QtObject {
     readonly property int selectionMove: 180
     readonly property int hover: 120
     readonly property int folder: 220
-    readonly property int dot: 200
+    readonly property int markRead: 200
     readonly property int badgeRoll: 200
     readonly property int reflow: 250
     readonly property int toast: 220
@@ -74,15 +74,31 @@ QtObject {
         function linear(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4) }
         return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     }
+    function contrast(ink, surface) {
+        const fg = luminance(ink), bg = luminance(surface)
+        return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+    }
     function readable(color, surface, minimum = 4.5) {
-        const bg = luminance(surface)
-        function contrast(ink) {
-            const fg = luminance(ink)
-            return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05)
+        if (contrast(color, surface) >= minimum) return color
+        const normal = contrast(Theme.foreground, surface)
+        return normal >= minimum || normal >= contrast(Theme.brightForeground, surface) ? Theme.foreground : Theme.brightForeground
+    }
+    function mix(from: color, to: color, t: real): color {
+        // Text keeps 8 bits per channel. Round here so a contrast check sees the color drawn.
+        const channel = (a, b) => Math.round((a + (b - a) * t) * 255) / 255
+        return Qt.rgba(channel(from.r, to.r), channel(from.g, to.g), channel(from.b, to.b), 1)
+    }
+    // The quietest shade of a text color that is still readable on this surface. A fixed
+    // shade would be too faint on some palettes and barely differ from normal text on others.
+    function faded(color: color, surface: color): color {
+        const ink = readable(color, surface)
+        let quiet = 0, faint = 1
+        for (let i = 0; i < 8; ++i) {
+            const t = (quiet + faint) / 2
+            if (contrast(mix(ink, surface, t), surface) >= 4.5) quiet = t
+            else faint = t
         }
-        if (contrast(color) >= minimum) return color
-        const normal = contrast(Theme.foreground)
-        return normal >= minimum || normal >= contrast(Theme.brightForeground) ? Theme.foreground : Theme.brightForeground
+        return quiet > 0 ? mix(ink, surface, quiet) : ink
     }
     function activeButtonText(background) {
         return readable(Theme.accent, Qt.tint(background, Theme.withAlpha(Theme.foreground, fillSelected)))
