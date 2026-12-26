@@ -15,9 +15,8 @@ $('#old').innerHTML = channels.slice(0, present).map((d, i) => line(d, 'var(--ed
 const spots = bends.filter(b => b.y > 60 && b.y < 6300 && !(b.y > 880 && b.y < 1850) && b.l > 440).slice(0, titles.length)
 $('#river').innerHTML = line(channels[present], 'var(--ink)', 58)
 $('#headlines').innerHTML = spots.map((b, i) => `<g class="bend unread">
-  <linearGradient id="tint${i}" gradientUnits="userSpaceOnUse">${'<stop class="on"/><stop class="ink"/><stop class="ink"/><stop class="on"/>'}</linearGradient>
   <path id="bend${i}" d="${b.d}" fill="none"/>
-  <text fill="url(#tint${i})"><textPath href="#bend${i}" startOffset="50%">${titles[i]}</textPath></text>
+  <text><textPath href="#bend${i}" startOffset="50%">${titles[i]}</textPath></text>
   <circle class="sign dot" r="5"/>
   <path class="sign star" d="M0-11L3.2-3.7L11-3L5.1 2.2L6.9 10L0 5.9L-6.9 10L-5.1 2.2L-11-3L-3.2-3.7Z"/>
   <path class="sign flag" d="M-6.5-10H6.5V10L0 4.8L-6.5 10Z"/></g>`).join('')
@@ -28,29 +27,45 @@ document.fonts.ready.then(() => document.fonts.load('italic 23px Caslon')).then(
   for (const story of stories) {
     const {node} = story
     const path = node.querySelector('[id^=bend]')
-    const length = path.getTotalLength(), middle = length / 2
+    const middle = path.getTotalLength() / 2
     const half = node.querySelector('text').getComputedTextLength() / 2
-    story.signs = [['dot', -half - 16], ['star', half + 20], ['flag', half + 46]].map(([sign, at]) => {
+    for (const [sign, at] of [['dot', -half - 16], ['star', half + 20], ['flag', half + 46]]) {
       const a = path.getPointAtLength(middle + at - 2), b = path.getPointAtLength(middle + at + 2)
-      const mark = node.querySelector('.' + sign)
-      mark.setAttribute('transform', `translate(${(a.x + b.x) / 2} ${(a.y + b.y) / 2}) rotate(${Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI})`)
-      return {mark, at: middle + at}
-    })
-    // Where along the bend each step of the headline sits, to color the letters the current has reached.
-    const first = middle - half - 10, steps = 24, gap = (half * 2 + 20) / steps
-    story.letters = {length, first, gap, stops: node.querySelectorAll('stop'), x: Array.from({length: steps + 1}, (_, i) => path.getPointAtLength(first + i * gap).x)}
-    const tint = node.querySelector('linearGradient')
-    tint.setAttribute('x1', story.letters.x[0])
-    tint.setAttribute('x2', story.letters.x[steps])
+      node.querySelector('.' + sign).setAttribute('transform', `translate(${(a.x + b.x) / 2} ${(a.y + b.y) / 2}) rotate(${Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI})`)
+    }
   }
-  paint()
 })
 
 /* The current: one bright stretch of water that runs along the river to the headline being read */
 
-for (const water of page.querySelectorAll('.current')) {
-  water.setAttribute('d', channels[present])
-  water.setAttribute('pathLength', reach)
+// Points along the present river, each with its distance from the source and the way across.
+const course = []
+{
+  const [x0, y0, ...curves] = channels[present].match(/-?[\d.]+/g).map(Number)
+  let x = x0, y = y0, at = 0
+  for (let i = 0; i < curves.length; i += 4) {
+    const [cx, cy, ex, ey] = curves.slice(i, i + 4), sx = x, sy = y
+    for (const t of [0, .25, .5, .75, 1].slice(i && 1)) {
+      const along = (from, by, to) => (1 - t) ** 2 * from + 2 * t * (1 - t) * by + t * t * to
+      const nx = along(sx, cx, ex), ny = along(sy, cy, ey)
+      const dx = (1 - t) * (cx - sx) + t * (ex - cx), dy = (1 - t) * (cy - sy) + t * (ey - cy), d = Math.hypot(dx, dy)
+      at += Math.hypot(nx - x, ny - y)
+      course.push({x: x = nx, y: y = ny, at, across: [-dy / d, dx / d]})
+    }
+  }
+  for (const point of course) point.at *= reach / at
+}
+// The outline of the wet stretch, with round ends, for a band that shows the map from (left, top) at this scale.
+function outline(start, end, left, top, scale) {
+  const next = at => course.findIndex((point, i) => i > 0 && point.at > at || i === course.length - 1)
+  const on = at => {
+    const b = next(at), from = course[b - 1], to = course[b], part = (at - from.at) / (to.at - from.at)
+    return {x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part, across: to.across}
+  }
+  const wet = [on(start), ...course.slice(next(start), next(end)), on(end)], r = 22
+  const bank = side => wet.map(({x, y, across: [ax, ay]}) => `${((x + ax * r * side - left) * scale).toFixed(2)} ${((y + ay * r * side - top) * scale).toFixed(2)}`)
+  const bend = `A${r * scale} ${r * scale} 0 0 `
+  return `M${bank(1).join('L')}${bend}0 ${bank(-1).reverse().join('L')}${bend}0 ${bank(1)[0]}Z`
 }
 // Each end is a spring. The leading end is the quicker one, so the water stretches out and then gathers.
 // When another key comes while it still moves, the back end hurries, so few headlines are lit at once.
@@ -90,29 +105,13 @@ function run(time) {
 function paint() {
   const start = Math.min(tail.at, head.at), end = Math.max(tail.at, head.at)
   for (const water of page.querySelectorAll('.current')) {
-    water.setAttribute('stroke-dasharray', `${end - start} ${reach * 2}`)
-    water.setAttribute('stroke-dashoffset', -start)
-  }
-  for (const {from, to, letters, signs} of stories) {
-    if (!letters) continue
-    // The covered part, measured along this bend in reading direction. The round ends reach 20 further over the letters.
-    const [a, b] = [start - 20, end + 20].map(at => (at - from) / (to - from) * letters.length).sort((a, b) => a - b)
-    const x = at => {
-      const i = Math.min(letters.x.length - 1, Math.max(0, (at - letters.first) / letters.gap)), n = Math.floor(i)
-      const here = letters.x[n], next = letters.x[n + 1] ?? here
-      return (here + (next - here) * (i - n) - letters.x[0]) / (letters.x.at(-1) - letters.x[0])
-    }
-    const edges = [x(a), x(a), x(b), x(b)].join()
-    if (letters.edges !== edges) {
-      letters.edges = edges
-      edges.split(',').forEach((offset, i) => letters.stops[i].setAttribute('offset', offset))
-    }
-    for (const sign of signs) {
-      const under = sign.at > a && sign.at < b
-      if (sign.under !== under) sign.mark.classList.toggle('under', sign.under = under)
-    }
+    const [left, top, width] = water.getAttribute('viewBox').split(' ').map(Number), scale = water.getBoundingClientRect().width / width
+    if (scale) water.style.clipPath = `path('${outline(start, end, left, top, scale)}')`
   }
 }
+
+// The cut-out is measured in screen pixels, so it follows the width of the page.
+new ResizeObserver(paint).observe(page)
 
 /* Where the reader is */
 
@@ -122,7 +121,7 @@ let steering = 0          // a glide started by a key is still running until thi
 function place(story) {
   for (const band of page.querySelectorAll('.band')) {
     if (!band.getClientRects().length) continue
-    const [x, y, w, h] = band.getAttribute('viewBox').split(' ').map(Number)
+    const [x, y, w, h] = band.querySelector('svg').getAttribute('viewBox').split(' ').map(Number)
     if (story.y < y + 40 || story.y > y + h - 40 || story.x < x || story.x > x + w) continue
     const box = band.getBoundingClientRect()
     return box.top + (story.y - y) * box.height / h
