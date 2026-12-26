@@ -17,14 +17,14 @@ the next action after each transition, including when you interrupt one.
 | 5 | Stack push/pop (<700 px) | incoming from right, outgoing to −W/3 at 60 % opacity, 320 ms; edge drag tracks the finger and springs back | [ ] |
 | 6 | Selecting an article | Article fades over 180 ms and rises 8 px over 220 ms. Rapid J/K and a click leave the same story highlighted and displayed. | [ ] |
 | 7 | Row swipe right / left | icon scales 0.6→1 and overshoots 1.15 past 64 px; release past threshold toggles read / star; row springs back | [ ] |
-| 8 | Unread dot on read | scale 1→0.4 and fade over 200 ms | [ ] |
-| 9 | Unread badge count | digits roll vertically over 200 ms; badge scales away at 0 | [ ] |
+| 8 | Marking a story read or unread | text fades to or from gray and the icon and thumbnail dim or brighten over 200 ms, on the selected row too | [ ] |
+| 9 | Unread badge count | only the digits that change slide and cross-fade over 200 ms, down when the count falls and up when it grows; quick changes go straight to the latest count; at 0 the last number scales away | [ ] |
 | 10 | Pull to refresh | indicator rotates with pull, spins while syncing, list springs back | [ ] |
 | 11 | Reader View (T) / Bionic (Shift+B) | snapshot cross-fade over 200 ms | [ ] |
 | 12 | Folder collapse (X) | chevron rotates 90° over 180 ms; rows fade/displace over 220 ms | [ ] |
 | 13 | Hover on rows/buttons | fill fades to 8 % over 120 ms | [ ] |
 | 14 | Toast | rises with fade over 220 ms, auto-dismisses after 4 s | [ ] |
-| 15 | Mark-as-read-on-scroll (enable per account in Settings) | dots fade as rows pass the top, after a 500 ms pause | [ ] |
+| 15 | Mark-as-read-on-scroll (enable per account in Settings) | rows fade to gray as they pass the top, after a 500 ms pause | [ ] |
 | 16 | Clear (C) | read rows collapse with a 15 ms stagger | [ ] |
 | 17 | Window resize across a mode boundary | panes reflow over 250 ms, no jump cuts | [ ] |
 | 18 | Reduce motion on | Rill transitions finish immediately. Swipes still track input. Delayed page loads leave the current story and focus intact. | [ ] |

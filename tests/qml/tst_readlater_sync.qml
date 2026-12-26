@@ -113,7 +113,7 @@ TestCase {
         verify(!preview.visible)
         keyClick(Qt.Key_Return)
         tryVerify(() => !dlg.busy && feedback.text !== "", 20000)
-        compare(win.activeFocusItem.Accessible.name, "Password")
+        verify(inside(win.activeFocusItem, password))
         verify(password.feedback.indexOf(feedback.text) >= 0 && password.feedback.indexOf("app password") > 0, password.feedback)
         shot(win, "wrong-password")
 
@@ -202,7 +202,7 @@ TestCase {
         const dlg = dialogOf(win)
         tryCompare(dlg, "opacity", 1)
         verify(dlg.again && !findChild(dlg, "syncAddress").enabled)
-        compare(win.activeFocusItem.Accessible.name, "Password")
+        verify(inside(win.activeFocusItem, findChild(dlg, "syncPassword")))
         compare(TestSeed.davRequests(), requests)       // nothing was tried meanwhile
         for (const c of "changed") keyClick(c)
         keyClick(Qt.Key_Return)

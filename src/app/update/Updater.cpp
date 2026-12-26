@@ -43,6 +43,7 @@ Updater::Updater(std::shared_ptr<Installer> installer, const QString& address, c
         m_installer->cancel();
         m_work.waitForFinished();
         if (m_lock.isLocked()) {      // an unfinished newer version must not keep the ready one out
+            stopReply();              // Windows does not delete an open file
             QFile::remove(m_installer->downloadPath());
             m_lock.unlock();
         }
@@ -54,7 +55,9 @@ Updater::Updater(std::shared_ptr<Installer> installer, const QString& address, c
     });
 }
 
-Updater::~Updater() {
+Updater::~Updater() { stopReply(); }
+
+void Updater::stopReply() {
     if (!m_reply) return;
     m_reply->disconnect(this);
     m_reply->abort();

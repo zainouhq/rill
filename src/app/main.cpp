@@ -21,6 +21,7 @@
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
 #include <shellapi.h>
+#include "OwnConsole.h"
 #endif
 #include "AppController.h"
 #include "FaviconFetcher.h"
@@ -115,6 +116,9 @@ int main(int argc, char* argv[]) {
         QCoreApplication app(argc, argv);
         return rejectUnknownCommand(word);
     }
+#ifdef Q_OS_WIN
+    leaveOwnConsole();
+#endif
 #ifdef Q_OS_LINUX
     // Allow imports and command help over SSH without a display server.
     const bool headless = qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM") && qEnvironmentVariableIsEmpty("DISPLAY")

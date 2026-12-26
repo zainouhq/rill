@@ -44,4 +44,45 @@ TestCase {
         badge.value = 3
         tryCompare(badge, "shownText", "3")
     }
+    function test_quickChangesDoNotQueue() {
+        badge.value = 128
+        tryCompare(badge, "rolling", false); compare(badge.shownText, "128")
+        const spy = createTemporaryObject(spyComp, tc, { target: badge })
+        badge.value = 127
+        verify(badge.rolling)
+        badge.value = 126
+        badge.value = 99
+        compare(badge.shownText, "99")
+        tryCompare(badge, "rolling", false)
+        compare(spy.count, 2)                    // one roll: started, then stopped
+        compare(badge.shownText, "99")
+    }
+    function test_zeroKeepsDigitsWhileScalingAway() {
+        badge.value = 3
+        tryCompare(badge, "scale", 1); tryCompare(badge, "rolling", false)
+        badge.value = 0
+        verify(badge.scale > 0); compare(badge.shownText, "3")
+        tryCompare(badge, "shownText", "")
+        compare(badge.scale, 0)
+        // Coming back before it is gone shows the new count.
+        badge.value = 4
+        tryCompare(badge, "scale", 1)
+        badge.value = 0
+        badge.value = 5
+        tryCompare(badge, "scale", 1); tryCompare(badge, "rolling", false)
+        compare(badge.shownText, "5")
+    }
+    function test_reduceMotionChangesAtOnce() {
+        badge.value = 8
+        tryCompare(badge, "scale", 1); tryCompare(badge, "rolling", false)
+        const before = Style.reduceMotion
+        Style.reduceMotion = true
+        try {
+            badge.value = 7
+            verify(!badge.rolling); compare(badge.shownText, "7")
+            badge.value = 0
+            compare(badge.scale, 0); compare(badge.shownText, "")
+        } finally { Style.reduceMotion = before }
+    }
+    Component { id: spyComp; SignalSpy { signalName: "rollingChanged" } }
 }

@@ -4,7 +4,7 @@
 #include <QStringList>
 #include <memory>
 
-// Replaces the copy of Rill that is running: Rill.app or the AppImage. Updater decides when, and holds
+// Replaces the copy of Rill that is running: Rill.app, the AppImage or what the Windows installer put in place. Updater decides when, and holds
 // lockFile() from has() until install() returns. has(), install() and waiting() may take minutes and run in
 // a worker thread. Errors are English sentences for the log.
 class Installer {
@@ -34,6 +34,6 @@ public:
     virtual bool reopen(const QStringList& arguments) = 0;
 };
 
-// null for a program outside an AppImage or an app bundle. `publicKey` is the
+// null for a program that did not come from an AppImage, an app bundle or the Windows installer. `publicKey` is the
 // release key in base64, as in data/update-key.pem.
 std::shared_ptr<Installer> installerForThisCopy(const QByteArray& publicKey);

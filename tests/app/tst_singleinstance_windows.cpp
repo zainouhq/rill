@@ -287,7 +287,9 @@ private slots:
             QVERIFY(store.open(library.path()));
             rill::OpmlDocument doc;
             doc.rootFeeds.append(rill::OpmlFeed{"Next", "https://example.test/next", {}});
-            const auto imported = store.importOpml(store.accounts().first().id, doc);
+            rill::AccountRecord local;
+            local.kind = "local"; local.name = "Local";
+            const auto imported = store.importOpml(store.addAccount(local), doc);
             QVERIFY(imported);
             QCOMPARE(imported->imported, 1);
         }

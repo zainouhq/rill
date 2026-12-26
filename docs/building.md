@@ -114,11 +114,16 @@ leaves the package of the checked-out commit in `build/arch/dist/`.
 
 ### Updates
 
-Only these two builds, the AppImage and the macOS download, update themselves. They set `-DRILL_UPDATES=ON`,
-which makes CMake download zstd and Monocypher and also builds `tst_updatepatch` and the tool that makes the
-patches. After a change in `src/app/update/`, update real packages from one version to the next with
-`scripts/test-update.sh`, in the AppImage builder after `scripts/appimage.sh`, and with
-`scripts/test-update-macos.sh` on a Mac. Both use a key of their own and never contact the real server.
+Only the AppImage, the macOS download and the Windows download update themselves. They set
+`-DRILL_UPDATES=ON`, which makes CMake download zstd and Monocypher and also builds the update tests and the
+tool that makes the patches. Windows has no patches and always downloads the whole installer. After a change in
+`src/app/update/`, update real packages from one version to the next:
+
+- Linux: `scripts/test-update.sh`, in the AppImage builder after `scripts/appimage.sh`
+- macOS: `scripts/test-update-macos.sh`
+- Windows: `scripts/test-update-windows.ps1`, after `scripts/windows-release.ps1`
+
+All use a key of their own and never contact the real server.
 
 ## Windows 11 (x64)
 
@@ -181,6 +186,21 @@ prototype. The folder scenarios and folder-based device trials need POSIX
 directory `fsync`.
 The skipped-day test checks for the 2011 date-line change in Pacific/Apia
 and reports a skip when the Windows time zone data lacks that transition.
+
+### Windows download
+
+`scripts/windows-release.ps1` builds the installer for other people. It needs Visual Studio 2022 with its C++ and
+CMake tools, and `scripts/windows-tools.ps1` puts Qt's own kit and NSIS in `%LOCALAPPDATA%\rill-windows-tools`. The script runs the tests, which open windows and take the keyboard, installs
+the finished download beside any Rill you have, tries it and removes it again. The result is in
+`build\windows\dist`.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\windows-release.ps1
+```
+
+The installer brings Qt and the C++ runtime and needs no administrator. It puts Rill in
+`%LOCALAPPDATA%\Programs\Rill`. To sign the programs and the installer, set `RILL_WINDOWS_SIGN` to a command
+that signs the file whose path follows it. Without it they are unsigned, and SmartScreen warns about the download.
 
 ## macOS
 
