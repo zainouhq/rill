@@ -52,7 +52,7 @@ Unpack the three artifacts of the tag's runs and put them together on Linux:
 RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos Rill-windows-x64 release
 ```
 
-It checks all sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
+Leave `Rill-windows-x64` out for a release without a Windows download. The script checks all sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
 install a version only if that Ed25519 signature fits the [public key](../data/update-key.pem) built into them.
 Back up the private key offline. Without it, nobody's Rill can update itself, and everyone has to download the
 next version by hand. To change the key, first release a version that contains the new one and is still signed

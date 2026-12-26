@@ -49,6 +49,11 @@ expect 0 "Release 0.1.0" "${assemble[@]}"
 [[ $(wc -l < release/SHA256SUMS) == 15 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
 expect 1 "release exists" "${assemble[@]}"
 rm -r release
+# A release may come without Windows.
+expect 0 "Release 0.1.0" "$source/scripts/assemble-release.sh" linux macos release
+[[ $(find release -type f | wc -l) == 16 && $(wc -l < release/SHA256SUMS) == 14 && ! -e release/Rill-0.1.0-windows-x64.exe ]]
+expect 1 "release exists" "$source/scripts/assemble-release.sh" linux macos release
+rm -r release
 expect 1 "not the key that Rill knows" env RILL_UPDATE_SIGNING_KEY="$work/other.pem" "${assemble[@]}"
 sets 0.1.0 0.1.1
 expect 1 "lack Rill-0.1.0-macos-arm64.dmg" "${assemble[@]}"
