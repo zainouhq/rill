@@ -1,5 +1,13 @@
 # Changes in Rill
 
+## 0.1.1
+
+- **Rill for Windows 11.** The installer sets Rill up for your user, without administrator rights, and adds it to the Start menu. New versions install themselves, as on Linux and macOS. To remove Rill, use **Settings → Apps**. Your library stays.
+
+### Good to know
+
+- **Windows:** the installer needs Windows 11 on x64 and is not signed. If Windows warns about it, choose **More info** and then **Run anyway**. Where Smart App Control is on, Windows blocks it, but you can [build Rill from source](docs/building.md#windows-11-x64).
+
 ## 0.1.0
 
 The first release.
