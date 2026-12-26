@@ -2,7 +2,7 @@
 # Puts the checked downloads of all systems together as the files of one release, and signs their checksums, which
 # copies of Rill verify before they update themselves:
 #   RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh LINUX_DIR MACOS_DIR WINDOWS_DIR OUT
-# The folders are the unpacked artifacts Rill-linux-x86_64, Rill-macos-universal and Rill-windows-x64 of one tag. FILE is the private
+# The folders are the unpacked artifacts Rill-linux-x86_64, Rill-macos and Rill-windows-x64 of one tag. FILE is the private
 # key to data/update-key.pem. Run it on Linux. Nothing is published.
 set -euo pipefail
 fail() { echo "assemble-release: $1" >&2; exit 1; }
@@ -18,11 +18,17 @@ openssl pkey -in "$key" -pubout | cmp -s - "$public" || fail "this is not the ke
 # shellcheck source=scripts/linux-downloads.bash
 . "$(dirname "$0")/linux-downloads.bash"
 linux_downloads "$linux"
-(cd "$macos" && sha256sum --quiet --strict -c SHA256SUMS-macos) || fail "the macOS download does not match its checksum"
-dmg=Rill-$version-macos-universal
+(cd "$macos" && sha256sum --quiet --strict -c SHA256SUMS-macos) || fail "the macOS downloads do not match their checksums"
 mac=$(cut -c67- "$macos/SHA256SUMS-macos" | LC_ALL=C sort)
-grep -qxF "$dmg.dmg" <<< "$mac" || fail "the macOS download is not version $version"
-[[ $(grep -vxF "$dmg.dmg" <<< "$mac" || true) =~ ^($dmg-from-[0-9.]+\.patch)?$ ]] || fail "expected only $dmg.dmg and its patch, not: $mac"
+for processor in arm64 universal x86_64; do
+    dmg=Rill-$version-macos-$processor
+    grep -qxF "$dmg.dmg" <<< "$mac" || fail "the macOS downloads lack $dmg.dmg"
+    mac=$(grep -vxF "$dmg.dmg" <<< "$mac" || true)
+    patches=$(grep -xE "${dmg//./\\.}-from-[0-9]+\.[0-9]+\.[0-9]+\.patch" <<< "$mac" || true)
+    [[ $(grep -c . <<< "$patches") -le 1 ]] || fail "expected one patch, not: $patches"
+    [[ -z $patches ]] || mac=$(grep -vxF "$patches" <<< "$mac" || true)
+done
+[[ -z $mac ]] || fail "expected only the DMGs of version $version and their patches, not: $mac"
 (cd "$windows" && sha256sum --quiet --strict -c SHA256SUMS-windows) || fail "the Windows download does not match its checksum"
 setup=$(cut -c67- "$windows/SHA256SUMS-windows")
 [[ $setup == "Rill-$version-windows-x64.exe" ]] || fail "expected only Rill-$version-windows-x64.exe, not: $setup"
