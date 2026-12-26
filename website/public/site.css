@@ -44,7 +44,10 @@ html { background: #e4ebdd; color-scheme: light dark }
 .map .topbar { font-size: max(var(--min), calc(19 * var(--u))) }
 .map .pill { background: var(--ink); color: var(--on); border-radius: 10px }
 .map section { position: relative }
-.map .band { display: block; position: absolute; inset: 0 0 auto; width: 100%; pointer-events: none }
+.map .band { display: grid; position: absolute; inset: 0 0 auto; pointer-events: none }
+.band svg { display: block; position: relative; grid-area: 1 / 1; width: 100% }
+/* The dry channels never move. On their own layer, browsers do not draw them again for every frame of the current. */
+.bed { will-change: transform }
 .map kbd { background: var(--paper); color: var(--ink); font: 700 1.05em/1.5 Park, sans-serif; min-width: 2.1em; text-align: center; padding: .3em .55em; border-radius: 7px; border-color: var(--ink) }
 .map .controls { gap: 1.3em; font-weight: 600 }
 .map .controls button { white-space: nowrap }

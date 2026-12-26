@@ -122,7 +122,7 @@ let steering = 0          // a glide started by a key is still running until thi
 function place(story) {
   for (const band of page.querySelectorAll('.band')) {
     if (!band.getClientRects().length) continue
-    const [x, y, w, h] = band.getAttribute('viewBox').split(' ').map(Number)
+    const [x, y, w, h] = band.querySelector('svg').getAttribute('viewBox').split(' ').map(Number)
     if (story.y < y + 40 || story.y > y + h - 40 || story.x < x || story.x > x + w) continue
     const box = band.getBoundingClientRect()
     return box.top + (story.y - y) * box.height / h
