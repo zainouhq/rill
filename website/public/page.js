@@ -48,9 +48,31 @@ document.fonts.ready.then(() => document.fonts.load('italic 23px Caslon')).then(
 
 /* The current: one bright stretch of water that runs along the river to the headline being read */
 
-for (const water of page.querySelectorAll('.current')) {
-  water.setAttribute('d', channels[present])
-  water.setAttribute('pathLength', reach)
+// Points along the present river, each with its distance from the source.
+const course = []
+{
+  const [x0, y0, ...curves] = channels[present].match(/-?[\d.]+/g).map(Number)
+  let x = x0, y = y0, at = 0
+  course.push({x, y, at})
+  for (let i = 0; i < curves.length; i += 4) {
+    const [cx, cy, ex, ey] = curves.slice(i, i + 4), sx = x, sy = y
+    for (const t of [.25, .5, .75, 1]) {
+      const along = (from, by, to) => (1 - t) ** 2 * from + 2 * t * (1 - t) * by + t * t * to
+      const nx = along(sx, cx, ex), ny = along(sy, cy, ey)
+      at += Math.hypot(nx - x, ny - y)
+      course.push({x: x = nx, y: y = ny, at})
+    }
+  }
+  for (const point of course) point.at *= reach / at
+}
+// The path of the wet stretch alone. Dashing the whole river makes Safari draw all of it again for every frame.
+function wet(start, end) {
+  const next = at => course.findIndex((point, i) => i > 0 && point.at > at || i === course.length - 1)
+  const on = at => {
+    const b = next(at), from = course[b - 1], to = course[b], part = (at - from.at) / (to.at - from.at)
+    return {x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part}
+  }
+  return 'M' + [on(start), ...course.slice(next(start), next(end)), on(end)].map(({x, y}) => x.toFixed(2) + ' ' + y.toFixed(2)).join('L')
 }
 // Each end is a spring. The leading end is the quicker one, so the water stretches out and then gathers.
 // When another key comes while it still moves, the back end hurries, so few headlines are lit at once.
@@ -89,10 +111,8 @@ function run(time) {
 }
 function paint() {
   const start = Math.min(tail.at, head.at), end = Math.max(tail.at, head.at)
-  for (const water of page.querySelectorAll('.current')) {
-    water.setAttribute('stroke-dasharray', `${end - start} ${reach * 2}`)
-    water.setAttribute('stroke-dashoffset', -start)
-  }
+  const path = wet(start, end)
+  for (const water of page.querySelectorAll('.current')) water.setAttribute('d', path)
   for (const {from, to, letters, signs} of stories) {
     if (!letters) continue
     // The covered part, measured along this bend in reading direction. The round ends reach 20 further over the letters.
