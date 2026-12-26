@@ -115,6 +115,7 @@ html { background: #e4ebdd; color-scheme: light dark }
 .install h2 { margin-bottom: 18px }
 .install h3 { margin: 0; font-size: 20px; font-weight: 800 }
 .install .pill { padding: .7em 1.1em; white-space: nowrap }
+.install .pills { display: flex; flex-wrap: wrap; gap: .6em }
 .install small { font-size: .85em; font-weight: 500 }
 .install section p { grid-column: 1 / -1 }
 .install > p { border-top: 1px solid color-mix(in srgb, var(--ink) 22%, transparent); padding-top: 16px }
