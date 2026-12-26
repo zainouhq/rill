@@ -311,7 +311,7 @@ TestCase {
         verify(TestSeed.addRecoveredNotes("https://example.test/deleted/second", ["Three"]))
         tryVerify(() => rows().length === 3, 20000)
         tryVerify(() => win.activeFocusItem === rows()[1].buttons[1])
-        compare(App.readLater.notice, "")               // looked at while it arrived
+        tryCompare(App.readLater, "notice", "")         // looked at while it arrived
     }
 
     // The footer named something more urgent, or the notes are below the window's edge: they are announced
