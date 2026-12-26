@@ -65,6 +65,7 @@ private:
     void run(std::function<QString()> work, std::function<void(QString)> done);
     void checked();
     void prepared();
+    void stopReply();
     void offline();
     void fail(const QString& error);
     // Ends the work: Ready if there is a version to restart into, otherwise `state`.

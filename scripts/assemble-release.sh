@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Puts the checked downloads of all systems together as the files of one release, and signs their checksums, which
 # copies of Rill verify before they update themselves:
-#   RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh LINUX_DIR MACOS_DIR OUT
-# The folders are the unpacked artifacts Rill-linux-x86_64 and Rill-macos-universal of one tag. FILE is the private
+#   RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh LINUX_DIR MACOS_DIR WINDOWS_DIR OUT
+# The folders are the unpacked artifacts Rill-linux-x86_64, Rill-macos-universal and Rill-windows-x64 of one tag. FILE is the private
 # key to data/update-key.pem. Run it on Linux. Nothing is published.
 set -euo pipefail
 fail() { echo "assemble-release: $1" >&2; exit 1; }
-[[ $# == 3 ]] || fail "usage: scripts/assemble-release.sh LINUX_DIR MACOS_DIR OUT"
+[[ $# == 4 ]] || fail "usage: scripts/assemble-release.sh LINUX_DIR MACOS_DIR WINDOWS_DIR OUT"
 key=$(realpath -e "${RILL_UPDATE_SIGNING_KEY:?name the file with the private update key}")
 public=${RILL_UPDATE_KEY_FILE:-$(cd "$(dirname "$0")/.." && pwd)/data/update-key.pem}
 linux=$(realpath -e "$1")
 macos=$(realpath -e "$2")
-[[ ! -e $3 ]] || fail "$3 exists"
+windows=$(realpath -e "$3")
+[[ ! -e $4 ]] || fail "$4 exists"
 openssl pkey -in "$key" -pubout | cmp -s - "$public" || fail "this is not the key that Rill knows"
 
 # shellcheck source=scripts/linux-downloads.bash
@@ -22,17 +23,20 @@ dmg=Rill-$version-macos-universal
 mac=$(cut -c67- "$macos/SHA256SUMS-macos" | LC_ALL=C sort)
 grep -qxF "$dmg.dmg" <<< "$mac" || fail "the macOS download is not version $version"
 [[ $(grep -vxF "$dmg.dmg" <<< "$mac" || true) =~ ^($dmg-from-[0-9.]+\.patch)?$ ]] || fail "expected only $dmg.dmg and its patch, not: $mac"
+(cd "$windows" && sha256sum --quiet --strict -c SHA256SUMS-windows) || fail "the Windows download does not match its checksum"
+setup=$(cut -c67- "$windows/SHA256SUMS-windows")
+[[ $setup == "Rill-$version-windows-x64.exe" ]] || fail "expected only Rill-$version-windows-x64.exe, not: $setup"
 
-out=$(realpath -m "$3")
+out=$(realpath -m "$4")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/release"
-find "$linux" "$macos" -maxdepth 1 -type f ! -name 'SHA256SUMS*' -exec cp -t "$work/release" {} +
+find "$linux" "$macos" "$windows" -maxdepth 1 -type f ! -name 'SHA256SUMS*' -exec cp -t "$work/release" {} +
 cd "$work/release"
 sha256sum -- * > ../SHA256SUMS
 mv ../SHA256SUMS .
-# Every file of either set is there and unchanged.
-cat "$linux/SHA256SUMS" "$macos/SHA256SUMS-macos" | LC_ALL=C sort | cmp -s - <(LC_ALL=C sort SHA256SUMS) ||
+# Every file of the three sets is there and unchanged.
+cat "$linux/SHA256SUMS" "$macos/SHA256SUMS-macos" "$windows/SHA256SUMS-windows" | LC_ALL=C sort | cmp -s - <(LC_ALL=C sort SHA256SUMS) ||
     fail "the folders hold other files than their checksums name"
 openssl pkeyutl -sign -rawin -inkey "$key" -in SHA256SUMS -out SHA256SUMS.sig
 openssl pkeyutl -verify -rawin -pubin -inkey "$public" -in SHA256SUMS -sigfile SHA256SUMS.sig >/dev/null

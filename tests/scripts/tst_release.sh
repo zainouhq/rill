@@ -23,40 +23,50 @@ openssl genpkey -algorithm ed25519 -out key.pem 2>/dev/null
 openssl genpkey -algorithm ed25519 -out other.pem 2>/dev/null
 openssl pkey -in key.pem -pubout -out public.pem
 export RILL_UPDATE_KEY_FILE=$work/public.pem RILL_UPDATE_SIGNING_KEY=$work/key.pem
-sets() {       # sets LINUX_VERSION MACOS_VERSION
-    rm -rf linux macos release
-    mkdir linux macos
+sets() {       # sets LINUX_VERSION MACOS_VERSION [WINDOWS_VERSION]
+    rm -rf linux macos windows release
+    mkdir linux macos windows
     echo image > "linux/Rill-$1-x86_64.AppImage"
     echo patch > "linux/Rill-$1-x86_64-from-0.0.9.patch"
     echo package > "linux/rill-reader-$1.r7.gabc1234-1-x86_64.pkg.tar.zst"
     for name in Monocypher Qt-GPL-3 Qt-LGPL-3 Readability Rill xcb-util-cursor zstd; do echo license > "linux/LICENSE-$name.txt"; done
     echo dmg > "macos/Rill-$2-macos-universal.dmg"
+    echo setup > "windows/Rill-${3:-$1}-windows-x64.exe"
     sums
 }
 sums() {
-    rm -f linux/SHA256SUMS macos/SHA256SUMS-macos
+    rm -f linux/SHA256SUMS macos/SHA256SUMS-macos windows/SHA256SUMS-windows
     (cd linux && sha256sum -- * > ../sums && mv ../sums SHA256SUMS)
     (cd macos && sha256sum -- * > ../sums && mv ../sums SHA256SUMS-macos)
+    (cd windows && sha256sum -- * > ../sums && mv ../sums SHA256SUMS-windows)
 }
-assemble=("$source/scripts/assemble-release.sh" linux macos release)
+assemble=("$source/scripts/assemble-release.sh" linux macos windows release)
 sets 0.1.0 0.1.0
 expect 0 "Release 0.1.0" "${assemble[@]}"
-[[ $(find release -type f | wc -l) == 13 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
+[[ $(find release -type f | wc -l) == 14 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
 (cd release && sha256sum --quiet --strict -c SHA256SUMS)
-[[ $(wc -l < release/SHA256SUMS) == 11 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
+[[ $(wc -l < release/SHA256SUMS) == 12 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
 expect 1 "release exists" "${assemble[@]}"
 rm -r release
 expect 1 "not the key that Rill knows" env RILL_UPDATE_SIGNING_KEY="$work/other.pem" "${assemble[@]}"
 sets 0.1.0 0.1.1
 expect 1 "not version 0.1.0" "${assemble[@]}"
+sets 0.1.0 0.1.0 0.1.1
+expect 1 "expected only Rill-0.1.0-windows-x64.exe" "${assemble[@]}"
 sets 0.1.0 0.1.0
 echo changed >> macos/Rill-0.1.0-macos-universal.dmg
 expect 1 "does not match its checksum" "${assemble[@]}"
+sets 0.1.0 0.1.0
+echo changed >> windows/Rill-0.1.0-windows-x64.exe
+expect 1 "Windows download does not match its checksum" "${assemble[@]}"
 sets 0.1.0 0.1.0
 touch linux/extra
 expect 1 "not list exactly the files" "${assemble[@]}"
 sets 0.1.0 0.1.0
 touch macos/extra
+expect 1 "other files than their checksums name" "${assemble[@]}"
+sets 0.1.0 0.1.0
+touch windows/extra
 expect 1 "other files than their checksums name" "${assemble[@]}"
 for wrong in linux/Rill-0.0.8-x86_64-from-0.0.7.patch macos/Rill-0.0.8-macos-universal-from-0.0.7.patch; do
     sets 0.1.0 0.1.0
