@@ -39,8 +39,8 @@ TestCase {
         badge.value = 7
         tryCompare(badge, "shownText", "7")
         badge.value = 0
-        tryCompare(badge, "scale", 0)
-        compare(badge.shownText, "")
+        tryCompare(badge, "shownText", "")             // after the last frame: tryCompare takes 0.00001 for 0
+        compare(badge.scale, 0)
         badge.value = 3
         tryCompare(badge, "shownText", "3")
     }
