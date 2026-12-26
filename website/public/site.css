@@ -45,24 +45,20 @@ html { background: #e4ebdd; color-scheme: light dark }
 .map .pill { background: var(--ink); color: var(--on); border-radius: 10px }
 .map section { position: relative }
 .map .band { display: grid; position: absolute; inset: 0 0 auto; pointer-events: none }
-.band svg { display: block; position: relative; grid-area: 1 / 1; width: 100% }
-/* The dry channels never move. On their own layer, browsers do not draw them again for every frame of the current. */
-.bed { will-change: transform }
+/* The river is there twice, dry and wet, each on its own layer. The current is a moving cut-out of the wet one, so nothing is drawn again. */
+.band svg { display: block; position: relative; grid-area: 1 / 1; width: 100%; fill: var(--on); will-change: transform }
+.band .current { background: var(--paper); fill: var(--ink); clip-path: circle(0) }
 .map kbd { background: var(--paper); color: var(--ink); font: 700 1.05em/1.5 Park, sans-serif; min-width: 2.1em; text-align: center; padding: .3em .55em; border-radius: 7px; border-color: var(--ink) }
 .map .controls { gap: 1.3em; font-weight: 600 }
 .map .controls button { white-space: nowrap }
 .text-link { text-decoration: underline; text-underline-offset: .22em; font-weight: 600 }
 
-.channel, .current { fill: none; stroke-linejoin: round }
-.current { stroke: var(--paper); stroke-width: 44; stroke-linecap: round }
-.bend .on { stop-color: var(--on) }
-.bend .ink { stop-color: var(--ink) }
+.channel { fill: none; stroke-linejoin: round }
 .bend text { font: italic 23px Caslon, serif; text-anchor: middle; dominant-baseline: central; transition: opacity .3s }
-.bend .sign { fill: var(--on); display: none }
+.bend .sign { display: none }
 .bend.unread .dot, .bend.starred .star, .bend.saved .flag { display: block }
 .bend:not(.unread) text { opacity: .6 }
 .bend.now text { opacity: 1 }
-.bend .under { fill: var(--ink) }
 
 .shot { border: 2px solid var(--ink); border-radius: 10px; overflow: hidden; background: var(--ink); color: var(--on) }
 .wears { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3em 1.6em; padding: .55em 1.1em; font-size: max(var(--min), calc(18 * var(--u))) }
