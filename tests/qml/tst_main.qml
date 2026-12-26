@@ -1396,6 +1396,8 @@ TestCase {
                 keyClick(Qt.Key_J)
                 const row = rows.currentItem
                 verify(row.focused && row.solid)
+                App.setRead(row.model.articleId, false)
+                tryCompare(row, "readness", 0)
                 compare(row.height, 98)
                 compare(Math.floor(rows.height / row.height), 7)
                 compare(findChild(row, "storyTitle").font.pixelSize, 15)
@@ -1404,6 +1406,13 @@ TestCase {
                 verify(1.05 / (Style.luminance(row.surface) + 0.05) >= 4.5)
                 for (const name of ["storySource", "storyTitle", "storySummary", "storyTime"])
                     verify(Qt.colorEqual(findChild(row, name).color, "white"))
+                // Reading it fades the text on the selection too, still readable.
+                App.setRead(row.model.articleId, true)
+                tryCompare(row, "readness", 1)
+                for (const name of ["storySource", "storyTitle", "storySummary", "storyTime"]) {
+                    const ink = findChild(row, name).color
+                    verify(!Qt.colorEqual(ink, "white") && Style.contrast(ink, row.surface) >= 4.5, name)
+                }
                 verify(title.font.pixelSize > findChild(row, "storyTitle").font.pixelSize)
                 keyClick(Qt.Key_Left)
                 verify(row.selected && !row.solid)

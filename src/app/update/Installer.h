@@ -11,7 +11,8 @@ class Installer {
 public:
     virtual ~Installer() = default;
     virtual bool writable() const = 0;
-    // The release's files for this system. patch() turns the version that is running into `version`.
+    // The release's files for this system. patch() turns the version that is running into `version`,
+    // and is empty if no patch can.
     virtual QString package(const QString& version) const = 0;
     virtual QString patch(const QString& version) const = 0;
     virtual QString lockFile() const = 0;

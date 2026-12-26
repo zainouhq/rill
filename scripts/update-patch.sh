@@ -2,7 +2,8 @@
 # Makes the small download with which the published version turns into this one, in DIR:
 #   scripts/update-patch.sh RILL_PATCH NEW DIR
 # RILL_PATCH is the built tool (src/app/update/rill-patch). NEW is the finished Rill-<version>-x86_64.AppImage or,
-# on macOS, the finished Rill-<version>-macos-universal.dmg. Without a published version there is nothing to do.
+# on macOS, the finished Rill-<version>-macos-arm64.dmg, -x86_64.dmg or -universal.dmg. Without a published version
+# there is nothing to do.
 # RILL_RELEASES names another place than downloads.zainou.com. Only the build of a tag fails if that cannot be
 # reached. Written for macOS's stock bash 3.2.
 set -euo pipefail
@@ -33,7 +34,7 @@ version=${version%%-*}
 system=${name#"Rill-$version-"}
 system=${system%.*}
 case $name in
-Rill-*-x86_64.AppImage | Rill-*-macos-universal.dmg) ;;
+Rill-*-x86_64.AppImage | Rill-*-macos-arm64.dmg | Rill-*-macos-x86_64.dmg | Rill-*-macos-universal.dmg) ;;
 *) fail "$name is not a download of Rill" ;;
 esac
 
@@ -63,13 +64,17 @@ fi
 
 before=Rill-$old-$system.${name##*.}
 awk -v name="$before" '$2 == name' "$work/SHA256SUMS" > "$work/sum"
-[ -s "$work/sum" ] || fail "version $old has no $before"
+if [ ! -s "$work/sum" ]; then
+    # 0.1.0 came only as the universal DMG.
+    case $system in macos-arm64 | macos-x86_64) echo "update-patch: version $old has no $before, so there is no patch"; exit 0 ;; esac
+    fail "version $old has no $before"
+fi
 curl -fsSL --retry 3 -o "$work/$before" "$releases/v$old/$before"
 if command -v sha256sum >/dev/null; then check=(sha256sum -c); else check=(shasum -a 256 -c); fi
 (cd "$work" && "${check[@]}" sum >/dev/null) || fail "$before does not match its checksum"
 
 patch=$dir/Rill-$version-$system-from-$old.patch
-if [ "$system" = macos-universal ]; then
+if [ "${name##*.}" = dmg ]; then
     for image in old new; do
         mkdir "$work/$image"
         if [ $image = old ]; then file=$work/$before; else file=$new; fi

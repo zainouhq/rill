@@ -25,12 +25,12 @@ run's commit is the tag's, unpack the artifact and run `sha256sum -c SHA256SUMS`
 whole set, licenses and `SHA256SUMS` included.
 
 The Forgejo workflow **macOS download** does the same for the Mac, on tags and on manual runs. It
-uploads the `Rill-macos-universal` artifact, a DMG for Apple silicon and Intel with
-`SHA256SUMS-macos`, only after Apple notarized the DMG and the app in it passed its checks. Check
+uploads the `Rill-macos` artifact, the DMGs `arm64` for Apple silicon, `x86_64` for Intel and `universal` with
+`SHA256SUMS-macos`, only after Apple notarized them and the apps in them passed their checks. Check
 the commit and the checksum as above. The runner's Mac needs someone logged in, the Zainou Developer
 ID certificate, which expires on 2028-01-22, and the `zainou-notary` credentials. The [build
 instructions](building.md#macos-download) describe both. Before tagging, check for a newer OpenSSL
-3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMG on a
+3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMGs on a
 Mac that has never run Rill.
 
 The Forgejo workflow **Windows download** does the same for Windows, on tags and on manual runs. It uploads the
@@ -49,10 +49,10 @@ password on the runner, not in the variable. The build then fails if a signature
 Unpack the three artifacts of the tag's runs and put them together on Linux:
 
 ```bash
-RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos-universal Rill-windows-x64 release
+RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos Rill-windows-x64 release
 ```
 
-It checks all sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
+Leave `Rill-windows-x64` out for a release without a Windows download. The script checks all sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
 install a version only if that Ed25519 signature fits the [public key](../data/update-key.pem) built into them.
 Back up the private key offline. Without it, nobody's Rill can update itself, and everyone has to download the
 next version by hand. To change the key, first release a version that contains the new one and is still signed
@@ -64,10 +64,14 @@ The builds download the published version from it and check its signature to mak
 one version before you tag the next. A tag's build fails if downloads.zainou.com cannot be reached. A copy that is several versions behind downloads the whole new version.
 
 Installed copies also rely on the following. Changing any of them leaves people on the version they have: the
-address, the file names of the AppImage, the DMG, the Windows installer and the patches, `Rill.app` at the top of
+address, the file names of the AppImage, the DMGs, the Windows installer and the patches, `Rill.app` at the top of
 the DMG, the installer's options `/S /PREPARE` and the `part\bin\rill.exe` that they make beside it, the
 names `rill.exe` and `QtWebEngineProcess.exe` in that `bin`, `uninstaller` beside `bin`, what
 `rill --version` prints, the bundle identifier and the team that signs the Mac app.
+
+Copies of 0.1.0 know only the universal DMG, so keep it in every release. Later copies ask for their own processor's,
+and a universal one turns into that at its next update. Offer people the two small DMGs: once a release has them, link
+both in `website/public/index.html` instead of the universal one.
 
 ## What the mirror pushes
 

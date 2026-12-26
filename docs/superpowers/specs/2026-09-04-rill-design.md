@@ -367,10 +367,10 @@ Sidebar rows: icon (favicon or Nerd Font glyph), title, unread badge; folders
 collapse with a rotating chevron. Error state: a red dot glyph with the error in
 the tooltip.
 
-Article list rows: unread dot (accent), feed title + relative time in
-`dark_foreground`, article title (two lines max, `bright_foreground` when
-unread, `foreground` when read), summary line in `light_foreground`, star glyph
-when starred. Row height fixed at 84 px for smooth virtual scrolling.
+Article list rows: feed icon, feed title + relative time and summary line in
+`light_foreground`, article title (two lines max, `bright_foreground`), star
+glyph when starred. When read, all text fades to the quietest gray that stays
+readable, and the icon and thumbnail dim. Row height fixed at 84 px for smooth virtual scrolling.
 
 Article view: header with title (link), feed, author, date; toolbar with
 Reader View, Bionic, star, read, open in browser, copy link, share (menu:
@@ -434,14 +434,14 @@ Curves (from Omarchy's Hyprland defaults):
 | Stack push/pop | incoming pane x W→0, outgoing x 0→−W/3 with opacity 1→0.6, 320 ms easeOutQuint; pop mirrors; trackpad drag tracks finger, releases with spring |
 | Selecting an article | article view: opacity 0→1 over 180 ms almostLinear, y 8→0 px over 220 ms easeOutQuint; list highlight moves via `Behavior on y` 180 ms easeOutQuint |
 | Row swipe | row x follows drag; behind-row icon scales 0.6→1 and opacity 0→1 as drag passes 64 px threshold (with a haptic-like 40 ms scale overshoot to 1.15); release past threshold triggers action; row returns via spring |
-| Unread dot on read | scale 1→0.4 + opacity 1→0 over 200 ms almostLinear |
+| Marking read | text fades to gray, icon and thumbnail dim over 200 ms almostLinear |
 | Unread badge count | number rolls: old digit y 0→−h, new y h→0 over 200 ms easeOutQuint; badge hides with scale 1→0 |
 | Pull to refresh | list content y follows pull with resistance (Δ/2.2); indicator glyph rotates with progress, spins during sync, list springs back |
 | Reader View toggle | cross-fade web view via a snapshot layer: old snapshot opacity 1→0 over 200 ms, new content fades in beneath |
 | Folder collapse | chevron rotates 90° over 180 ms; children height animates 220 ms easeInOutCubic with opacity |
 | Hover on rows/buttons | background fill alpha 0→0.08 over 120 ms |
 | Toast/banner | y −h→0 with opacity over 220 ms easeOutQuint, auto-dismiss 4 s |
-| Mark-as-read-on-scroll | dot fades per row (200 ms) as the row's bottom edge crosses the list's top edge, debounced 500 ms |
+| Mark-as-read-on-scroll | each row fades to gray (200 ms) as the row's bottom edge crosses the list's top edge, debounced 500 ms |
 | Window resize mode change | panes reflow with 250 ms easeInOutCubic; no jump cuts |
 
 Global rule: no motion exceeds 350 ms; the "Reduce motion" setting sets all
@@ -469,7 +469,7 @@ Token mapping:
 | `bright_foreground` | unread titles, headings |
 | `light_foreground` | summaries, article body secondary |
 | `dark_foreground` | metadata, timestamps, placeholders |
-| `accent` | unread dot, selection outline, links, active toggles, refresh indicator |
+| `accent` | selection outline, links, active toggles, refresh indicator |
 | `selection` | selected row fill |
 | `muted` | disabled controls, blockquote borders, dividers inside articles |
 | `red` | errors, delete affordances |

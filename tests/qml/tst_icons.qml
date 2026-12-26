@@ -312,10 +312,9 @@ Item {
                     }
                     row.model = Object.assign({}, model, {iconPath: path})
                     tryVerify(() => findChild(box, "feedImage").visible && !symbol.visible)
-                    // The title keeps its place when an icon arrives, clear of the box and the unread dot.
+                    // The title keeps its place when an icon arrives, clear of the box.
                     compare(findChild(row, "storyTitle").mapToItem(row, 0, 0).x, x)
-                    const dot = findChild(row, "unreadDot")
-                    verify(dot.x + dot.width <= box.x && box.x + box.width < x)
+                    verify(box.x > 0 && box.x + box.width < x)
                     verify(box.y >= 0 && box.y + box.height <= row.height)
                     verify(findChild(row, "storySource").width > 0)
                     // A dark icon stays distinct from a dark row because of its light frame.

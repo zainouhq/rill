@@ -2,11 +2,14 @@
 
 ## 0.1.1
 
-- **Rill for Windows 11.** The installer sets Rill up for your user, without administrator rights, and adds it to the Start menu. New versions install themselves, as on Linux and macOS. To remove Rill, use **Settings → Apps**. Your library stays.
+- **Read stories fade to gray.** The blue dot is gone. All text in a read row turns gray instead, in a shade that stays readable in every theme.
+- **A calmer unread count.** Only the digits that change move, and quick changes go straight to the latest number.
+- **Smaller on the Mac.** There are now separate downloads for Apple silicon and Intel. Installed, Rill takes about half the space it did.
 
 ### Good to know
 
-- **Windows:** the installer needs Windows 11 on x64 and is not signed. If Windows warns about it, choose **More info** and then **Run anyway**. Where Smart App Control is on, Windows blocks it, but you can [build Rill from source](docs/building.md#windows-11-x64).
+- **macOS:** Rill 0.1.0 updates itself to the version for both processors, which is a little smaller than before. The update after this one brings the small version for your Mac. To have it now, download it and replace Rill in Applications. Your library stays.
+- **Windows:** there is no download yet. You can [build Rill from source](docs/building.md#windows-11-x64) or [make the installer](docs/building.md#windows-download).
 
 ## 0.1.0
 
