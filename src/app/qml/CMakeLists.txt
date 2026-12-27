@@ -6,7 +6,7 @@ qt_add_qml_module(rillqml
     STATIC
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
     DEPENDENCIES QtWebEngine
-    SOURCES StoryThumbnail.cpp StoryThumbnail.h ArticleImagePolicy.h ButtonKeys.h SvgIcon.h
+    SOURCES StoryThumbnail.cpp StoryThumbnail.h ArticleImagePolicy.h ButtonKeys.h MacTitleBar.h SvgIcon.h
     RESOURCES
         icons/star.svg icons/star-outline.svg icons/refresh.svg icons/folder.svg
         icons/folder-open.svg icons/chevron-right.svg icons/chevron-down.svg icons/rss.svg
@@ -25,3 +25,7 @@ qt_add_qml_module(rillqml
         Toggle.qml UpdateBanner.qml SettingRow.qml SettingsPage.qml Banner.qml OpmlImportDialog.qml AccountDialog.qml HideRuleDialog.qml TagsDialog.qml TagDialog.qml HighlightsDialog.qml ReadLaterSyncDialog.qml ReadLaterSyncSettings.qml
 )
 target_link_libraries(rillqml PUBLIC rillreader Qt6::Quick Qt6::QuickControls2 Qt6::Svg Qt6::WebEngineQuick)
+if(APPLE)
+    target_sources(rillqml PRIVATE MacTitleBar.mm)
+    target_link_libraries(rillqml PRIVATE "-framework AppKit")
+endif()

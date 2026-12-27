@@ -5,6 +5,8 @@ import Rill
 // otherwise place the commands below the system inset.
 Rectangle {
     id: bar
+    objectName: "macToolbar"
+    property var doubleClickAction: () => MacTitleBar.doubleClickAction()
     required property real listLeft
     required property real readerLeft
     required property real sidebarRight      // where the sidebar ends while it covers the list
@@ -25,10 +27,34 @@ Rectangle {
     readonly property real topInset: sharedRow ? 0 : SafeArea.margins.top
     height: visible ? Math.max(52, Style.toolbarHeight) + topInset : 0
 
-    // Behind the command buttons and search input, the blank toolbar moves the window.
+    // Only the blank toolbar: a DragHandler would also take presses that belong to its buttons.
+    // AppKit gets the drag once the pointer moves, so that a double-click arrives here.
     MouseArea {
+        objectName: "windowDrag"
+        property bool moved: false
+        property point origin
         anchors.fill: parent
-        onPressed: bar.Window.window.startSystemMove()
+        onPressed: function(mouse) { moved = false; origin = Qt.point(mouse.x, mouse.y) }
+        onPositionChanged: function(mouse) {
+            if (moved || Math.max(Math.abs(mouse.x - origin.x), Math.abs(mouse.y - origin.y)) < Application.styleHints.startDragDistance) return
+            moved = true
+            bar.Window.window.startSystemMove()
+            // AppKit may not tell when the drag ends. Hiding lets go of the pointer, or the next click is lost.
+            visible = false
+            visible = true
+        }
+        onDoubleClicked: {
+            const win = bar.Window.window
+            if (win.visibility !== Window.Windowed && win.visibility !== Window.Maximized) return
+            const action = bar.doubleClickAction()
+            if (action === "Minimize") win.showMinimized()
+            else if (action === "Fill" || action === "Maximize") {
+                if (action === "Fill" && MacTitleBar.fill(win)) return
+                // macOS calls its Zoom preference "Maximize". Qt uses NSWindow.zoom for it.
+                if (win.visibility === Window.Maximized) win.showNormal()
+                else win.showMaximized()
+            }
+        }
     }
 
     Item {

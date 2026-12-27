@@ -45,6 +45,10 @@
 
 Q_IMPORT_QML_PLUGIN(RillPlugin)
 
+#ifdef Q_OS_MACOS
+void installMacMenu(QQuickWindow* window, bool hasUpdater);
+#endif
+
 static int fail(const QString& message) {
     QTextStream(stderr) << "Error: " << message << '\n';
     return 1;
@@ -344,6 +348,9 @@ int main(int argc, char* argv[]) {
     qml.loadFromModule("Rill", "Main");
     auto* window = qobject_cast<QQuickWindow*>(qml.rootObjects().value(0));
     if (!window) return fail("cannot load the main window");
+#ifdef Q_OS_MACOS
+    if (QGuiApplication::platformName() == u"cocoa") installMacMenu(window, controller.updates() != nullptr);
+#endif
 #ifdef Q_OS_WIN
     // Keep the native caption in sync with the reader's theme.
     if (QGuiApplication::platformName() == u"windows") {
