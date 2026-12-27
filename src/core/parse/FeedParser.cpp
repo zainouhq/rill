@@ -93,9 +93,10 @@ QString textToHtml(const QString& text) {
     return text.toHtmlEscaped().replace(QLatin1String("\r\n"), QLatin1String("\n")).replace('\n', QLatin1String("<br>"));
 }
 
-// Escapes plain text and turns the web addresses in it into links.
+// Escapes plain text and turns the web addresses in it into links. A comma ends an address only
+// before the next one.
 QString linkedTextToHtml(const QString& text) {
-    static const QRegularExpression address(R"((?<![a-z0-9])https?://[^\s<>"]+)",
+    static const QRegularExpression address(R"((?<![a-z0-9])https?://(?:(?!,https?://)[^\s<>"])++)",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
     static const QString punctuation = QStringLiteral(".,;:!?'\u2019\u201d\u00bb\u3001\u3002\u300d\uff09");
     static const QString opening = QStringLiteral("([{"), closing = QStringLiteral(")]}");
@@ -135,20 +136,20 @@ struct Media {
 // descriptions may be nested in groups and contents. A loop, so that no feed can nest them deep
 // enough to exhaust the stack.
 void readMedia(QXmlStreamReader& r, Media& media, const QUrl& parentBase) {
-    const auto picture = [&r, &parentBase] {
+    QList<QUrl> bases{parentBase};     // one more for each open group or content
+    const auto picture = [&r, &bases] {
         const QString link = r.attributes().value("url").toString().trimmed();
-        const QUrl url = baseOf(r, parentBase).resolved(QUrl(link));
+        const QUrl url = baseOf(r, bases.last()).resolved(QUrl(link));
         return !link.isEmpty() && isWebUrl(url) ? url.toString(QUrl::FullyEncoded) : QString();
     };
-    int depth = 0;
     do {
-        if (r.isEndElement()) { --depth; continue; }
+        if (r.isEndElement()) { bases.removeLast(); continue; }
         if (!r.isStartElement()) continue;
-        if (isMedia(r, "group")) ++depth;
+        if (isMedia(r, "group")) bases.append(baseOf(r, bases.last()));
         else if (isMedia(r, "content")) {
             const auto attrs = r.attributes();
             if (media.image.isEmpty() && (attrs.value("medium") == u"image" || attrs.value("type").startsWith(u"image/"))) media.image = picture();
-            ++depth;
+            bases.append(baseOf(r, bases.last()));
         } else if (isMedia(r, "thumbnail")) {
             if (media.thumbnail.isEmpty()) media.thumbnail = picture();
             r.skipCurrentElement();
@@ -158,7 +159,7 @@ void readMedia(QXmlStreamReader& r, Media& media, const QUrl& parentBase) {
             if (media.description.isEmpty() && !text.isEmpty())
                 media.description = html ? text : QStringLiteral("<p>") + linkedTextToHtml(text) + QStringLiteral("</p>");
         } else r.skipCurrentElement();
-    } while (depth > 0 && r.readNext() != QXmlStreamReader::Invalid);
+    } while (bases.size() > 1 && r.readNext() != QXmlStreamReader::Invalid);
 }
 
 // `rdf` selects which bare-name matcher applies to this item: RSS 2.0 items accept the empty
@@ -190,7 +191,7 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString
     // A guid is a permalink unless it says otherwise; it is the only link some feeds give.
     if (item.url.isEmpty() && guidIsPermaLink && isWebUrl(QUrl(item.guid))) item.url = item.guid;
     item.contentHtml = encoded.isEmpty() ? description : encoded;
-    if (item.contentHtml.isEmpty()) item.contentHtml = media.html();
+    item.mediaHtml = media.html();
     item.publishedAt = FeedParser::parseDate(date);
 }
 
@@ -284,7 +285,7 @@ void parseAtomEntry(QXmlStreamReader& r, ParsedItem& item, const QString& ns, co
         else readMedia(r, media, base);
     }
     item.contentHtml = content.isEmpty() ? summary : content;
-    if (item.contentHtml.isEmpty()) item.contentHtml = media.html();
+    item.mediaHtml = media.html();
     item.publishedAt = FeedParser::parseDate(published.isEmpty() ? updated : published);
 }
 
@@ -391,6 +392,11 @@ void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl, QHash<QString, int> ke
         if (it.title.isEmpty()) it.title = it.summary.isEmpty() ? QStringLiteral("(untitled)") : leftNoSplit(it.summary, 80);
         it.guid = FeedParser::dedupeKey(it.guid, it.url, it.title, it.publishedAt);
         ++keyUses[it.guid];
+        // Only now: the key and title find the stored article, so media must not change them.
+        if (it.contentHtml.isEmpty() && !it.mediaHtml.isEmpty()) {
+            it.contentHtml = it.mediaHtml;
+            it.summary = HtmlText::summary(it.contentHtml);
+        }
     }
     // Articles are keyed by (feed, key), so items sharing one (a repeated guid, or guid-less items
     // that all link to the same page) would collapse into a single row. Re-key just those.

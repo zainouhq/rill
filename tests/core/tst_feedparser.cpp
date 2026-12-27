@@ -312,6 +312,10 @@ private slots:
         QTest::newRow("relative address") << "<media:thumbnail url='/a b.jpg?x=1&amp;y=2'/>" << "<p><img src=\"https://e.com/a%20b.jpg?x=1&amp;y=2\"></p>";
         QTest::newRow("unsafe address") << "<media:thumbnail url='javascript:alert(1)'/>" + about << "<p>About</p>";
         QTest::newRow("quotes in an address") << "<media:thumbnail url='https://e.com/\"onerror=\"x.jpg'/>" << "<p><img src=\"https://e.com/%22onerror=%22x.jpg\"></p>";
+        QTest::newRow("nested base addresses") << "<media:group xml:base='https://cdn.example/a/'><media:content xml:base='b/'><media:title>T</media:title></media:content>"
+                                                  "<media:thumbnail url='t.jpg'/></media:group>" << "<p><img src=\"https://cdn.example/a/t.jpg\"></p>";
+        QTest::newRow("base of a content") << "<media:group xml:base='https://cdn.example/a/'><media:content xml:base='b/'>"
+                                              "<media:thumbnail url='t.jpg'/></media:content></media:group>" << "<p><img src=\"https://cdn.example/a/b/t.jpg\"></p>";
         QTest::newRow("html description") << "<media:description type='html'>&lt;b&gt;Bold&lt;/b&gt;</media:description>" << "<b>Bold</b>";
         QTest::newRow("blank description") << "<media:description>  </media:description>" << "";
         QTest::newRow("own summary wins") << "<description>Own</description>" + thumb + about << "Own";
@@ -329,6 +333,30 @@ private slots:
             QCOMPARE(r.feed.items[0].title, "Real");
             QCOMPARE(r.feed.items[0].guid, "g");
         }
+    }
+    void mediaDoesNotChangeWhichArticleAnItemIs() {
+        // Stored articles are found by key and title: neither may depend on what the media says.
+        const QString items = "<item><guid>same</guid><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate>%1</item>"
+                              "<item><guid>same</guid><pubDate>Tue, 22 Dec 2026 10:00:00 GMT</pubDate>%2</item>"
+                              "<item><title>News</title><link>https://e.com/1</link><description>Own</description></item>"
+                              "<item><link>https://e.com/1</link>%3</item>";
+        const auto parse = [](const QString& xml) {
+            return FeedParser::parse(("<rss xmlns:media='http://search.yahoo.com/mrss/'><channel>" + xml + "</channel></rss>").toUtf8(), QUrl("https://e.com/feed"));
+        };
+        const QString about = "<media:description>%1</media:description>";
+        const auto before = parse(items.arg("", "", ""));
+        const auto after = parse(items.arg(about.arg("First"), about.arg("Second"), about.arg("News")));
+        QCOMPARE(after.feed.items.size(), before.feed.items.size());
+        QSet<QString> keys;
+        for (qsizetype i = 0; i < after.feed.items.size(); ++i) {
+            QCOMPARE(after.feed.items[i].guid, before.feed.items[i].guid);
+            QCOMPARE(after.feed.items[i].title, before.feed.items[i].title);
+            keys.insert(after.feed.items[i].guid);
+        }
+        QCOMPARE(keys.size(), after.feed.items.size());
+        QCOMPARE(after.feed.items[0].summary, "First");
+        // Media alone doesn't identify an entry either.
+        QVERIFY(!parse("<item><media:thumbnail url='https://e.com/a.jpg'/></item>").ok);
     }
     void deeplyNestedMediaIsHarmless() {
         const int depth = 200000;
@@ -348,6 +376,8 @@ private slots:
         QTest::newRow("in brackets") << "[https://e.com/a]" << "https://e.com/a";
         QTest::newRow("upper case") << "HTTPS://e.com/a" << "HTTPS://e.com/a";
         QTest::newRow("in quotes") << "\"https://e.com/a\"" << "https://e.com/a";
+        QTest::newRow("before another address") << "https://e.com/a,https://" << "https://e.com/a";
+        QTest::newRow("holding another address") << "https://e.com/web/https://e.org/b" << "https://e.com/web/https://e.org/b";
         QTest::newRow("no host") << "https://" << "";
         QTest::newRow("other scheme") << "javascript://e.com/a" << "";
         QTest::newRow("inside a word") << "xhttps://e.com/a" << "";
