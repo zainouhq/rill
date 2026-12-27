@@ -5,6 +5,7 @@ Rectangle {
     id: pane
     color: Theme.darkerBackground
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     property alias currentRow: list.currentIndex
     function next() { if (list.currentIndex + 1 < list.count) { list.currentIndex++; select() } }
     function previous() { if (list.currentIndex > 0) { list.currentIndex--; select() } }
@@ -19,7 +20,7 @@ Rectangle {
         function onRowsRemoved() { Qt.callLater(pane.sync) }
     }
 
-    FocusInset { active: pane.paneFocused }
+    FocusInset { active: pane.showLine && pane.paneFocused }
     Text { x: 12; y: 10; text: "ACCOUNTS"; color: Theme.darkForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(11); font.bold: true }
     ListView {
         id: list

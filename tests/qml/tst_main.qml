@@ -943,6 +943,75 @@ TestCase {
         }
     }
 
+    // The line on top of a pane says which one the keys work in. It waits until they are used to move there.
+    function paneLine(pane) { return Array.from(pane.children).find(child => child instanceof FocusInset) }
+    function test_paneLineWaitsForTheKeyboard_data() {
+        return [{tag: "host"}, {tag: "mac", platform: "macos"}, {tag: "windows", platform: "windows"}]
+    }
+    function test_paneLineWaitsForTheKeyboard(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            macPreview = data.platform === "macos"
+            windowsPreview = data.platform === "windows"
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { accounts, sidebar, list, view } = win.parts
+            const lines = [accounts, sidebar, list, view].map(paneLine)
+            const shown = () => lines.map(line => line.opacity).join(" ")
+            const feeds = sidebar.children.find(c => c.model === App.sidebar)
+            const clickFeed = () => {
+                const row = App.sidebar.rowForView(5, App.articleDetails(App.articles.articleIdAt(0)).feedId)
+                mouseClick(feeds.itemAtIndex(row))
+                compare(App.viewKind, 5)
+            }
+            verify(list.activeFocus)
+            compare(shown(), "0 0 0 0")                 // just opened
+            clickFeed()
+            verify(list.activeFocus)
+            compare(shown(), "0 0 0 0")
+            keyClick(Qt.Key_J)                          // the first key still reads the first story, whose row shows it
+            const rows = list.children.find(c => c.model === App.articles)
+            verify(win.currentArticleId > 0 && rows.currentItem.focused)
+            compare(shown(), "0 0 0 0")
+
+            App.selectView(3, 0)
+            keyClick(Qt.Key_Left)
+            verify(feeds.currentItem.focused)
+            compare(shown(), "0 0 0 0")
+            keyClick(Qt.Key_Right)
+            compare(win.focusedPane, 2)
+            compare(shown(), "0 0 1 0")                 // no story is selected to show it
+            clickFeed()
+            compare(shown(), "0 0 0 0")
+
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_Return)
+            compare(win.focusedPane, 3)
+            compare(shown(), "0 0 0 1")
+            mouseClick(view, view.width / 2, view.height - 40)     // Chromium takes this press itself
+            compare(shown(), "0 0 0 0")
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Left)
+            keyClick(Qt.Key_U)
+            compare(win.focusedPane, 0)
+            compare(shown(), "1 0 0 0")
+            mouseClick(accounts, accounts.width / 2, accounts.height - 10)
+            compare(shown(), "0 0 0 0")
+
+            if (data.platform !== "macos") return
+            keyClick(Qt.Key_Right)
+            keyClick(Qt.Key_Right)
+            App.selectView(3, 0)
+            compare(shown(), "0 0 1 0")
+            mouseClick(findChild(win.header, "macToolbar"), 300, 4)       // above the window's content
+            compare(shown(), "0 0 0 0")
+        } finally {
+            App.settings.reduceMotion = motion
+            macPreview = windowsPreview = false
+        }
+    }
+
     function test_scrolledPaneFocus_data() {
         return [{tag: "stories", sidebar: false}, {tag: "subscriptions", sidebar: true}]
     }
@@ -963,6 +1032,12 @@ TestCase {
             verify(waitForRendering(rows))
             compare(inset.opacity, 0)
             const index = rows.currentIndex
+            if (!data.sidebar) {
+                keyClick(Qt.Key_Left)
+                keyClick(Qt.Key_Right)          // J alone would not show the line
+                tryVerify(() => rows.currentItem.focused)
+                compare(rows.currentIndex, index)
+            }
             mouseWheel(rows, 80, 120, 0, -960)
             tryVerify(() => !rows.moving && rows.currentItem.y + rows.currentItem.height <= rows.contentY)
             tryCompare(inset, "opacity", 1)

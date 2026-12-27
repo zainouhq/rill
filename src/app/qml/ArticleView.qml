@@ -6,6 +6,7 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     readonly property bool menuOpen: toolbar.menuOpen
     property Item toolbarHost
     property alias toolbar: toolbar
@@ -559,7 +560,7 @@ Rectangle {
         function onDownloadRequested(download) { download.cancel() }
     }
 
-    FocusInset { active: pane.paneFocused }
+    FocusInset { active: pane.showLine && pane.paneFocused }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24

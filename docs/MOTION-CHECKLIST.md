@@ -12,7 +12,7 @@ the next action after each transition, including when you interrupt one.
 |---|---|---|---|
 | 1 | Sidebar collapse/expand (Ctrl+\ or drag the splitter below its minimum) | width slides 300 ms easeOutQuint, panes reflow, content fades 150 ms | [ ] |
 | 2 | Accounts pane (U) | slides like the sidebar; focus inset moves to it | [ ] |
-| 3 | Pane focus (Left/Right) | Focus fades over 120 ms. Check the row edge or solid selection and the pane inset when no selected row is visible. | [ ] |
+| 3 | Pane focus (Left/Right) | Focus fades over 120 ms. Check the row edge or solid selection and the pane inset when no selected row is visible. The inset is not there when Rill opens, and a click puts it away. | [ ] |
 | 4 | Overlay sidebar (700–1099 px, Left from list) | slides in from −W over 280 ms with 30 % scrim | [ ] |
 | 5 | Stack push/pop (<700 px) | incoming from right, outgoing to −W/3 at 60 % opacity, 320 ms; edge drag tracks the finger and springs back | [ ] |
 | 6 | Selecting an article | Article fades over 180 ms and rises 8 px over 220 ms. Rapid J/K and a click leave the same story highlighted and displayed. | [ ] |

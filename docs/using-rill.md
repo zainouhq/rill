@@ -8,7 +8,8 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
 
 ## Keyboard
 
-`Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
+`Left` / `Right` move between panes. A line on top of a pane shows that the keys work there when none of
+its rows does, until you click somewhere. `J` / `K` and `Down` / `Up` step through
 the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
 on to the next unread article at the end. Press `A` to mark all read. Use
 the Undo button or `Ctrl+Z` to undo the last bulk read in this session.

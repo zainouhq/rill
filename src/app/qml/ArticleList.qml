@@ -7,6 +7,7 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     property Item headerHost
     readonly property Item firstControl: search.open ? search.inputControl : openSearch
     readonly property int rowHeight: Style.rowHeight
@@ -272,7 +273,7 @@ Rectangle {
         }
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
+    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24
