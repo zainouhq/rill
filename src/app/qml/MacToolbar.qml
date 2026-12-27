@@ -1,8 +1,8 @@
 import QtQuick
 import Rill
 
-// Keep the window decorated. AppKit owns the buttons and the entire draggable
-// title strip. ApplicationWindow does not pad its header for safe areas.
+// AppKit keeps the window controls. Share their row when the commands fit,
+// otherwise place the commands below the system inset.
 Rectangle {
     id: bar
     required property real listLeft
@@ -17,19 +17,33 @@ Rectangle {
     signal sidebarRequested()
 
     color: Theme.background
-    height: visible ? Math.max(54, Style.toolbarHeight) + SafeArea.margins.top : 0
+    readonly property int windowButtons: 88
+    readonly property int navigationWidth: 80
+    readonly property bool sharedRow: SafeArea.margins.top <= 36
+        && width - SafeArea.margins.left - SafeArea.margins.right >= windowButtons + navigationWidth
+           + (readerShown ? Style.desktop.groupedToolbarMin : 0) + (listShown ? 200 : 0)
+    readonly property real topInset: sharedRow ? 0 : SafeArea.margins.top
+    height: visible ? Math.max(52, Style.toolbarHeight) + topInset : 0
+
+    // Behind the command buttons and search input, the blank toolbar moves the window.
+    MouseArea {
+        anchors.fill: parent
+        onPressed: bar.Window.window.startSystemMove()
+    }
 
     Item {
         id: controls
         anchors {
             fill: parent
             leftMargin: bar.SafeArea.margins.left
-            topMargin: bar.SafeArea.margins.top
+            topMargin: bar.topInset
             rightMargin: bar.SafeArea.margins.right
         }
         Rectangle {
             id: navigation
-            width: bar.listShown || bar.readerShown ? Math.max(80, bar.listLeft) : Math.min(bar.sidebarRight, parent.width)
+            width: bar.listShown || bar.readerShown
+                ? Math.max(bar.navigationWidth + (bar.sharedRow ? bar.windowButtons : 0), bar.listLeft - parent.x)
+                : Math.min(bar.sidebarRight, parent.width)
             height: parent.height
             color: bar.sidebarShown ? Style.desktop.sidebarSurface : bar.color
             ToolButton {
@@ -48,7 +62,6 @@ Rectangle {
                 anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter }
                 width: 30; height: 30
             }
-            Rectangle { anchors.right: parent.right; height: parent.height; width: 1; color: Style.divider; visible: bar.listLeft > 0 }
         }
         // The panes place their existing controls here. Keep the same instances
         // as the list query, article and exposed panes change.
@@ -64,11 +77,9 @@ Rectangle {
             // A collapsed sidebar puts the navigation buttons over the list.
             // Let search share the available space with the nine article targets.
             x: !visible ? parent.width : !bar.listShown ? navigation.width
-                : Math.max(bar.readerLeft, Math.min(navigation.width + Style.listMin, parent.width - Style.desktop.groupedToolbarMin))
+                : Math.max(bar.readerLeft - parent.x, Math.min(navigation.width + Style.listMin, parent.width - Style.desktop.groupedToolbarMin))
             width: parent.width - x
             height: parent.height
-            Rectangle { height: parent.height; width: 1; z: 1; color: Style.divider; visible: bar.listShown }
         }
     }
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Style.divider }
 }

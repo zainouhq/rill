@@ -1,5 +1,12 @@
 # Changes in Rill
 
+## 0.1.2
+
+- **A cleaner reading window.** The toolbar has fewer borders, and dividers between panes appear when you point at them. On the Mac, the toolbar shares a row with the window controls.
+- **Search in the same place on every desktop.** Click the magnifying glass above the article list or press `/` to search. Press `Esc` to return to the list.
+- **Simpler filters.** Only the selected filter shows its name. The buttons stay in place as you switch between Starred, Unread and All.
+- **Instant unread counts.** The number changes without animation and disappears as soon as you read the last unread article.
+
 ## 0.1.1
 
 - **Read stories fade to gray.** The blue dot is gone. All text in a read row turns gray instead, in a shade that stays readable in every theme.

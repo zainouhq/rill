@@ -12,14 +12,14 @@ QtObject {
     readonly property string uiFamily: nativeUi ? Theme.systemFontFamily : Theme.fontFamily
     readonly property string readingFamily: Theme.readingFontFamily
 
-    readonly property color titleSearchSurface: Theme.dark ? Theme.lighterBackground : Theme.background
     readonly property color sidebarSurface: macOS
-        ? Qt.tint(Theme.background, Theme.withAlpha(Theme.accent, Theme.dark ? 0.12 : 0.09))
+        ? Qt.tint(Theme.background, Theme.withAlpha(Theme.accent, Theme.dark ? 0.07 : 0.06))
         : Theme.darkBackground
     readonly property real fillSelected: 0.18
     readonly property color selectionFill: macOS || platform === "omarchy" ? Theme.selection
                                            : Theme.withAlpha(windows ? Theme.accent : Theme.foreground, fillSelected)
-    readonly property color storySelection: macOS ? (Theme.dark ? "#414d60" : "#49617c") : selectionFill
+    readonly property color storySelection: macOS ? (Theme.dark ? "#363638" : "#58585d")
+                                                  : Theme.withAlpha(Theme.foreground, 0.14)
     readonly property color inactiveFill: Theme.withAlpha(Theme.foreground, 0.10)
     readonly property int selectionRadius: macOS ? 9 : windows ? 5 : 0
     readonly property int focusWidth: nativeUi ? 2 : 1

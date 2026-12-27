@@ -20,6 +20,7 @@
 #include <optional>
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include "OwnConsole.h"
 #endif
@@ -343,6 +344,18 @@ int main(int argc, char* argv[]) {
     qml.loadFromModule("Rill", "Main");
     auto* window = qobject_cast<QQuickWindow*>(qml.rootObjects().value(0));
     if (!window) return fail("cannot load the main window");
+#ifdef Q_OS_WIN
+    // Keep the native caption in sync with the reader's theme.
+    if (QGuiApplication::platformName() == u"windows") {
+        const auto updateCaption = [window, &theme] {
+            const BOOL dark = theme.dark();
+            DwmSetWindowAttribute(reinterpret_cast<HWND>(window->winId()), DWMWA_USE_IMMERSIVE_DARK_MODE,
+                                  &dark, sizeof(dark));
+        };
+        QObject::connect(&theme, &rill::ThemeProvider::changed, window, updateCaption);
+        updateCaption();
+    }
+#endif
     // Only the window syncs Read Later. Commands leave their changes for it.
     ReadLaterController::Options sync;
     sync.notesFile = cache + "/read-later-sync/" + QFileInfo(ownImages).fileName() + ".json";
