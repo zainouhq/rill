@@ -51,12 +51,14 @@ bool isMedia(const QXmlStreamReader& r, const char* name) {
 }
 
 // Every relative link gets a copy of its base, so a small feed with a huge one could fill the memory.
-// The query and fragment go first: links with a path of their own don't use them.
-QUrl limitBase(const QUrl& url, const QUrl& fallback) {
-    constexpr qsizetype limit = 2048;
-    if (url.toString(QUrl::FullyEncoded).size() <= limit) return url;
-    const QUrl folder = url.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment);
-    return folder.toString(QUrl::FullyEncoded).size() <= limit ? folder : fallback;
+// No link uses the fragment, and only links without a path use the query, so those go first.
+QUrl limitBase(QUrl url, const QUrl& fallback) {
+    const auto fits = [&url] { return url.toString(QUrl::FullyEncoded).size() <= 4096; };
+    if (fits()) return url;
+    url.setFragment(QString());
+    if (fits()) return url;
+    url.setQuery(QString());
+    return fits() ? url : fallback;
 }
 // The base URL in effect for the current element: its xml:base resolved against the inherited one.
 QUrl baseOf(const QXmlStreamReader& r, const QUrl& inherited) {

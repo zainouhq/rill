@@ -475,9 +475,13 @@ second line</summary></entry>
         // Links find stored articles, so a base that is only long in parts they don't use still counts.
         QCOMPARE(link("https://p.example/blog/?key=" + huge), "https://p.example/blog/a");
         QCOMPARE(link("https://p.example/blog/#" + huge), "https://p.example/blog/a");
-        const QString folder(1500, 'b');
-        QCOMPARE(link("https://p.example/" + folder + "/"), "https://p.example/" + folder + "/a");
+        QCOMPARE(link("https://p.example/story?id=12#" + huge), "https://p.example/a");
+        for (const auto& folder : {QString(3000, 'b'), QString::fromUtf8("鉄道").repeated(150)})
+            QCOMPARE(link("https://p.example/" + folder + "/"), "https://p.example/" + folder + "/a");
         QCOMPARE(link("https://p.example/" + huge + "/"), "https://e.com/a");
+        const auto part = FeedParser::parse(("<rss xml:base='https://p.example/story?id=12#" + huge + "'><channel><item><title>A</title>"
+            "<link>#part0</link></item></channel></rss>").toUtf8(), QUrl("https://e.com/feed"));
+        QCOMPARE(part.feed.items[0].url, "https://p.example/story?id=12#part0");
         // The feed's own address can be as long after a redirect.
         QCOMPARE(link("", QUrl("https://e.com/blog/feed?key=" + huge)), "https://e.com/blog/a");
         QCOMPARE(link("", QUrl("https://e.com/" + huge + "/feed")), "https://e.com/a");
