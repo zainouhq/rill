@@ -121,6 +121,13 @@ QtObject {
     // Keep an explicit boundary even when Qt would otherwise move Tab into the
     // window behind a modal. Look up the stops afresh when rows change or hide.
     function tabTarget(container, step) {
+        const stops = tabStops(container)
+        if (!stops.length) return null
+        const i = stops.findIndex(item => item.activeFocus)
+        if (i < 0) return step > 0 ? stops[0] : stops[stops.length - 1]
+        return stops[(i + step + stops.length) % stops.length]
+    }
+    function tabStops(container) {
         const stops = []
         function visit(item) {
             for (const child of item.children) {
@@ -130,10 +137,7 @@ QtObject {
             }
         }
         visit(container)
-        if (!stops.length) return null
-        const i = stops.findIndex(item => item.activeFocus)
-        if (i < 0) return step > 0 ? stops[0] : stops[stops.length - 1]
-        return stops[(i + step + stops.length) % stops.length]
+        return stops
     }
     function scrollToY(area, y) {
         area.cancelFlick()

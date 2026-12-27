@@ -163,6 +163,37 @@ ApplicationWindow {
         let i = v.indexOf(focusedPane); if (i < 0) i = 0
         focusPane(v[Math.max(0, Math.min(v.length - 1, i + step))])
     }
+    // Tab stops once at each pane and each group of buttons, in the order they are on screen. Left and Right
+    // choose within a group. Header and panes share groups on the Mac, so Qt's own order doesn't fit.
+    function tabGroups() {
+        const shown = visiblePanes()
+        return [shown.includes(0) ? [accountsPane] : [], shown.includes(1) ? [sidebar] : [],
+                Style.tabStops(macToolbar.navigation).concat(Style.tabStops(sidebar)),
+                ...(shown.includes(2) ? articleList.tabGroups() : []), ...(shown.includes(3) ? articleView.tabGroups() : []),
+                Style.tabStops(updateBanner), Style.tabStops(banner), syncNotice.visible ? [syncNotice] : []]
+            .filter(group => group.length)
+    }
+    function focusStep(step, from) {
+        const groups = tabGroups()
+        let i = groups.findIndex(group => group.some(item => from ? item === from : item.activeFocus))
+        if (i < 0 && step < 0) i = 0
+        const next = groups[(i + step + groups.length) % groups.length]
+        const pane = [accountsPane, sidebar, articleList, articleView].indexOf(next[0])
+        paneLine = true
+        if (pane >= 0) { focusPane(pane); return }
+        if (next[0] === articleView.scrollTarget()) focusedPane = 3
+        const modes = articleList.viewSwitch
+        const item = next.includes(modes.current) ? modes.current : next[0]
+        item.forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+    }
+    // Left and Right on a button: the one beside it. A button on its own leaves them to the panes.
+    function stepInGroup(step) {
+        const group = tabGroups().find(items => items.some(item => item.activeFocus))
+        if (!group || group.length < 2) return false
+        const i = group.findIndex(item => item.activeFocus) + step
+        if (i >= 0 && i < group.length) group[i].forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        return true
+    }
     function showArticle(id) {
         currentArticleId = id
         if (mode === 1) { stackDepth = 3; focusPane(3) }
@@ -289,7 +320,6 @@ ApplicationWindow {
         Sidebar {
             id: sidebar
             refreshHost: Style.desktop.macOS ? macToolbar.refreshHost : null
-            nextControl: refreshHost && articleList.enabled ? articleList.firstControl : null
             enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
@@ -314,8 +344,6 @@ ApplicationWindow {
             onDeleteRequested: id => win.requestDeleteSaved(id)
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
             openArticleId: win.currentArticleId
-            // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
-            viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)
             onSearchRequested: win.openSearch()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2)
@@ -346,6 +374,7 @@ ApplicationWindow {
             articleId: win.currentArticleId
             showPrompt: articleList.emptyKind === ""
             onArticleFocusRequested: win.ensureFocusVisible(3)
+            onWebLeft: step => win.focusStep(step, scrollTarget())
             // An automatic page takes focus like Right does. When it closes itself (the next story
             // is not Website, or the load failed), focus goes back to the list it came from, so
             // the next keys walk the list and Right can reopen it. Stack mode stays on the story.
@@ -747,8 +776,13 @@ ApplicationWindow {
     readonly property bool readerEnabled: !welcome && !modal && !menuOpen
     readonly property bool keysEnabled: readerEnabled && !typing
     readonly property bool arrowsEnabled: keysEnabled
-    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
-    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(1) }
+    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: if (!win.stepInGroup(-1)) win.moveFocus(-1) }
+    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: if (!win.stepInGroup(1)) win.moveFocus(1) }
+    // The page keeps Tab for its links. Platforms differ in how they report Shift+Tab.
+    readonly property bool tabEnabled: readerEnabled && !articleView.webFocused
+    Shortcut { sequences: ["Tab"]; enabled: win.tabEnabled; onActivated: win.focusStep(1) }
+    Shortcut { sequences: ["Shift+Tab", "Shift+Backtab", "Backtab"]; enabled: win.tabEnabled
+               onActivated: win.focusStep(-1); onActivatedAmbiguously: win.focusStep(-1) }
     Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
     Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
     Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: { win.paneLine = true; win.toggleAccounts() } }
@@ -808,7 +842,8 @@ ApplicationWindow {
     // Let the focused dialog, picker or menu handle its own Escape, including
     // when it is on top of Settings or has an open combo box.
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: win.readerEnabled && !sidebar.pendingDrag; onActivated: {
-        if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
+        if (win.activeFocusItem instanceof ToolButton && !articleList.searchFocused) { win.paneLine = true; win.focusPane(win.focusedPane) }
+        else if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }
 

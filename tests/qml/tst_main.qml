@@ -1057,6 +1057,182 @@ TestCase {
         }
     }
 
+    // Every stop of one round of Tab. Buttons by name, the panes and the page by what they are.
+    function tabStop(win) {
+        const { accounts, sidebar, list, view } = win.parts
+        const item = win.activeFocusItem
+        const pane = [accounts, sidebar, list, view].indexOf(item)
+        return pane >= 0 ? ["accounts", "sidebar", "list", "article"][pane] : view.webFocused ? "page" : item.objectName || item.label
+    }
+    function test_tabStopsOncePerGroup_data() {
+        const rows = []
+        for (const platform of ["omarchy", "macos", "windows"])
+            for (const width of [1280, 900]) rows.push({tag: platform + " " + width, platform, width})
+        return rows
+    }
+    function test_tabStopsOncePerGroup(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            desktopProfile = data.platform
+            App.settings.reduceMotion = true
+            const id = TestSeed.addArticle("Links", '<p><a href="https://fixture.example/a">A</a> <a href="https://fixture.example/b">B</a></p>', "https://fixture.example/links")
+            bulkFeed = App.articleDetails(id).feedId
+            const win = makeWin(data.width, true)
+            activate(win)
+            const { sidebar, list, view } = win.parts
+            const mac = data.platform === "macos", wide = data.width === 1280
+            list.activate(App.articles.rowForArticle(id))
+            readers.waitForDocument(view)
+            verify(list.activeFocus)
+            const left = wide ? ["sidebar", mac ? "toggleSidebar" : "refreshAll"] : mac ? ["toggleSidebar"] : []
+            const stops = ["openSearch", "All (" + KeyMap.label("Ctrl+3") + ")", "Reader View (T)", "article"]
+            // The page is one stop of the window, but Chromium takes one press for each of its links.
+            keyClick(Qt.Key_Tab)
+            for (const stop of stops) {
+                compare(tabStop(win), stop)
+                keyClick(Qt.Key_Tab)
+            }
+            compare(tabStop(win), "page")
+            compare(win.focusedPane, 3)
+            let presses = 0
+            while (tabStop(win) === "page" && presses < 6) { keyClick(Qt.Key_Tab); ++presses; wait(100) }
+            compare(presses, 2)
+            for (const stop of left.concat("list")) {
+                compare(tabStop(win), stop)
+                if (stop !== "list") keyClick(Qt.Key_Tab)
+            }
+            // And back, into the page at its last link.
+            for (const stop of left.slice().reverse()) {
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(tabStop(win), stop)
+            }
+            keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+            compare(tabStop(win), "page")
+            for (presses = 0; tabStop(win) === "page" && presses < 6; ++presses) { keyClick(Qt.Key_Backtab, Qt.ShiftModifier); wait(100) }
+            compare(presses, 2)
+            for (const stop of stops.slice().reverse().concat("list")) {
+                compare(tabStop(win), stop)
+                if (stop !== "list") keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            }
+        } finally {
+            App.settings.reduceMotion = motion
+            desktopProfile = ""
+        }
+    }
+    function test_arrowsChooseInAGroup_data() {
+        return [{tag: "omarchy"}, {tag: "macos"}, {tag: "windows"}]
+    }
+    function test_arrowsChooseInAGroup(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            desktopProfile = data.tag
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { sidebar, list, view } = win.parts
+            const line = paneLine(view)
+            keyClick(Qt.Key_J)
+            const id = win.currentArticleId
+            const buttons = Style.tabStops(view.toolbar)
+            verify(buttons.length >= 7)
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            const xs = []
+            for (const button of buttons) {
+                verify(button.activeFocus, button.label)
+                xs.push(button.mapToItem(null, 0, 0).x)
+                keyClick(Qt.Key_Right)
+            }
+            compare(xs, xs.slice().sort((a, b) => a - b))
+            verify(buttons[buttons.length - 1].activeFocus && !view.browserOpen)    // stays at the end
+            keyClick(Qt.Key_Left)
+            verify(buttons[buttons.length - 2].activeFocus)
+            compare(win.focusedPane, 3)
+
+            keyClick(Qt.Key_Escape)                     // back to the pane, and its own keys
+            verify(view.activeFocus)
+            compare(line.opacity, 1)
+            keyClick(Qt.Key_Left)
+            verify(list.activeFocus)
+            compare(win.currentArticleId, id)
+
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            const modes = list.viewSwitch
+            verify(modes.all.activeFocus)               // the filter in use, though it is the last one
+            keyClick(Qt.Key_Left)
+            verify(modes.unread.activeFocus)
+            compare(App.viewMode, 0)
+            keyClick(Qt.Key_Return)
+            compare(App.viewMode, 1)
+            keyClick(Qt.Key_Escape)
+            verify(list.activeFocus)
+
+            // A button on its own leaves the arrows to the panes.
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.objectName, "openSearch")
+            keyClick(Qt.Key_Left)
+            verify(sidebar.activeFocus)
+
+            // In a search the arrows move the cursor, and Escape closes it from its own button only.
+            keyClick(Qt.Key_Slash)
+            keyClick("a")
+            const input = win.activeFocusItem
+            keyClick(Qt.Key_Left)
+            verify(input.activeFocus)
+            compare(input.cursorPosition, 0)
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            verify(within(win.activeFocusItem, list))
+            keyClick(Qt.Key_Escape)
+            verify(list.searchOpen && list.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(!list.searchOpen && list.activeFocus)
+        } finally {
+            App.articles.searchQuery = ""
+            App.viewMode = 0
+            App.settings.reduceMotion = motion
+            desktopProfile = ""
+        }
+    }
+
+    // Notices keep a stop of their own, and an open web page leaves only what is on screen.
+    function test_tabReachesNoticesAndWebsite() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { sidebar, list, view } = win.parts
+            win.banner.show("Sign-in expired", "Sign in again")
+            keyClick(Qt.Key_Left)
+            tryVerify(() => win.banner.y === 0)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(tabStop(win), "Dismiss")
+            keyClick(Qt.Key_Tab)
+            verify(sidebar.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            keyClick(Qt.Key_Return)
+            verify(!win.banner.shown)
+            keyClick(Qt.Key_Escape)
+            verify(sidebar.activeFocus)
+
+            keyClick(Qt.Key_Right)
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen && view.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(tabStop(win), "Reader View (T)")
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen && !view.activeFocus)
+            keyClick(Qt.Key_Escape)                     // first off the button, then out of the page
+            verify(view.browserOpen && view.activeFocus)
+            keyClick(Qt.Key_Tab)
+            compare(tabStop(win), "page")
+            keyClick(Qt.Key_Escape)
+            verify(!view.browserOpen && list.activeFocus)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+
     function test_tabThenNavigate_data() {
         return [{tag: "host"}, {tag: "windows", windows: true}]
     }
@@ -1081,12 +1257,18 @@ TestCase {
             verify(!first.focused && first.selected && subs.currentItem.focused)
             tryVerify(() => String(first.surface) !== focused)
             verify(!Qt.colorEqual(first.surface, other.surface))
-            const order = ["refreshAll", "addSubscription", "openSettings", "openSearch"]
+            keyClick(Qt.Key_Tab)
+            const order = ["refreshAll", "addSubscription", "openSettings"]
             if (Style.desktop.macOS) order.unshift("toggleSidebar")
             for (const name of order) {
-                keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.objectName, name)
+                keyClick(Qt.Key_Right)
             }
+            compare(win.activeFocusItem.objectName, "openSettings")
+            keyClick(Qt.Key_Tab)
+            verify(list.activeFocus)
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.objectName, "openSearch")
             compare(win.focusedPane, 2)
             keyClick(Qt.Key_J)
             compare(App.viewKind, 3)
@@ -1435,10 +1617,15 @@ TestCase {
             keyClick(Qt.Key_F, Qt.ControlModifier)
             win.parts.list.searchText = "Alpha"
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(win.parts.list.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            keyClick(Qt.Key_Right)
             openAndCloseSettings("refreshAll")
             refreshSpy.clear()
             keyClick(Qt.Key_Return)
             tryCompare(refreshSpy, "count", 2)
+            keyClick(Qt.Key_Tab)
+            verify(win.parts.list.activeFocus)
             keyClick(Qt.Key_Tab)
             verify(win.typing)
             compare(win.parts.list.searchText, "Alpha")
@@ -1494,7 +1681,11 @@ TestCase {
                 verify(waitForPolish(win))
                 verify(input.activeFocus && input.width >= input.contentWidth, "Show the complete query at large type")
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-                compare(win.activeFocusItem.objectName, width === 1280 ? "openSettings" : "refreshAll", "width " + width)
+                verify(win.parts.list.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, "toggleSidebar", "width " + width)
+                keyClick(Qt.Key_Tab)
+                verify(win.parts.list.activeFocus)
                 keyClick(Qt.Key_Tab)
                 verify(input.activeFocus)
                 const close = findChild(win.header, "closeSearch")
@@ -1503,7 +1694,7 @@ TestCase {
                 keyClick(Qt.Key_Tab)
                 verify(close.activeFocus)
                 keyClick(Qt.Key_Tab)
-                verify(win.parts.list.viewSwitch.starred.activeFocus)
+                verify(win.parts.list.viewSwitch.current.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 verify(close.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
@@ -1514,7 +1705,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             verify(win.parts.list.firstControl.activeFocus)
             keyClick(Qt.Key_Tab)
-            verify(win.parts.list.viewSwitch.starred.activeFocus)
+            verify(win.parts.list.viewSwitch.current.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             verify(win.parts.list.firstControl.activeFocus)
             keyClick(Qt.Key_J)
@@ -1545,13 +1736,14 @@ TestCase {
             readers.waitForDocument(win.parts.view)
             const toolbar = win.parts.view.toolbar
             win.focusPane(3)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             for (const icon of [Icons.reader, Icons.bionic, Icons.starOutline, Icons.check, Icons.bookmark,
                                 Icons.tag, Icons.highlight, Icons.link, Icons.external]) {
-                keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.iconSource, icon)
+                keyClick(Qt.Key_Right)
             }
             keyClick(Qt.Key_Tab)
-            verify(within(win.activeFocusItem, win.parts.view), "Tab reaches the article after its commands")
+            verify(win.parts.view.activeFocus, "Tab reaches the article after its commands")
             for (const [width, inset] of [[1280, 0], [700, 44], [1100, 0], [1099, 0], [700, 0], [699, 0],
                                           [480, 0], [480, 44]]) {
                 resizeMacHeader(win, width, inset)
@@ -2061,7 +2253,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             verify(retry.activeFocus)
             keyClick(Qt.Key_Tab)
-            verify(list.viewSwitch.starred.activeFocus)
+            verify(list.viewSwitch.current.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             tryVerify(() => retry.activeFocus)
             verify(TestSeed.setVocabularyUnavailable(false))
@@ -3582,7 +3774,7 @@ TestCase {
             verify(star && star.enabled)
             list.viewSwitch.unread.Accessible.pressAction()
             compare(App.viewMode, 0)
-            keyClick(Qt.Key_Tab)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             verify(within(win.activeFocusItem, findChild(win.parts.view, "articleToolbar")))
 
             verify(win.popStack())
@@ -3594,7 +3786,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             verify(findChild(list, "openSearch").activeFocus)
             keyClick(Qt.Key_Tab)
-            verify(list.viewSwitch.starred.activeFocus)
+            verify(list.viewSwitch.current.activeFocus)
 
             win.width = 900
             tryCompare(win, "mode", 2)
@@ -3798,15 +3990,20 @@ TestCase {
                 keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.objectName, "closeSearch")
                 keyClick(Qt.Key_Tab)
-                verify(list.viewSwitch.starred.activeFocus)
+                verify(list.viewSwitch.current.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 compare(win.activeFocusItem.objectName, "closeSearch")
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 compare(win.activeFocusItem, input)
                 if (w === 1280 || w === 480) {
-                    const previous = w === 480 ? list.viewSwitch.all : findChild(win.parts.sidebar, "openSettings")
+                    // Only the list is on screen at 480, so the round goes from it to its own last stop.
+                    const previous = w === 480 ? list.viewSwitch.current : findChild(win.parts.sidebar, "refreshAll")
+                    keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                    verify(list.activeFocus)
                     keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                     compare(win.activeFocusItem, previous)
+                    keyClick(Qt.Key_Tab)
+                    verify(list.activeFocus)
                     keyClick(Qt.Key_Tab)
                     compare(win.activeFocusItem, input)
                 }
@@ -3818,7 +4015,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             compare(win.activeFocusItem.objectName, "openSearch")
             keyClick(Qt.Key_Tab)
-            verify(list.viewSwitch.starred.activeFocus)
+            verify(list.viewSwitch.current.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             compare(win.activeFocusItem.objectName, "openSearch")
         } finally {
@@ -3888,7 +4085,7 @@ TestCase {
                 compare(list.searchText, "a")
                 keyClick(Qt.Key_Tab)
                 keyClick(Qt.Key_Tab)
-                verify(list.viewSwitch.starred.activeFocus)
+                verify(list.viewSwitch.current.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 compare(win.activeFocusItem.objectName, "closeSearch")
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)

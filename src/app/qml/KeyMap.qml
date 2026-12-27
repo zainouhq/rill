@@ -15,7 +15,8 @@ QtObject {
     readonly property var groups: [
         { title: "Navigation", keys: [
             ["Left / Right", "Previous / next pane. Left from the subscriptions shows Accounts"],
-            [primary.navigate + " or Down / Up", "Next / previous item. In the article pane, Down / Up scroll"],
+            ["Tab / Shift+Tab", "Next / previous pane or row of buttons"],
+            [primary.navigate + " or Down / Up", "Next / previous item. Down / Up scroll an article"],
             ["N / P", "Next / previous subscription"],
             [primary.read, "Read the selected article, or open the subscription in a narrow window"],
             ["X", "Expand / collapse folder"],
