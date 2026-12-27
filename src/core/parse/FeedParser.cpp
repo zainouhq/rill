@@ -495,7 +495,7 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
     qsizetype start = utf8Bom ? 3 : 0;
     while (start < data.size() && (data[start] == ' ' || data[start] == '\t' || data[start] == '\r' || data[start] == '\n')) ++start;
     const QByteArray body = data.mid(start);
-    const QUrl base = limitBase(feedUrl, feedUrl.resolved(QUrl(QStringLiteral("/"))));
+    const QUrl base = limitBase(feedUrl, limitBase(feedUrl.resolved(QUrl(QStringLiteral("/"))), {}));
 
     if (body.startsWith('{')) {
         QJsonParseError err;
