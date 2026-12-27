@@ -7,7 +7,6 @@ Item {
     property url iconSource
     property string glyph: ""
     property bool textBesideIcon: false
-    readonly property int labeledWidth: Math.ceil(glyphText.implicitWidth) + Math.min(Style.fit(18), 22) + 22
     property alias font: glyphText.font
     property alias textColor: glyphText.color
     property string label: ""

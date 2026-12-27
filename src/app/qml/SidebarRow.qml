@@ -47,12 +47,6 @@ Item {
     FocusInset { rowEdge: true; active: row.focused; color: Style.readable(Theme.accent, row.surface, 3) }
     HoverHandler { id: hover }
     Rectangle {
-        visible: row.isAccount
-        anchors { left: parent.left; right: parent.right; margins: 16 }
-        y: 12; height: 1
-        color: Style.divider
-    }
-    Rectangle {
         anchors.fill: parent
         color: "transparent"
         border.color: Theme.red

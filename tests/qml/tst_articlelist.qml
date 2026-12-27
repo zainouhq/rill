@@ -67,7 +67,7 @@ TestCase {
                 verify(!!edge && !!fill && edge.active)
                 compare(row.height, Math.max(81, Style.desktop.rowTextHeight + 12))
                 compare(fill.radius, 5)
-                compare(fill.color, Theme.withAlpha(Theme.accent, 0.18))
+                compare(fill.color, Theme.withAlpha(Theme.foreground, 0.14))
                 compare(edge.width, 3)
                 compare(edge.x, fill.x)
                 verify(edge.x > 0 && edge.height > 0 && edge.height < row.height)
@@ -102,9 +102,11 @@ TestCase {
             tryVerify(() => bar.all.x >= bar.unread.x + bar.unread.width)
             let edge = 0
             for (const [button, text, mode] of [[bar.starred, "Starred", 2], [bar.unread, "Unread", 1], [bar.all, "All", 0]]) {
-                const label = button.children.find(child => child.visible && child.text === text)
+                verify(button.Accessible.name.startsWith(text))
+                const content = button.children.find(child => child instanceof Row)
+                const label = content.children.find(child => child.text === text)
                 verify(!!label, text)
-                verify(!label.truncated && label.paintedWidth <= button.width && label.paintedHeight <= button.height)
+                compare(label.visible, button.active)
                 const x = button.mapToItem(bar, 0, 0).x
                 verify(x >= edge)
                 edge = x + button.width
@@ -113,6 +115,9 @@ TestCase {
                 keyClick(Qt.Key_Return)
                 compare(App.viewMode, mode)
                 verify(button.active && button.Accessible.checked)
+                verify(waitForPolish(tc.Window.window))
+                verify(label.visible && !label.truncated && label.paintedWidth <= label.width + 1)
+                verify(content.width <= button.width && label.paintedHeight <= button.height)
             }
             bar.starred.Accessible.toggleAction()
             compare(App.viewMode, 2)

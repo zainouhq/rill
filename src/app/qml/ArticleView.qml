@@ -603,7 +603,7 @@ Rectangle {
 
         Column {
             id: header
-            anchors { top: toolbarSpace.bottom; topMargin: 10 }
+            anchors { top: toolbarSpace.bottom; topMargin: pane.height >= 500 ? 32 : 10 }
             x: pane.column ? pane.surfaceX(pane.column.surface || parent.width) + pane.column.left : 24
             width: Math.max(0, pane.column ? Math.min(pane.column.width, parent.width - x) : parent.width - 2 * x)
             opacity: pane.column || pane.loadFailed || !settle.running ? 1 : 0
@@ -714,10 +714,8 @@ Rectangle {
             objectName: "articleToolbar"
             parent: pane.toolbarHost || toolbarSpace
             anchors.fill: parent
-            grouped: !!pane.toolbarHost
-            nextControl: !grouped ? null : loadImages.visible && loadImages.enabled ? loadImages : pane.scrollTarget()
+            nextControl: !pane.toolbarHost ? null : loadImages.visible && loadImages.enabled ? loadImages : pane.scrollTarget()
             visible: pane.articleId > 0 && !pane.articleRemoved
-            columnInset: pane.browserOpen ? 20 : header.x
             info: pane.info
             readerView: pane.readerView
             readerLoading: pane.readerLoading || pane.textLoading

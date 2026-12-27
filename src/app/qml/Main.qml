@@ -7,7 +7,9 @@ ApplicationWindow {
     width: 1280; height: 800
     minimumWidth: 480; minimumHeight: 400
     visible: true
-    title: "Rill"
+    readonly property bool unifiedTitleBar: Qt.platform.os === "osx" && Style.desktop.macOS && !welcome
+    flags: unifiedTitleBar ? Qt.Window | Qt.ExpandedClientAreaHint | Qt.NoTitleBarBackgroundHint : Qt.Window
+    title: unifiedTitleBar ? "" : "Rill"
     color: Theme.background
     font.family: Style.desktop.uiFamily
     font.pixelSize: Style.px(13)
@@ -15,14 +17,8 @@ ApplicationWindow {
     Binding { target: Style; property: "reduceMotion"; value: App.settings.reduceMotion }
 
     header: Item {
-        height: windowsToolbar.height + macToolbar.height
+        height: macToolbar.height
         enabled: !win.welcome && !win.modal && !win.menuOpen && !sidebar.reordering
-        WindowsToolbar {
-            id: windowsToolbar
-            width: parent.width
-            readerVisible: !win.welcome
-            searching: articleList.searchOpen
-        }
         MacToolbar {
             id: macToolbar
             width: parent.width
@@ -93,7 +89,7 @@ ApplicationWindow {
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === welcomeScreen) { paneControl = activeFocusItem; return }
             if (item === sidebar) { paneControl = activeFocusItem; focusedPane = 1; return }
-            if (item === articleList || item === macToolbar.listHost || item === windowsToolbar.searchHost) { paneControl = activeFocusItem; focusedPane = 2; return }
+            if (item === articleList || item === macToolbar.listHost) { paneControl = activeFocusItem; focusedPane = 2; return }
             if (item === articleView || item === macToolbar.articleHost) { paneControl = null; focusedPane = 3; return }
             // Sidebar and Refresh live outside the panes. Restore the button
             // after a dialog without switching the pane behind it.
@@ -283,18 +279,10 @@ ApplicationWindow {
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
-        // Qt retains the implicit return link to Settings when the sidebar
-        // disappears. Release it so Backtab wraps within the visible panes.
-        Binding {
-            when: Style.desktop.windows
-            target: articleList.firstControl.KeyNavigation
-            property: "backtab"
-            value: articleList.searchHost && sidebar.enabled ? sidebar.lastControl : null
-        }
         Sidebar {
             id: sidebar
             refreshHost: Style.desktop.macOS ? macToolbar.refreshHost : null
-            nextControl: (refreshHost || articleList.searchHost) && articleList.enabled ? articleList.firstControl : null
+            nextControl: refreshHost && articleList.enabled ? articleList.firstControl : null
             enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
@@ -315,7 +303,6 @@ ApplicationWindow {
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
         ArticleList {
             id: articleList
-            searchHost: windowsToolbar.searchHost
             onDeleteRequested: id => win.requestDeleteSaved(id)
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
             openArticleId: win.currentArticleId
@@ -399,8 +386,7 @@ ApplicationWindow {
         z: -1
         visible: !win.welcome && (Style.compactList || syncMessage.text !== "" || pending.text !== "" || syncNotice.text !== "")
         height: visible ? Style.footerHeight : 0
-        color: Theme.darkBackground
-        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
+        color: Theme.background
         Text {
             id: syncMessage
             objectName: "syncMessage"
@@ -475,8 +461,8 @@ ApplicationWindow {
                 id: pair
                 visible: hint.x + width <= hint.parent.width
                 spacing: 6
-                Text { text: KeyMap.label(hint.key); color: Style.readable(Theme.accent, Theme.darkBackground); font: Style.desktop.metadata.font }
-                Text { text: hint.action; color: Style.readable(Theme.foreground, Theme.darkBackground); font: Style.desktop.metadata.font }
+                Text { text: KeyMap.label(hint.key); color: Style.readable(Theme.accent, footer.color); font: Style.desktop.metadata.font }
+                Text { text: hint.action; color: Style.readable(Theme.foreground, footer.color); font: Style.desktop.metadata.font }
             }
         }
         Item {

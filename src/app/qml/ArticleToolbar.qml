@@ -13,28 +13,17 @@ Rectangle {
     property bool readerView: false
     property bool readerLoading: false
     property bool bionic: false
-    property bool grouped: false
-    property real columnInset: 20
     readonly property bool windows: Style.desktop.windows
     readonly property bool menuOpen: overflow.visible
     onTargetGenerationChanged: overflow.close()
     onEnabledChanged: if (!enabled) overflow.close()
     onVisibleChanged: if (!visible) overflow.close()
-    // Keep the command groups over the article where there is room. At the
-    // smallest pane size the saved-story actions still need their full targets.
-    readonly property real inset: windows ? 12 : grouped ? (width < 460 ? Style.desktop.groupInset : 26)
-                                         : Math.max(0, Math.min(columnInset, (width - reading.width - gap - actions.width - links.width - 24) / 2))
-    readonly property int gap: grouped ? 0 : windows || width < 440 ? 4 : 10
-    readonly property int buttonWidth: windows ? 32 : grouped
-        ? Math.max(Style.desktop.actionMin, Math.min(39, Math.floor((width - 2 * (inset + Style.desktop.groupGap)) / 9)))
-        : Style.desktop.actionMin
+    // Reserve room for all nine actions, including Tags and Highlights on a saved story.
+    readonly property int inset: width < 460 ? Style.desktop.groupInset : 26
+    readonly property int buttonWidth: Math.max(Style.desktop.actionMin,
+        Math.min(44, Math.floor((width - 2 * (inset + Style.desktop.groupGap)) / 9)))
     readonly property Item firstControl: reader.enabled ? reader : bionicButton
     property Item nextControl
-    // Measure the labels before showing them. Reserve the separator, the two
-    // command groups and all saved-story targets even at the smallest width.
-    readonly property int otherButtons: info.saved === true ? 6 : 4
-    readonly property bool showLabels: windows && width >= reader.labeledWidth + star.labeledWidth + save.labeledWidth
-                                     + otherButtons * (buttonWidth + gap) + 2 * inset + 2 * gap + 10 + 12
     signal readerToggled()
     signal bionicToggled()
     signal starToggled()
@@ -47,15 +36,13 @@ Rectangle {
 
     height: Style.toolbarHeight
     color: Theme.background
-    Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Style.divider }
 
     component StoryButton: ToolButton {
         targetGeneration: bar.targetGeneration
-        textBesideIcon: bar.showLabels && glyph !== "" && iconSource.toString() !== ""
         accentText: active && (!bar.windows || Qt.colorEqual(Theme.accent, Style.activeButtonText(bar.color)))
-        width: textBesideIcon ? labeledWidth : bar.buttonWidth
-        height: bar.windows ? Math.max(32, Math.ceil(Style.desktop.title.height) + 4) : bar.grouped ? 30 : 28
-        cornerRadius: bar.grouped ? 15 : 0
+        width: bar.buttonWidth
+        height: bar.windows ? 32 : 30
+        cornerRadius: height / 2
     }
     component StoryToggle: StoryButton {
         Accessible.role: Accessible.CheckBox
@@ -63,55 +50,27 @@ Rectangle {
         Accessible.onToggleAction: Accessible.pressAction()
     }
 
-    component Capsule: Rectangle {
-        required property Item group
-        visible: bar.grouped
-        anchors.centerIn: group
-        width: group.width + 8
-        height: group.height + 4
-        radius: height / 2
-        color: Theme.lighterBackground
-        border.color: Style.divider
-    }
-    Capsule { group: reading }
-    Capsule { group: actions }
-    Capsule { group: links }
     Row {
         id: reading
         anchors { left: parent.left; leftMargin: bar.inset; verticalCenter: parent.verticalCenter }
-        spacing: bar.gap
         StoryToggle {
             id: reader
             iconSource: Icons.reader
-            glyph: bar.windows ? "Reader view" : ""
             label: "Reader View (T)"
             active: bar.readerView
             enabled: !bar.readerLoading
             onClicked: bar.readerToggled()
         }
         StoryToggle { id: bionicButton; visible: !bar.windows; iconSource: Icons.bionic; label: "Bionic Reading (" + KeyMap.label("Shift+B") + ")"; active: bar.bionic; onClicked: bar.bionicToggled() }
-        Item {
-            visible: !bar.grouped
-            width: 10; height: bar.windows ? reader.height : 28
-            Rectangle { anchors.centerIn: parent; width: 1; height: 18; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
-        }
     }
     Row {
         id: actions
-        anchors {
-            left: bar.grouped ? undefined : reading.right
-            leftMargin: bar.gap
-            right: bar.grouped ? links.left : undefined
-            rightMargin: Style.desktop.groupGap
-            verticalCenter: parent.verticalCenter
-        }
-        spacing: bar.gap
+        anchors { right: links.left; rightMargin: Style.desktop.groupGap; verticalCenter: parent.verticalCenter }
         StoryToggle {
             id: star
             readonly property bool allowed: bar.info.canStar === true
             enabled: allowed
             iconSource: bar.info.isStarred ? Icons.star : Icons.starOutline
-            glyph: bar.windows ? "Star" : ""
             label: allowed ? "Star (S)" : "Starring unavailable for this account"
             active: bar.info.isStarred === true
             onClicked: bar.starToggled()
@@ -129,7 +88,6 @@ Rectangle {
         StoryButton {
             id: save
             iconSource: Icons.bookmark
-            glyph: bar.windows ? "Save" : ""
             label: bar.windows ? "Save to Read Later (L)" : "Read Later (L)"
             onClicked: bar.readLaterRequested()
         }
@@ -139,7 +97,6 @@ Rectangle {
     Row {
         id: links
         anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
-        spacing: bar.gap
         Row { id: readSlot; visible: bar.windows }
         StoryButton { id: copy; iconSource: Icons.link; label: "Copy link (" + KeyMap.label("Shift+C") + ")"; onClicked: bar.copyRequested() }
         StoryButton {
@@ -186,7 +143,7 @@ Rectangle {
         MenuEntry { icon.source: Icons.external; text: "Open in background (B)"; onTriggered: if (overflow.current) bar.openRequested(true) }
     }
     Text {
-        anchors { left: bar.grouped ? reading.right : actions.right; right: bar.grouped ? actions.left : links.left; margins: 8; verticalCenter: parent.verticalCenter }
+        anchors { left: reading.right; right: actions.left; margins: 8; verticalCenter: parent.verticalCenter }
         horizontalAlignment: Text.AlignHCenter
         elide: Text.ElideRight
         visible: bar.readerLoading

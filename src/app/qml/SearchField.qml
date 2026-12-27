@@ -14,7 +14,7 @@ Rectangle {
     visible: open || opacity > 0
     opacity: open ? 1 : 0
     clip: true
-    readonly property color surface: inTitleBar ? Style.desktop.titleSearchSurface : color
+    readonly property color surface: inTitleBar ? Theme.background : color
     color: inTitleBar ? "transparent" : Theme.darkerBackground
     Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
     readonly property bool hasFocus: input.activeFocus || closeButton.activeFocus
@@ -33,8 +33,6 @@ Rectangle {
         color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         Accessible.name: "Search"
         selectionColor: Theme.selection; selectedTextColor: Theme.brightForeground
-        // Qt briefly clears activeFocus when the same field changes parent.
-        persistentSelection: Style.desktop.windows
         clip: true
         enabled: field.open      // a collapsed field must not keep focus or swallow keystrokes
         activeFocusOnTab: true

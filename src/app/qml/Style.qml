@@ -27,7 +27,6 @@ QtObject {
     readonly property int hover: 120
     readonly property int folder: 220
     readonly property int markRead: 200
-    readonly property int badgeRoll: 200
     readonly property int reflow: 250
     readonly property int toast: 220
     readonly property int clearRow: 200

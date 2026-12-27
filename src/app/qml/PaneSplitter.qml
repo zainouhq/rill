@@ -1,7 +1,7 @@
 import QtQuick
 import Rill
 
-// A 1 px divider with extra grab space on both sides. `value` is the width of the pane to its LEFT.
+// A divider that appears on hover or drag, with extra grab space on both sides. `value` is the width of the pane to its LEFT.
 Item {
     id: splitter
     property int value: 0
@@ -30,7 +30,6 @@ Item {
         committed(dragValue)
     }
 
-    Rectangle { anchors.fill: parent; color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
     Rectangle {
         anchors.fill: parent
         anchors.leftMargin: -1; anchors.rightMargin: -1

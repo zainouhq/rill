@@ -128,13 +128,23 @@ Check the geometry of the client area and the next action after each change.
 Compare line breaks and rasterization visually on the host. A cross-OS pixel
 diff would confuse different fonts and native controls with layout regressions.
 
+On each desktop, check that the toolbar has standalone icons and that only the active
+filter shows its label. Switch filters with the mouse and keyboard. The icons should
+keep their slots. Check that the rows have feed icons and no separator lines.
+Hover over a pane boundary to reveal the divider, then resize the pane.
+Check the magnifying glass at the right of the article list heading. Click it
+or press the search shortcut. Resize the window and check that the query and
+cursor stay in place. Escape should restore the heading, icon and list focus.
+Read the last unread article and mark it unread again. The count should disappear
+and return immediately.
+
 | Reference | Expected relationship to the build |
 | --- | --- |
-| Refined Omarchy | Nine full 79 px rows at base size, live monospace UI, square selection and an accent edge. The default dividers are at 240 and 561 px. |
+| Refined Omarchy | Nine full 79 px rows at base size, live monospace UI, square selection and an accent edge. The default pane boundaries are at 240 and 561 px. |
 | Editorial | A separate serif reading column keeps its measure in both densities. The shared sample uses an embedded SVG instead of the concept painting. There is no ornamental drop cap. |
 | Ultra-compact | Twelve visible rows at 47 px on Omarchy, one-line titles, contextual hints and the same article styling. |
-| macOS light and dark | System type, grouped toolbar, native title strip, solid selected row and a segmented switch. Seven full 98 px stories fit the standard client area. With Classic at 60 characters, drag the right edge rapidly across the column width. Verify a single centered image, aligned headline and uninterrupted reading position. Check thumbnail opt-in, then disable remote images and check the visible list again. |
-| Windows 11 light and dark | Search in the command bar at wide sizes, labeled actions and an inset tinted selection with an accent. Eight full 81 px stories fit below the 48 px bar. |
+| macOS light and dark | The toolbar shares the native window controls’ row. Drag blank space and check the window buttons with the sidebar collapsed. Seven full 98 px stories fit the standard client area. With Classic at 60 characters, drag the right edge rapidly across the column width. Verify a single centered image, aligned headline and uninterrupted reading position. Check thumbnail opt-in, then disable remote images and check the visible list again. |
+| Windows 11 light and dark | Keep the native title bar at all widths and an inset neutral selection with a focus accent. Eight full 81 px stories fit in the standard client area. |
 
 ## Native evidence
 

@@ -8,7 +8,6 @@ Rectangle {
     property bool paneFocused: false
     property Item refreshHost
     property Item nextControl
-    property alias lastControl: settings
     property alias currentRow: list.currentIndex
     signal refreshRequested()
     signal subscribeRequested()
@@ -115,12 +114,6 @@ Rectangle {
     Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
     Keys.onPressed: event => {
         if (pendingDrag && event.key === Qt.Key_Escape) { cancelMove(); event.accepted = true; return }
-        // A window header comes before the sidebar in Qt's default tab chain.
-        if (pane.activeFocus && !refreshHost && nextControl && !reordering && event.key === Qt.Key_Tab && !event.modifiers) {
-            refresh.forceActiveFocus(Qt.TabFocusReason)
-            event.accepted = true
-            return
-        }
         if (!reordering && !pendingDrag && Style.isMenuKey(event)) {
             event.accepted = openMenu(list.currentIndex, true)
             return
@@ -268,7 +261,6 @@ Rectangle {
                 Accessible.ignored: true
             }
         }
-        Rectangle { y: pane.refreshHost ? 0 : parent.height - 1; width: parent.width; height: 1; color: Style.divider }
     }
     ListView {
         id: list
@@ -456,7 +448,6 @@ Rectangle {
         height: Style.navigationFooterHeight
         label: "Settings (" + shortcut.text + ")"
         onClicked: { forceActiveFocus(); pane.settingsRequested() }
-        Rectangle { anchors.top: parent.top; width: parent.width; height: 1; color: Style.divider }
         Icon {
             id: gear
             anchors.verticalCenter: parent.verticalCenter

@@ -237,13 +237,6 @@ Item {
                 maximumLineCount: 1
             }
         }
-        Rectangle {
-            anchors { bottom: parent.bottom; left: parent.left; right: parent.right }
-            anchors.leftMargin: Style.desktop.macOS ? details.x : 0
-            anchors.rightMargin: Style.desktop.macOS ? 16 : 0
-            visible: !row.solid
-            height: 1; color: Theme.withAlpha(Theme.foreground, 0.10)
-        }
 
         TapHandler { acceptedButtons: Qt.LeftButton; onTapped: row.activated() }
         TapHandler { acceptedButtons: Qt.RightButton; onTapped: eventPoint => row.menuRequested(eventPoint.position.x, eventPoint.position.y) }
