@@ -1103,6 +1103,12 @@ TestCase {
         const pane = [accounts, sidebar, list, view].indexOf(item)
         return pane >= 0 ? ["accounts", "sidebar", "list", "article"][pane] : view.webFocused ? "page" : item.objectName || item.label
     }
+    function pageLink(view) {
+        let link
+        view.scrollTarget().runJavaScript("document.activeElement.tagName === 'A' ? document.activeElement.textContent : ''", text => link = text)
+        tryVerify(() => link !== undefined)
+        return link
+    }
     function test_tabStopsOncePerGroup_data() {
         const rows = []
         for (const platform of ["omarchy", "macos", "windows"])
@@ -1133,9 +1139,12 @@ TestCase {
             }
             compare(tabStop(win), "page")
             compare(win.focusedPane, 3)
-            let presses = 0
-            while (tabStop(win) === "page" && presses < 6) { keyClick(Qt.Key_Tab); ++presses; wait(100) }
-            compare(presses, 2)
+            for (const link of ["A", "B"]) {
+                tryVerify(() => pageLink(view) === link)
+                compare(tabStop(win), "page")
+                keyClick(Qt.Key_Tab)
+            }
+            tryVerify(() => !view.webFocused)
             for (const stop of left.concat("list")) {
                 compare(tabStop(win), stop)
                 if (stop !== "list") keyClick(Qt.Key_Tab)
@@ -1147,8 +1156,12 @@ TestCase {
             }
             keyClick(Qt.Key_Tab, Qt.ShiftModifier)
             compare(tabStop(win), "page")
-            for (presses = 0; tabStop(win) === "page" && presses < 6; ++presses) { keyClick(Qt.Key_Backtab, Qt.ShiftModifier); wait(100) }
-            compare(presses, 2)
+            for (const link of ["B", "A"]) {
+                tryVerify(() => pageLink(view) === link)
+                compare(tabStop(win), "page")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            }
+            tryVerify(() => !view.webFocused)
             for (const stop of stops.slice().reverse().concat("list")) {
                 compare(tabStop(win), stop)
                 if (stop !== "list") keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
@@ -1270,6 +1283,60 @@ TestCase {
         } finally {
             App.settings.reduceMotion = motion
         }
+    }
+
+    // The website stays open while Tab goes on to the list, and the next keys work in the pane Tab went to.
+    function test_tabWhileBrowsing() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { list, view } = win.parts
+            const modes = list.viewSwitch
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen && view.activeFocus)
+            const back = () => keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            back(); back()
+            verify(modes.all.activeFocus)
+            compare(win.focusedPane, 2)
+            keyClick(Qt.Key_Left)
+            verify(modes.unread.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(list.activeFocus && view.browserOpen)
+            win.confirmDialog.show()
+            win.confirmDialog.close()
+            tryVerify(() => list.activeFocus)           // not the button that Escape left
+
+            const first = win.currentArticleId
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            verify(modes.all.activeFocus)
+            keyClick(Qt.Key_Down)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+            verify(win.currentArticleId !== first && list.activeFocus)
+
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen)
+            back(); back(); back(); back()
+            verify(list.activeFocus)
+            for (let i = 0; i < 3; ++i) keyClick(Qt.Key_Tab)
+            compare(tabStop(win), "Reader View (T)")
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Escape)
+            verify(view.activeFocus && view.browserOpen)
+            keyClick(Qt.Key_Escape)
+            verify(!view.browserOpen && list.activeFocus)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+    function test_tabSkipsAnEmptyPage() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const seen = []
+        for (let i = 0; i < 6; ++i) { keyClick(Qt.Key_Tab); seen.push(tabStop(win)) }
+        compare(seen, ["openSearch", "All (" + KeyMap.label("Ctrl+3") + ")", "article", "sidebar", "refreshAll", "list"])
     }
 
     function test_tabThenNavigate_data() {

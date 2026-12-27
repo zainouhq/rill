@@ -13,7 +13,8 @@ Rectangle {
     // The stops of Tab in this pane, see Main.tabGroups().
     function tabGroups() {
         const shown = item => item && item.visible && item.enabled
-        return [Style.tabStops(toolbar), [pane], [loadImages].filter(shown), [scrollTarget()].filter(shown)]
+        return [Style.tabStops(toolbar), [pane], [loadImages].filter(shown),
+                articleId > 0 && !articleRemoved ? [scrollTarget()].filter(shown) : []]
     }
     readonly property bool webFocused: scrollTarget()?.activeFocus ?? false
     signal webLeft(int step)                 // Tab went past the last or first link of the page

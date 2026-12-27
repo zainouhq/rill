@@ -88,11 +88,14 @@ ApplicationWindow {
     // Tab can cross panes without going through moveFocus. Keep the button's
     // own Enter/Space handling, but send navigation keys to its pane.
     onActiveFocusItemChanged: {
-        // A click back into an open query must keep its pane on the stack
-        // even while the selected story's website is still open.
-        if (modal || !activeFocusItem || (browserOpen && !(activeFocusItem instanceof TextInput))) return
+        if (modal || !activeFocusItem) return
         if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
             paneControl = null
+        // A click back into an open query must keep its pane on the stack
+        // even while the selected story's website is still open.
+        if (!browserOpen || activeFocusItem instanceof TextInput) followControl()
+    }
+    function followControl() {
         if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput)) return
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === welcomeScreen) { paneControl = activeFocusItem; return }
@@ -185,17 +188,21 @@ ApplicationWindow {
         const pane = [accountsPane, sidebar, articleList, articleView].indexOf(next[0])
         paneLine = true
         if (pane >= 0) { focusPane(pane); return }
-        if (next[0] === articleView.scrollTarget()) focusedPane = 3
+        if (next[0] === articleView.scrollTarget()) { focusedPane = 3; paneControl = null }
         const modes = articleList.viewSwitch
-        const item = next.includes(modes.current) ? modes.current : next[0]
+        focusControl(next.includes(modes.current) ? modes.current : next[0], step)
+    }
+    // Also while a website is open, the next keys belong to the pane of this control.
+    function focusControl(item, step) {
         item.forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        followControl()
     }
     // Left and Right on a button: the one beside it. A button on its own leaves them to the panes.
     function stepInGroup(step) {
         const group = tabGroups().find(items => items.some(item => item.activeFocus))
         if (!group || group.length < 2) return false
         const i = group.findIndex(item => item.activeFocus) + step
-        if (i >= 0 && i < group.length) group[i].forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        if (i >= 0 && i < group.length) focusControl(group[i], step)
         return true
     }
     function showArticle(id) {
@@ -846,7 +853,8 @@ ApplicationWindow {
     // Let the focused dialog, picker or menu handle its own Escape, including
     // when it is on top of Settings or has an open combo box.
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: win.readerEnabled && !sidebar.pendingDrag; onActivated: {
-        if (win.activeFocusItem instanceof ToolButton && !articleList.searchFocused) { win.paneLine = true; win.focusPane(win.focusedPane) }
+        if ((win.activeFocusItem instanceof ToolButton && !articleList.searchFocused) || syncNotice.activeFocus)
+            win.moveByKey(() => win.focusPane(win.focusedPane))
         else if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }

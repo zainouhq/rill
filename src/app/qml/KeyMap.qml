@@ -14,7 +14,7 @@ QtObject {
     // short one: everything has to fit at 1280 × 800.
     readonly property var groups: [
         { title: "Navigation", keys: [
-            ["Left / Right", "Previous / next pane. Left from the subscriptions shows Accounts"],
+            ["Left / Right", "Previous / next pane or button. Left from the subscriptions shows Accounts"],
             ["Tab / Shift+Tab", "Next / previous pane or row of buttons"],
             [primary.navigate + " or Down / Up", "Next / previous item. Down / Up scroll an article"],
             ["N / P", "Next / previous subscription"],
@@ -67,7 +67,7 @@ QtObject {
             ["Ctrl+L", "Save a URL to Read Later"],
             ["Ctrl+,", "Settings"],
             [primary.help, "Keyboard shortcuts"],
-            [primary.escape, "Close / back"] ] }
+            [primary.escape, "Close / back, or from a button to its pane"] ] }
     ]
     // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
     function label(keys) {
