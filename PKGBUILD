@@ -6,7 +6,7 @@
 # package of the same name as that AUR one and "upgrades" it. Both ship /usr/bin/rill, hence conflicts.
 pkgname=rill-reader
 conflicts=('rill')
-pkgver=0.1.2
+pkgver=0.1.3
 pkgrel=1
 pkgdesc="Keyboard-first RSS reader for Omarchy with FreshRSS sync"
 arch=('x86_64')

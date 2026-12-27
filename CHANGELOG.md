@@ -1,5 +1,12 @@
 # Changes in Rill
 
+## 0.1.3
+
+- **YouTube videos with their picture and description.** A video in a channel's feed opens with its picture, the whole description and working links. So do entries of other feeds that carry only a picture and a description. Videos you already have are filled in when their channel next publishes something, as long as they are still in its feed.
+- **More in the Mac menu.** The Rill menu now has About Rill, Check for Updates and Settings (`⌘,`).
+- **Double-click the toolbar on the Mac.** The window fills the screen, zooms or minimizes, whichever you chose in **System Settings → Desktop & Dock**.
+- **Steady memory use.** A feed with an oversized base address no longer takes far more memory than its size.
+
 ## 0.1.2
 
 - **A cleaner reading window.** The toolbar has fewer borders, and dividers between panes appear when you point at them. On the Mac, the toolbar shares a row with the window controls.
