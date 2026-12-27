@@ -27,9 +27,21 @@ Rectangle {
     readonly property real topInset: sharedRow ? 0 : SafeArea.margins.top
     height: visible ? Math.max(52, Style.toolbarHeight) + topInset : 0
 
-    // Let clicks reach the blank toolbar before handing an actual drag to AppKit.
+    // Only the blank toolbar: a DragHandler would also take presses that belong to its buttons.
+    // AppKit gets the drag once the pointer moves, so that a double-click arrives here.
     MouseArea {
+        objectName: "windowDrag"
+        property bool active: false
+        property point origin
         anchors.fill: parent
+        onPressed: function(mouse) { active = false; origin = Qt.point(mouse.x, mouse.y) }
+        onPositionChanged: function(mouse) {
+            if (active || Math.max(Math.abs(mouse.x - origin.x), Math.abs(mouse.y - origin.y)) < Application.styleHints.startDragDistance) return
+            active = true
+            bar.Window.window.startSystemMove()
+        }
+        onReleased: active = false
+        onCanceled: active = false
         onDoubleClicked: {
             const win = bar.Window.window
             if (win.visibility !== Window.Windowed && win.visibility !== Window.Maximized) return
@@ -41,11 +53,6 @@ Rectangle {
                 if (win.visibility === Window.Maximized) win.showNormal()
                 else win.showMaximized()
             }
-        }
-        DragHandler {
-            objectName: "windowDrag"
-            target: null
-            onActiveChanged: if (active) bar.Window.window.startSystemMove()
         }
     }
 

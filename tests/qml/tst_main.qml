@@ -1175,6 +1175,17 @@ TestCase {
             verify(drag.active)
             mouseRelease(header, 240, 6)
             verify(!drag.active)
+            // A hand that moves while it presses a button still clicks it, and leaves the window alone.
+            const toggle = findChild(header, "toggleSidebar")
+            const shown = bar.sidebarShown
+            mousePress(toggle, 4, 15)
+            mouseMove(toggle, 14, 15, 10, Qt.LeftButton)
+            mouseMove(toggle, 25, 15, 10, Qt.LeftButton)
+            verify(!drag.active)
+            mouseRelease(toggle, 25, 15)
+            tryVerify(() => bar.sidebarShown !== shown)
+            mouseClick(toggle)
+            tryVerify(() => bar.sidebarShown === shown)
             compare(win.visibility, Window.Windowed)
             mouseDoubleClickSequence(header, 300, 6)
             tryCompare(win, "visibility", Window.Maximized)
