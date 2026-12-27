@@ -50,7 +50,6 @@ FocusScope {
         // Join a background check to request its result, but leave an existing offer intact.
         if (!["available", "downloading", "ready"].includes(updates.status)) updates.check()
         jumpTo(general, updateAction.enabled ? updateAction : updateRow)
-        Style.reveal(content, updateRow)   // the result next to the button too
     }
     function revealAccount(id) {
         if (!open || !enabled) return
@@ -228,7 +227,8 @@ FocusScope {
         Style.reveal(menu, Window.activeFocusItem)
         let target = Window.activeFocusItem
         for (let p = target; p && p !== content; p = p.parent) {
-            if (p instanceof AccountRow && p.height <= content.height) { target = p; break }
+            // The update row's text is the result of its button, so both stay in view.
+            if ((p === updateRow || p instanceof AccountRow) && p.height <= content.height) { target = p; break }
         }
         Style.reveal(content, target)
     }
