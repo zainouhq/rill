@@ -1170,18 +1170,23 @@ TestCase {
             bar.doubleClickAction = () => action
             const drag = findChild(header, "windowDrag")
             mousePress(header, 200, 6)
-            verify(!drag.active)
+            verify(!drag.moved)
             mouseMove(header, 240, 6, 10, Qt.LeftButton)
-            verify(drag.active)
-            mouseRelease(header, 240, 6)
-            verify(!drag.active)
+            verify(drag.moved)
+            verify(!drag.pressed)
+            // AppKit may keep the release of a drag to itself, so there is none here.
             // A hand that moves while it presses a button still clicks it, and leaves the window alone.
             const toggle = findChild(header, "toggleSidebar")
             const shown = bar.sidebarShown
+            mouseClick(toggle)
+            tryVerify(() => bar.sidebarShown !== shown)
+            mouseClick(toggle)
+            tryVerify(() => bar.sidebarShown === shown)
+            drag.moved = false
             mousePress(toggle, 4, 15)
             mouseMove(toggle, 14, 15, 10, Qt.LeftButton)
             mouseMove(toggle, 25, 15, 10, Qt.LeftButton)
-            verify(!drag.active)
+            verify(!drag.moved)
             mouseRelease(toggle, 25, 15)
             tryVerify(() => bar.sidebarShown !== shown)
             mouseClick(toggle)
