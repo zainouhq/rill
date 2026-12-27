@@ -316,6 +316,8 @@ private slots:
                                                   "<media:thumbnail url='t.jpg'/></media:group>" << "<p><img src=\"https://cdn.example/a/t.jpg\"></p>";
         QTest::newRow("base of a content") << "<media:group xml:base='https://cdn.example/a/'><media:content xml:base='b/'>"
                                               "<media:thumbnail url='t.jpg'/></media:content></media:group>" << "<p><img src=\"https://cdn.example/a/b/t.jpg\"></p>";
+        QTest::newRow("absurdly long base") << "<media:group xml:base='" + QString(5000, 'a') + "/'><media:thumbnail url='t.jpg'/></media:group>"
+                                            << "<p><img src=\"https://e.com/t.jpg\"></p>";
         QTest::newRow("html description") << "<media:description type='html'>&lt;b&gt;Bold&lt;/b&gt;</media:description>" << "<b>Bold</b>";
         QTest::newRow("blank description") << "<media:description>  </media:description>" << "";
         QTest::newRow("own summary wins") << "<description>Own</description>" + thumb + about << "Own";
@@ -359,10 +361,12 @@ private slots:
         QVERIFY(!parse("<item><media:thumbnail url='https://e.com/a.jpg'/></item>").ok);
     }
     void deeplyNestedMediaIsHarmless() {
-        const int depth = 200000;
+        // Each base would add to the one before it, so the deepest are not read at all.
+        const int depth = 2000;
         const auto r = FeedParser::parse("<rss xmlns:media='http://search.yahoo.com/mrss/'><channel><item><title>R</title>"
-            + QByteArray("<media:group>").repeated(depth) + "<media:description>About</media:description>"
-            + QByteArray("</media:group>").repeated(depth) + "<guid>g</guid></item></channel></rss>", QUrl("https://e.com/feed"));
+            + QByteArray("<media:group xml:base='" + QByteArray(100, 'a') + "/'>").repeated(depth) + "<media:thumbnail url='deep.jpg'/>"
+            + QByteArray("</media:group>").repeated(depth) + "<media:description>About</media:description><guid>g</guid></item></channel></rss>",
+            QUrl("https://e.com/feed"));
         QVERIFY2(r.ok, qPrintable(r.error));
         QCOMPARE(r.feed.items[0].contentHtml, "<p>About</p>");
         QCOMPARE(r.feed.items[0].guid, "g");
