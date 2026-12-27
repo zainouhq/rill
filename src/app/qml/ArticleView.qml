@@ -24,7 +24,13 @@ Rectangle {
     property bool imagesOnce: false
     readonly property bool awayFromArticle: browserOpen || (stackMode && !paneFocused)
     // Both take effect on the image policy at once, then re-render the same article in place.
-    onAwayFromArticleChanged: if (awayFromArticle && imagesOnce) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
+    onAwayFromArticleChanged: {
+        if (!awayFromArticle) return
+        if (imagesOnce) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
+        else if (hasVideo) web.runJavaScript(stopVideo, WebEngineScript.ApplicationWorld)
+    }
+    // The document outlives its place on the screen, so a video in it would play on unseen. Its player starts over.
+    readonly property string stopVideo: "document.querySelectorAll('iframe[src]').forEach(f => { f.src = f.src })"
     onAutomaticImagesChanged: if (displayedContent) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
     property bool readerLoading: false
     property bool textLoading: false         // a saved page that came through sync is getting its text
@@ -437,6 +443,7 @@ Rectangle {
     property var displayedContent: null
     // A saved page's Read Later account: its images may load from their stored copies.
     readonly property var savedAccount: displayedContent && displayedContent.savedAccount ? displayedContent.savedAccount : 0
+    readonly property bool hasVideo: !!displayedContent && displayedContent.video === true
     function selectContent(reader) {
         readerView = reader
         const content = articleId > 0 ? App.articleContent(articleId, reader) : null
@@ -450,7 +457,7 @@ Rectangle {
         imagesOnce = once
         const html = displayedContent ? App.renderArticle(displayedContent, once) : ""
         shownCopies = displayedContent ? App.renderedCopies() : []
-        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies)
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies, hasVideo)
         renderedKey = renderKey
         restyleQueued = false
         highlights = null
@@ -463,7 +470,7 @@ Rectangle {
         // The rill-document mark tells settle which render's document is shown: until Chromium has
         // replaced it, the previous one still is.
         web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
-                     displayedContent.baseUrl)
+                     displayedContent.documentUrl)
     }
 
     // Theme, reading font, size, line spacing, column width and Bionic changes re-render the open article (spec §15).
@@ -738,11 +745,11 @@ Rectangle {
                      && !pane.awayFromArticle && !pane.loadFailed && !pane.rendererStopped
             enabled: !pane.readerLoading && !pane.transitioning && !web.loading
             targetGeneration: pane.renderGeneration
-            width: Math.min(parent.width, Style.fit(180))
+            width: Math.min(parent.width, Style.fit(pane.hasVideo ? 230 : 180))
             height: visible ? Style.fit(30) : 0
-            glyph: "Load images once"
+            glyph: pane.hasVideo ? "Load video and images once" : "Load images once"
             font.family: Style.desktop.uiFamily
-            label: "Load remote images for this article only"
+            label: pane.hasVideo ? "Load the video and remote images for this article only" : "Load remote images for this article only"
             Accessible.name: glyph
             unmodifiedKeysOnly: true
             onClicked: {

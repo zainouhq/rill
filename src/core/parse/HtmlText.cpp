@@ -1,4 +1,5 @@
 #include "HtmlText.h"
+#include "Url.h"
 #include <QRegularExpression>
 #include <QHash>
 #include <QSet>
@@ -344,6 +345,38 @@ QString summary(const QString& html, int maxChars) {
     if (lastSpace > maxChars / 2) cut.truncate(lastSpace);
     else if (!cut.isEmpty() && cut.back().isHighSurrogate()) cut.chop(1);    // don't split a surrogate pair
     return cut.trimmed() + QStringLiteral("…");
+}
+
+QString textToHtml(const QString& text) {
+    return text.toHtmlEscaped().replace(QLatin1String("\r\n"), QLatin1String("\n")).replace('\n', QLatin1String("<br>"));
+}
+
+// A comma ends an address only before the next one.
+QString linkedTextToHtml(const QString& text) {
+    static const QRegularExpression address(R"((?<![a-z0-9])https?://(?:(?![,\x{3001}\x{ff0c}]https?://)[^\s<>"])++)",
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    static const QString punctuation = QStringLiteral(".,;:!?'\u2026\u2019\u201d\u00bb\u3001\u3002\u300d\uff09\uff0c");
+    static const QString opening = QStringLiteral("([{"), closing = QStringLiteral(")]}");
+    QString out;
+    qsizetype done = 0;
+    for (auto matches = address.globalMatch(text); matches.hasNext();) {
+        const auto m = matches.next();
+        QStringView link = m.capturedView();
+        qsizetype unmatched[3];       // closing brackets the address itself didn't open
+        for (int i = 0; i < 3; ++i) unmatched[i] = link.count(closing[i]) - link.count(opening[i]);
+        while (!link.isEmpty()) {
+            const qsizetype bracket = closing.indexOf(link.back());
+            if (bracket >= 0 ? unmatched[bracket]-- <= 0 : !punctuation.contains(link.back())) break;
+            link.chop(1);
+        }
+        const QUrl url(link.toString());
+        if (!isWebUrl(url)) continue;
+        const QString shown = link.toString().toHtmlEscaped();
+        out += textToHtml(text.mid(done, m.capturedStart() - done));
+        out += QStringLiteral("<a href=\"") + shown + QStringLiteral("\">") + shown + QStringLiteral("</a>");
+        done = m.capturedStart() + link.size();
+    }
+    return out + textToHtml(text.mid(done));
 }
 
 }

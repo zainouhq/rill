@@ -1061,6 +1061,53 @@ Item {
                 App.settings.bionic = bionic
             }
         }
+        function test_youtubePlayer() {
+            view.browserLoads = false
+            const link = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+            const id = fixture("Video", '<p>Description</p><a href="/about">About</a>', link)
+            let requests = TestSeed.playerRequests()
+            open(id)
+            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
+            tryVerify(() => TestSeed.playerRequests() > requests, 5000)
+            // YouTube refuses to play in a page of its own site. Links still belong to it.
+            compare(appJs("document.URL"), "https://org.rill.rill/")
+            compare(appJs("document.links[0].href"), "https://www.youtube.com/about")
+            // The document stays behind the web page, so its player has to start over to fall silent.
+            wait(300)
+            requests = TestSeed.playerRequests()
+            verify(view.openBrowser())
+            tryVerify(() => TestSeed.playerRequests() > requests, 5000)
+            view.closeBrowser()
+            compare(appJs("document.querySelectorAll('iframe').length"), 1)
+
+            const story = fixture("Story", '<p>Text</p>', "https://example.test/story")
+            open(story)
+            compare(appJs("document.URL"), "https://example.test/story")
+            compare(appJs("document.querySelectorAll('iframe').length"), 0)
+        }
+        function test_youtubePlayerWaitsForPermission() {
+            App.settings.remoteImages = false
+            view.browserLoads = false
+            const requests = TestSeed.playerRequests()
+            open(fixture("Video", '<p>Description</p>', "https://youtu.be/aaaaaaaaaaa"))
+            compare(appJs("document.querySelectorAll('iframe').length"), 0)
+            // The profile refuses the player too, whatever the document says.
+            expectLoad(() => web().loadHtml('<iframe src="https://www.youtube-nocookie.com/embed/aaaaaaaaaaa"></iframe>', "https://org.rill.rill/"))
+            wait(300)
+            compare(TestSeed.playerRequests(), requests)
+
+            open(0)
+            open(fixture("Other video", '<p>Description</p>', "https://youtu.be/bbbbbbbbbbb"))
+            const once = findChild(view, "loadImagesOnce")
+            compare(once.glyph, "Load video and images once")
+            expectLoad(() => mouseClick(once))
+            tryVerify(() => TestSeed.playerRequests() > requests, 5000)
+            compare(appJs("document.querySelectorAll('iframe').length"), 1)
+            // The permission ends with the visit.
+            expectLoad(() => verify(view.openBrowser()))
+            view.closeBrowser()
+            compare(appJs("document.querySelectorAll('iframe').length"), 0)
+        }
         function test_profileBlocksEvenWithoutDocumentPolicy() {
             const url = TestSeed.servePage("Article")
             const id = fixture("Policy", images("initial"), url)

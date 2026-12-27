@@ -1,8 +1,10 @@
 #include "ArticleDocument.h"
 #include "Url.h"
+#include "YouTube.h"
 #include "parse/HtmlText.h"
 #include <QCryptographicHash>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 #include <QVarLengthArray>
@@ -64,6 +66,8 @@ img, video { max-width: 100%; height: auto; }
 figure { max-width: 100%; margin: 1.5em 0; }
 iframe { max-width: 100%; border: 0; }
 iframe:not([width]):not([height]) { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+iframe.rill-player { display: block; margin: 0 auto 1.5em; }
+iframe.rill-player.rill-upright { width: clamp(200px, 45vh, 100%); aspect-ratio: 9 / 16; }
 figcaption, .byline, small { color: %2; font-size: 0.9em; }
 pre, code { font-family: %8, monospace; background: %9; font-size: 0.9em; }
 pre { padding: 12px 14px; overflow-x: auto; }
@@ -537,6 +541,13 @@ private:
     }
 };
 
+// What the <iframe> elements of an article need or say.
+struct Embeds {
+    QUrl base;
+    QSet<QString> rules;      // their proportions, in CSS
+    QSet<QString> videos;     // the YouTube videos they play
+};
+
 // Qt 6.9 WebEngine cannot use typed CSS attr() values in aspect-ratio. Keep
 // author styles and percentage heights intact. Only digits can enter the CSS.
 void addEmbedRatio(const Attributes& attrs, QSet<QString>& rules) {
@@ -565,10 +576,10 @@ void removeRanges(QString& text, const QList<std::pair<qsizetype, qsizetype>>& r
 }
 
 QString transformHtml(const QString& html, bool bionic, bool blockLinks, const ImageSources* images = nullptr,
-                      QSet<QString>* embedRules = nullptr) {
+                      Embeds* embeds = nullptr) {
     if (images && !html.contains(u"<img"_s, Qt::CaseInsensitive)) images = nullptr;
-    if (embedRules && !html.contains(u"<iframe", Qt::CaseInsensitive)) embedRules = nullptr;
-    if (!bionic && !images && !embedRules && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
+    if (embeds && !html.contains(u"<iframe", Qt::CaseInsensitive)) embeds = nullptr;
+    if (!bionic && !images && !embeds && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
     QString out;
     out.reserve(html.size() + html.size() / 4);
     // Bionic leaves alone text that is not prose, or whose element would break with markup inside: SVG
@@ -600,7 +611,12 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             if (tag[1] == u'!' || tag[1] == u'?') { out += tag; continue; }
             const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
             if (closing && name == u"picture") picture = NoPicture;
-            if (embedRules && !closing && name == u"iframe") addEmbedRatio(attributes(tag, k), *embedRules);
+            if (embeds && !closing && name == u"iframe") {
+                const Attributes attrs = attributes(tag, k);
+                addEmbedRatio(attrs, embeds->rules);
+                if (!markup.inInertTemplate())
+                    if (const auto video = youtubeVideo(embeds->base.resolved(QUrl(attribute(attrs, u"src").trimmed())))) embeds->videos.insert(video.id);
+            }
             if (images && !closing && !markup.inInertTemplate()) {
                 if (name == u"img") {
                     const Attributes attrs = attributes(tag, k);
@@ -722,17 +738,41 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
     return out;
 }
 
+QUrl documentUrl(const QUrl& baseUrl) {
+    // The bundle identifier in lower case, the form YouTube asks applications to name themselves in.
+    return youtubeVideo(baseUrl) ? QUrl(u"https://org.rill.rill/"_s) : baseUrl;
+}
+
+namespace {
+
+QString playerHtml(const YouTubeVideo& video) {
+    // The view has no full screen, so neither has the player.
+    return u"<iframe class=\"rill-player%1\" title=\"YouTube\" src=\"https://www.youtube-nocookie.com/embed/%2?fs=0\"></iframe>"_s
+        .arg(video.upright ? u" rill-upright"_s : QString(), video.id);
+}
+
+// The picture FeedParser put before a video's description. The player shows it itself.
+QString withoutPicture(const QString& html, const YouTubeVideo& video) {
+    static const QRegularExpression picture(u"^<p><img src=\"https?://[a-z0-9]+\\.ytimg\\.com/vi/([^/\"]+)/[^\"]*\"></p>"_s);
+    const auto match = picture.match(html);
+    return match.hasMatch() && match.capturedView(1) == video.id ? html.sliced(match.capturedLength()) : html;
+}
+
+}
+
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const ImageSources local{baseUrl, opt.localImage, opt.shownCopies};
-    QSet<QString> embedRules;
-    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embedRules);
+    Embeds embeds{baseUrl, {}, {}};
+    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embeds);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
+    const YouTubeVideo video = opt.remoteImages || opt.loadImagesOnce ? youtubeVideo(baseUrl) : YouTubeVideo();
+    if (video && !embeds.videos.contains(video.id)) body = playerHtml(video) + withoutPicture(body, video);
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
     // WebEngineScript, which page-level CSP does not govern.
     QString css = articleCss(theme, opt);
-    for (const auto& rule : std::as_const(embedRules)) css += rule;
+    for (const auto& rule : std::as_const(embeds.rules)) css += rule;
     QString policy = u"script-src 'none'"_s;
     QString hints;
     if (!opt.remoteImages) {
@@ -746,6 +786,7 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
 img:not([src^="data:" i]):not([alt=""]) { min-height: 1.5em; min-width: 4em; outline: 1px dashed currentColor; }
 img:not([alt])::after { content: "Image blocked"; }
 )CSS"_s;
+        if (video) policy += u"; frame-src https://www.youtube-nocookie.com https://www.youtube.com"_s;
     }
     return QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">"
                           "<meta http-equiv=\"Content-Security-Policy\" content=\"%4\">%5"

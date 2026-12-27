@@ -30,4 +30,8 @@ QString summary(const QString& html, int maxChars = 300);
 // Replacement text for a named HTML character reference ("eacute" -> "é"),
 // or a null string when the name is unknown.
 QString entity(const QString& name);
+// Escapes plain text and keeps its line breaks.
+QString textToHtml(const QString& text);
+// The same, with the web addresses in it as links.
+QString linkedTextToHtml(const QString& text);
 }

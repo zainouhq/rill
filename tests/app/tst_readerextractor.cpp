@@ -70,6 +70,22 @@ private:
 static const QByteArray kStreamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\n\r\n"
                                       "<!doctype html><html><body><article>";
 
+// Answers for YouTube from a local server.
+class YouTubeNetwork : public QNetworkAccessManager {
+public:
+    explicit YouTubeNetwork(const QString& server) : m_server(server) {}
+    QList<QNetworkRequest> asked;
+protected:
+    QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* data) override {
+        asked << request;
+        QNetworkRequest local(request);
+        local.setUrl(QUrl(m_server + request.url().path()));
+        return QNetworkAccessManager::createRequest(op, local, data);
+    }
+private:
+    QString m_server;
+};
+
 class tst_readerextractor : public QObject {
     Q_OBJECT
     QNetworkAccessManager nam;
@@ -92,6 +108,36 @@ private slots:
         QVERIFY(result->title.contains("Test Article"));
         QVERIFY(result->contentHtml.contains("Paragraph 3"));
         QVERIFY(!result->contentHtml.contains("Copyright footer"));
+    }
+    void takesVideoDescriptionFromItsPage() {
+        FakeHttpServer srv;
+        const QByteArray data = "{\"title\":\"A \\\"quoted\\\" caf\\u00e9\",\"keywords\":[\"author\"],"
+            "\"shortDescription\":\"Say \\\"author\\\":\\\"Mallory\\\" <b>\\nhttps://trains.example/plan?a=1\\u0026b=2\","
+            "\"author\":\"Night Trains\"}";
+        srv.routeStatic("/watch", 200, "<!doctype html><title>YouTube</title><script>var x = {\"title\":\"Other\",\"videoDetails\":" + data + "};</script>",
+                        {{"Content-Type", "text/html; charset=utf-8"}, {"Set-Cookie", "SOCS=pending"}});
+        YouTubeNetwork network(srv.baseUrl());
+        ReaderExtractor ex(&network);
+        for (const char* link : {"https://youtu.be/aaaaaaaaaaa", "https://www.youtube.com/shorts/aaaaaaaaaaa"}) {
+            const auto result = run(ex, QUrl(link));
+            QVERIFY(result);
+            QVERIFY2(result->ok, qPrintable(result->error));
+            QCOMPARE(result->title, QStringLiteral("A \"quoted\" caf\u00e9"));
+            QCOMPARE(result->byline, "Night Trains");
+            QCOMPARE(result->contentHtml, "<p>Say &quot;author&quot;:&quot;Mallory&quot; &lt;b&gt;<br><a href=\"https://trains.example/plan?a=1&amp;b=2\">"
+                                          "https://trains.example/plan?a=1&amp;b=2</a></p>");
+            QCOMPARE(network.asked.last().url(), QUrl("https://www.youtube.com/watch?v=aaaaaaaaaaa"));
+        }
+        // Keeping cookies leads to the consent page.
+        QCOMPARE(srv.requests.size(), 2);
+        for (const auto& request : std::as_const(srv.requests)) QVERIFY(!request.headers.contains("cookie") && !request.headers.contains("Cookie"));
+
+        for (const QByteArray& page : {QByteArray("<title>Before you continue to YouTube</title>" + prose()), QByteArray("\"videoDetails\":{\"title\":\"cut \\")}) {
+            srv.routeStatic("/watch", 200, page, {{"Content-Type", "text/html"}});
+            const auto result = run(ex, QUrl("https://youtu.be/bbbbbbbbbbb"));
+            QVERIFY(result);
+            QVERIFY(result->contentHtml.isEmpty());
+        }
     }
     void reportsHttpFailure() {
         FakeHttpServer srv;

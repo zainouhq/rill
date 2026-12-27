@@ -10,6 +10,7 @@
 #include "sources/FreshRssClient.h"
 #include "sources/SubscriptionBatch.h"
 #include "Url.h"
+#include "YouTube.h"
 #include <algorithm>
 #include <utility>
 #include <QClipboard>
@@ -1893,12 +1894,13 @@ QUrl AppController::storyThumbnail(const QVariant& id) const {
 QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
     const auto a = m_store.article(id.toLongLong());
     if (!a) return {};
-    const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
-    const QUrl base(a->url);
+    const QUrl link(a->url), base = isWebUrl(link) ? link : QUrl();
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const bool saved = account && account->kind == "readlater";
-    return {{"id", itemKey(a->id)}, {"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()},
+    const QString reader = readerView ? readerText(*a) : QString();
+    return {{"id", itemKey(a->id)}, {"body", reader.isEmpty() ? a->contentHtml : reader}, {"baseUrl", base},
+            {"documentUrl", documentUrl(base)}, {"video", bool(youtubeVideo(base))},
             {"savedAccount", saved ? itemKey(account->id) : QVariant(0)}};
 }
 
@@ -1925,16 +1927,25 @@ void AppController::cacheSavedPage(const QVariant& id) {
     if (account && account->kind == "readlater") m_offline->cachePage(a->id);
 }
 
+// A video's page has no text but the description its feed already gives, and may be a cookie notice instead.
+// A saved link has only what its page gave.
+QString AppController::readerText(const ArticleRecord& article) const {
+    if (article.contentHtml.isEmpty() || !youtubeVideo(QUrl(article.url))) return article.readerHtml;
+    const auto feed = m_store.feed(article.feedId);
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    return account && account->kind == "readlater" ? article.readerHtml : article.contentHtml;
+}
+
 bool AppController::hasReaderHtml(const QVariant& id) {
     const auto a = m_store.article(id.toLongLong());
-    return a && !a->readerHtml.isEmpty();
+    return a && !readerText(*a).isEmpty();
 }
 
 void AppController::requestReader(const QVariant& idValue, bool automatic) {
     const auto id = idValue.toLongLong();
     const auto a = m_store.article(id);
     if (!a) { emit readerFailed(itemKey(id), "unknown article"); return; }
-    if (!a->readerHtml.isEmpty()) { emit readerReady(itemKey(id)); return; }
+    if (!readerText(*a).isEmpty()) { emit readerReady(itemKey(id)); return; }
     if (m_readerPending.contains(id)) {
         if (!automatic) m_readerPending[id] = true;
         return;

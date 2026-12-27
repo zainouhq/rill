@@ -99,39 +99,6 @@ QString textOf(QXmlStreamReader& r) {
     return r.readElementText(QXmlStreamReader::IncludeChildElements).trimmed();
 }
 
-QString textToHtml(const QString& text) {
-    return text.toHtmlEscaped().replace(QLatin1String("\r\n"), QLatin1String("\n")).replace('\n', QLatin1String("<br>"));
-}
-
-// Escapes plain text and turns the web addresses in it into links. A comma ends an address only
-// before the next one.
-QString linkedTextToHtml(const QString& text) {
-    static const QRegularExpression address(R"((?<![a-z0-9])https?://(?:(?![,\x{3001}\x{ff0c}]https?://)[^\s<>"])++)",
-        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    static const QString punctuation = QStringLiteral(".,;:!?'\u2026\u2019\u201d\u00bb\u3001\u3002\u300d\uff09\uff0c");
-    static const QString opening = QStringLiteral("([{"), closing = QStringLiteral(")]}");
-    QString out;
-    qsizetype done = 0;
-    for (auto matches = address.globalMatch(text); matches.hasNext();) {
-        const auto m = matches.next();
-        QStringView link = m.capturedView();
-        qsizetype unmatched[3];       // closing brackets the address itself didn't open
-        for (int i = 0; i < 3; ++i) unmatched[i] = link.count(closing[i]) - link.count(opening[i]);
-        while (!link.isEmpty()) {
-            const qsizetype bracket = closing.indexOf(link.back());
-            if (bracket >= 0 ? unmatched[bracket]-- <= 0 : !punctuation.contains(link.back())) break;
-            link.chop(1);
-        }
-        const QUrl url(link.toString());
-        if (!isWebUrl(url)) continue;
-        const QString shown = link.toString().toHtmlEscaped();
-        out += textToHtml(text.mid(done, m.capturedStart() - done));
-        out += QStringLiteral("<a href=\"") + shown + QStringLiteral("\">") + shown + QStringLiteral("</a>");
-        done = m.capturedStart() + link.size();
-    }
-    return out + textToHtml(text.mid(done));
-}
-
 // Media RSS: what a video or picture feed says about an entry instead of giving it content.
 struct Media {
     QString thumbnail, image, description;     // the first of each; description is HTML
@@ -168,7 +135,7 @@ void readMedia(QXmlStreamReader& r, Media& media, const QUrl& parentBase) {
             const bool html = r.attributes().value("type") == u"html";
             const QString text = textOf(r);
             if (media.description.isEmpty() && !text.isEmpty())
-                media.description = html ? text : QStringLiteral("<p>") + linkedTextToHtml(text) + QStringLiteral("</p>");
+                media.description = html ? text : QStringLiteral("<p>") + HtmlText::linkedTextToHtml(text) + QStringLiteral("</p>");
         } else r.skipCurrentElement();
     } while (bases.size() > 1 && r.readNext() != QXmlStreamReader::Invalid);
 }
@@ -260,7 +227,7 @@ QString atomTitle(QXmlStreamReader& r) {
 }
 QString atomHtml(QXmlStreamReader& r) {
     const AtomText t = atomText(r);
-    return t.html ? t.text : textToHtml(t.text);
+    return t.html ? t.text : HtmlText::textToHtml(t.text);
 }
 QString atomAuthor(QXmlStreamReader& r, const QString& ns) {
     QString name;
@@ -345,7 +312,7 @@ std::optional<ParsedItem> jsonItem(const QJsonObject& o, const QUrl& base, const
         it.title = base.resolved(QUrl(it.url)).fileName();
     }
     it.contentHtml = o.value("content_html").toString();
-    if (it.contentHtml.isEmpty()) it.contentHtml = textToHtml(o.value("content_text").toString());
+    if (it.contentHtml.isEmpty()) it.contentHtml = HtmlText::textToHtml(o.value("content_text").toString());
     if (it.contentHtml.isEmpty()) it.contentHtml = o.value("summary").toString();
     it.publishedAt = FeedParser::parseDate(o.value("date_published").toString());
     if (!it.publishedAt.isValid()) it.publishedAt = FeedParser::parseDate(o.value("date_modified").toString());

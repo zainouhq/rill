@@ -2,6 +2,7 @@
 #include "Log.h"
 #include "Url.h"
 #include "Version.h"
+#include "YouTube.h"
 #include "parse/HtmlText.h"
 #include <QFile>
 #include <QJsonArray>
@@ -108,6 +109,29 @@ ExtractResult parseResult(const QVariant& value) {
     r.contentHtml = o.value("content").toString();
     return r;
 }
+
+// Readability finds nothing in a video's page, which scripts put together. The page's data names the video.
+ExtractResult videoResult(const QString& html) {
+    const qsizetype details = html.indexOf(QLatin1String("\"videoDetails\":{"));
+    if (details < 0) return failure(QStringLiteral("YouTube did not give the video's description"));
+    // Quotes inside a value are escaped, so this matches names only.
+    const auto value = [&html, details](QLatin1String name) {
+        const qsizetype at = html.indexOf(QLatin1Char('"') + name + QLatin1String("\":\""), details);
+        if (at < 0) return QString();
+        const qsizetype from = at + name.size() + 3;
+        qsizetype end = from + 1;
+        while (end < html.size() && html[end] != u'"') end += html[end] == u'\\' ? 2 : 1;
+        if (end >= html.size()) return QString();
+        return QJsonDocument::fromJson('[' + QStringView(html).sliced(from, end + 1 - from).toUtf8() + ']').array().at(0).toString();
+    };
+    ExtractResult r;
+    r.ok = true;
+    r.title = value(QLatin1String("title"));
+    r.byline = value(QLatin1String("author"));
+    if (const QString text = value(QLatin1String("shortDescription")).trimmed(); !text.isEmpty())
+        r.contentHtml = QStringLiteral("<p>") + HtmlText::linkedTextToHtml(text) + QStringLiteral("</p>");
+    return r;
+}
 }
 
 ReaderExtractor::ReaderExtractor(QNetworkAccessManager* nam, QObject* parent) : AddressGuard(parent), m_nam(nam) {
@@ -155,7 +179,9 @@ void ReaderExtractor::ifPublic(const JobPtr& job, const QUrl& url, std::function
     });
 }
 
-void ReaderExtractor::enqueue(const QUrl& url, bool publicOnly, std::function<void(ExtractResult)> done) {
+void ReaderExtractor::enqueue(const QUrl& link, bool publicOnly, std::function<void(ExtractResult)> done) {
+    const auto video = youtubeVideo(link);
+    const QUrl url = video ? youtubePage(video) : link;
     if (!isWebUrl(url)) return failLater(std::move(done), QStringLiteral("not an http(s) URL"));
     if (!m_nam) return failLater(std::move(done), QStringLiteral("no network access manager"));
     if (m_readabilityJs.isEmpty()) return failLater(std::move(done), QStringLiteral("Readability.js unavailable"));
@@ -211,6 +237,11 @@ void ReaderExtractor::fetch(const JobPtr& job) {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, job->publicOnly ? QNetworkRequest::UserVerifiedRedirectPolicy
                                                                                : QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
+    if (youtubeVideo(job->url)) {
+        // Asked to keep cookies, YouTube answers with its consent page in some countries.
+        req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+        req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    }
     job->reply = m_nam->get(req);
     if (job->publicOnly)
         // reply->url() already names the target by the time redirected() fires, so each hop's source is kept.
@@ -234,6 +265,7 @@ void ReaderExtractor::fetch(const JobPtr& job) {
         }
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
         job->html = HtmlText::decode(reply->readAll(), contentType(reply).second);
+        if (youtubeVideo(job->url)) return finish(job, videoResult(job->html));
         job->baseUrl = reply->url();
         job->deadline->start(m_deadlineMs);
         parse(job);

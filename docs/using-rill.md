@@ -26,6 +26,12 @@ the same field. Esc cancels the request.
 Videos in a YouTube channel's feed show their picture and description. So do entries of other feeds
 that carry only these and no text of their own. The picture needs **Load remote images**.
 
+An article that links to a YouTube video starts with its player. Click it to play. The video stops when you
+leave the article or open its web page. `J`, `K`, `Space` and `Esc` keep working after a click in the player.
+Some owners allow their videos only on YouTube. The player then offers a button that opens the video in your browser.
+Reader View keeps the player and the description. The player comes from `youtube-nocookie.com` and loads with the
+article. With **Load remote images** off, nothing loads from YouTube until you choose **Load video and images once**.
+
 ## Organize Local
 
 Use `Ctrl+Shift+N` to create a folder. In the sidebar, press `F2`
