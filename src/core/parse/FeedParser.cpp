@@ -50,10 +50,18 @@ bool isMedia(const QXmlStreamReader& r, const char* name) {
     return (ns == kMediaNs || ns == QStringView(kMediaNs).chopped(1)) && r.name() == QLatin1String(name);
 }
 
+// Every relative link gets a copy of its base, so a small feed with a huge one could fill the memory.
+// The query and fragment go first: links with a path of their own don't use them.
+QUrl limitBase(const QUrl& url, const QUrl& fallback) {
+    constexpr qsizetype limit = 2048;
+    if (url.toString(QUrl::FullyEncoded).size() <= limit) return url;
+    const QUrl folder = url.adjusted(QUrl::RemoveQuery | QUrl::RemoveFragment);
+    return folder.toString(QUrl::FullyEncoded).size() <= limit ? folder : fallback;
+}
 // The base URL in effect for the current element: its xml:base resolved against the inherited one.
 QUrl baseOf(const QXmlStreamReader& r, const QUrl& inherited) {
     const QString base = r.attributes().value(kXmlNs, QLatin1String("base")).toString();
-    return base.isEmpty() ? inherited : inherited.resolved(QUrl(base));
+    return base.isEmpty() ? inherited : limitBase(inherited.resolved(QUrl(base)), inherited);
 }
 QString resolveLink(const QUrl& base, const QString& link) {
     return link.isEmpty() ? QString() : base.resolved(QUrl(link)).toString();
@@ -134,26 +142,23 @@ struct Media {
 };
 // Reads the current element if it is a Media RSS one, and skips it otherwise. Thumbnails and
 // descriptions may be nested in groups and contents. A real feed nests two of these at most; the
-// limits keep a hostile one from piling up base URLs.
+// limit keeps a hostile one from piling up base URLs.
 void readMedia(QXmlStreamReader& r, Media& media, const QUrl& parentBase) {
     QList<QUrl> bases{parentBase};     // one more for each open group or content
-    const auto base = [&r, &bases] {
-        return r.attributes().value(kXmlNs, QLatin1String("base")).size() > 2048 ? bases.last() : baseOf(r, bases.last());
-    };
-    const auto picture = [&r, &base] {
+    const auto picture = [&r, &bases] {
         const QString link = r.attributes().value("url").toString().trimmed();
-        const QUrl url = base().resolved(QUrl(link));
+        const QUrl url = baseOf(r, bases.last()).resolved(QUrl(link));
         return !link.isEmpty() && isWebUrl(url) ? url.toString(QUrl::FullyEncoded) : QString();
     };
     do {
         if (r.isEndElement()) { bases.removeLast(); continue; }
         if (!r.isStartElement()) continue;
         if (bases.size() > 8) r.skipCurrentElement();
-        else if (isMedia(r, "group")) bases.append(base());
+        else if (isMedia(r, "group")) bases.append(baseOf(r, bases.last()));
         else if (isMedia(r, "content")) {
             const auto attrs = r.attributes();
             if (media.image.isEmpty() && (attrs.value("medium") == u"image" || attrs.value("type").startsWith(u"image/"))) media.image = picture();
-            bases.append(base());
+            bases.append(baseOf(r, bases.last()));
         } else if (isMedia(r, "thumbnail")) {
             if (media.thumbnail.isEmpty()) media.thumbnail = picture();
             r.skipCurrentElement();
@@ -490,6 +495,7 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
     qsizetype start = utf8Bom ? 3 : 0;
     while (start < data.size() && (data[start] == ' ' || data[start] == '\t' || data[start] == '\r' || data[start] == '\n')) ++start;
     const QByteArray body = data.mid(start);
+    const QUrl base = limitBase(feedUrl, feedUrl.resolved(QUrl(QStringLiteral("/"))));
 
     if (body.startsWith('{')) {
         QJsonParseError err;
@@ -506,8 +512,8 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
             return res;
         }
         QHash<QString, int> skippedKeys;
-        res = parseJsonFeed(root, feedUrl, mode, skippedKeys);
-        if (res.ok) finalizeItems(res.feed, feedUrl, std::move(skippedKeys));
+        res = parseJsonFeed(root, base, mode, skippedKeys);
+        if (res.ok) finalizeItems(res.feed, base, std::move(skippedKeys));
         return res;
     }
 
@@ -522,10 +528,10 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
         res.error = r.hasError() ? r.errorString() : QStringLiteral("Empty document");
         return res;
     }
-    if (isName(r, "rss")) parseRss(r, res.feed, r.namespaceUri().toString(), feedUrl);
+    if (isName(r, "rss")) parseRss(r, res.feed, r.namespaceUri().toString(), base);
     else if (isName(r, "feed") && (r.namespaceUri() == kAtomNs || r.namespaceUri() == kAtom03Ns))
-        parseAtom(r, res.feed, r.namespaceUri().toString(), feedUrl);
-    else if (isName(r, "RDF")) parseRdf(r, res.feed, feedUrl);
+        parseAtom(r, res.feed, r.namespaceUri().toString(), base);
+    else if (isName(r, "RDF")) parseRdf(r, res.feed, base);
     else {
         res.mayBeHtml = !isName(r, "feed");
         res.error = "Unknown feed format: <" + r.name().toString() + ">";
@@ -548,7 +554,7 @@ ParseResult FeedParser::parse(const QByteArray& data, const QUrl& feedUrl, const
     if (removed && (mode == Mode::Validate || res.feed.items.isEmpty()))
         return {false, {}, QStringLiteral("Empty XML feed entry")};
     res.feed.skippedItems = removed > 0;
-    finalizeItems(res.feed, feedUrl);
+    finalizeItems(res.feed, base);
     res.ok = true;
     return res;
 }
