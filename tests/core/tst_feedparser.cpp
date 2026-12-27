@@ -481,6 +481,7 @@ second line</summary></entry>
         // The feed's own address can be as long after a redirect.
         QCOMPARE(link("", QUrl("https://e.com/blog/feed?key=" + huge)), "https://e.com/blog/a");
         QCOMPARE(link("", QUrl("https://e.com/" + huge + "/feed")), "https://e.com/a");
+        QCOMPARE(link("", QUrl("https://" + huge + "@e.com/feed")), "");
     }
     void xmlBaseResolvesLinks() {
         const auto atom = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom' xml:base='https://example.com/blog/'><title>T</title><link href='./'/>
