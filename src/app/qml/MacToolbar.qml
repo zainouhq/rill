@@ -31,17 +31,18 @@ Rectangle {
     // AppKit gets the drag once the pointer moves, so that a double-click arrives here.
     MouseArea {
         objectName: "windowDrag"
-        property bool active: false
+        property bool moved: false
         property point origin
         anchors.fill: parent
-        onPressed: function(mouse) { active = false; origin = Qt.point(mouse.x, mouse.y) }
+        onPressed: function(mouse) { moved = false; origin = Qt.point(mouse.x, mouse.y) }
         onPositionChanged: function(mouse) {
-            if (active || Math.max(Math.abs(mouse.x - origin.x), Math.abs(mouse.y - origin.y)) < Application.styleHints.startDragDistance) return
-            active = true
+            if (moved || Math.max(Math.abs(mouse.x - origin.x), Math.abs(mouse.y - origin.y)) < Application.styleHints.startDragDistance) return
+            moved = true
             bar.Window.window.startSystemMove()
+            // AppKit may not tell when the drag ends. Hiding lets go of the pointer, or the next click is lost.
+            visible = false
+            visible = true
         }
-        onReleased: active = false
-        onCanceled: active = false
         onDoubleClicked: {
             const win = bar.Window.window
             if (win.visibility !== Window.Windowed && win.visibility !== Window.Maximized) return
