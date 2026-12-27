@@ -23,6 +23,9 @@ advertises RSS, Atom or JSON feeds, choose one with the arrow keys and press Ent
 The chooser lists up to 50 distinct feeds. If yours is missing, paste its URL into
 the same field. Esc cancels the request.
 
+Videos in a YouTube channel's feed show their picture and description. So do entries of other feeds
+that carry only these and no text of their own. The picture needs **Load remote images**.
+
 ## Organize Local
 
 Use `Ctrl+Shift+N` to create a folder. In the sidebar, press `F2`

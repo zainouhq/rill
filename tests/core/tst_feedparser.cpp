@@ -280,6 +280,129 @@ private slots:
         QCOMPARE(it.contentHtml, "<p>Body</p>");
         QCOMPARE(it.url, "https://e.com/1");
     }
+    void youTubeVideosHaveAPictureAndDescription() {
+        const auto r = FeedParser::parse(fixture("youtube.xml"), QUrl("https://www.youtube.com/feeds/videos.xml?channel_id=UCabc"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items.size(), 2);
+        const auto& it = r.feed.items[0];
+        QCOMPARE(it.title, "Vienna to Rome & back");
+        QCOMPARE(it.guid, "yt:video:aaaaaaaaaaa");
+        QCOMPARE(it.contentHtml, QString::fromUtf8(
+            "<p><img src=\"https://i2.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg\"></p>"
+            "<p>Fourteen hours in a couchette. a &lt; b &lt;script&gt;alert(1)&lt;/script&gt;<br><br>"
+            "Timetable → [<a href=\"https://trains.example/plan?from=vie&amp;to=rom\">https://trains.example/plan?from=vie&amp;to=rom</a>]<br>"
+            "0:00 Departure</p>"));
+        QVERIFY2(it.summary.startsWith("Fourteen hours in a couchette. a < b <script>"), qPrintable(it.summary));
+        QCOMPARE(r.feed.items[1].contentHtml, "<p><img src=\"https://i2.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg\"></p>");
+        QCOMPARE(r.feed.items[1].summary, "");
+    }
+    void mediaContent_data() {
+        QTest::addColumn<QString>("elements");
+        QTest::addColumn<QString>("content");
+        const QString thumb = "<media:thumbnail url='https://e.com/t.jpg'/>", about = "<media:description>About</media:description>";
+        const QString both = "<p><img src=\"https://e.com/t.jpg\"></p><p>About</p>";
+        QTest::newRow("directly in the item") << thumb + about << both;
+        QTest::newRow("inside media:content") << "<media:content url='https://e.com/v.mp4' type='video/mp4'>" + about + thumb + "</media:content>" << both;
+        QTest::newRow("content inside a group") << "<media:group><media:content url='https://e.com/v.mp4'>" + thumb + "</media:content>" + about + "</media:group>" << both;
+        QTest::newRow("the first of several") << thumb + "<media:thumbnail url='https://e.com/2.jpg'/>" + about + "<media:description>Two</media:description>" << both;
+        QTest::newRow("an image by medium") << "<media:content url='https://e.com/i' medium='image'/>" << "<p><img src=\"https://e.com/i\"></p>";
+        QTest::newRow("an image by type") << "<media:content url='https://e.com/i' type='image/png'/>" << "<p><img src=\"https://e.com/i\"></p>";
+        QTest::newRow("a thumbnail before a full image") << "<media:content url='https://e.com/i' medium='image'/>" + thumb << "<p><img src=\"https://e.com/t.jpg\"></p>";
+        QTest::newRow("a video is no picture") << "<media:content url='https://e.com/v.mp4' type='video/mp4' medium='video'/>" << "";
+        QTest::newRow("relative address") << "<media:thumbnail url='/a b.jpg?x=1&amp;y=2'/>" << "<p><img src=\"https://e.com/a%20b.jpg?x=1&amp;y=2\"></p>";
+        QTest::newRow("unsafe address") << "<media:thumbnail url='javascript:alert(1)'/>" + about << "<p>About</p>";
+        QTest::newRow("quotes in an address") << "<media:thumbnail url='https://e.com/\"onerror=\"x.jpg'/>" << "<p><img src=\"https://e.com/%22onerror=%22x.jpg\"></p>";
+        QTest::newRow("nested base addresses") << "<media:group xml:base='https://cdn.example/a/'><media:content xml:base='b/'><media:title>T</media:title></media:content>"
+                                                  "<media:thumbnail url='t.jpg'/></media:group>" << "<p><img src=\"https://cdn.example/a/t.jpg\"></p>";
+        QTest::newRow("base of a content") << "<media:group xml:base='https://cdn.example/a/'><media:content xml:base='b/'>"
+                                              "<media:thumbnail url='t.jpg'/></media:content></media:group>" << "<p><img src=\"https://cdn.example/a/b/t.jpg\"></p>";
+        QTest::newRow("absurdly long base") << "<media:group xml:base='" + QString(5000, 'a') + "/'><media:thumbnail url='t.jpg'/></media:group>"
+                                            << "<p><img src=\"https://e.com/t.jpg\"></p>";
+        QTest::newRow("html description") << "<media:description type='html'>&lt;b&gt;Bold&lt;/b&gt;</media:description>" << "<b>Bold</b>";
+        QTest::newRow("blank description") << "<media:description>  </media:description>" << "";
+        QTest::newRow("own summary wins") << "<description>Own</description>" + thumb + about << "Own";
+        QTest::newRow("own summary after it wins") << thumb + about + "<description>Own</description>" << "Own";
+        QTest::newRow("blank summary") << "<description> </description>" + about << "<p>About</p>";
+    }
+    void mediaContent() {
+        QFETCH(QString, elements);
+        for (const auto ns : {"http://search.yahoo.com/mrss/", "http://search.yahoo.com/mrss"}) {
+            const QString xml = QStringLiteral("<rss xmlns:media='%1'><channel><title>T</title><item><title>Real</title>"
+                                               "<link>https://e.com/1</link>%2<guid>g</guid></item></channel></rss>").arg(ns, elements);
+            const auto r = FeedParser::parse(xml.toUtf8(), QUrl("https://e.com/feed"));
+            QVERIFY2(r.ok, qPrintable(r.error));
+            QTEST(r.feed.items[0].contentHtml, "content");
+            QCOMPARE(r.feed.items[0].title, "Real");
+            QCOMPARE(r.feed.items[0].guid, "g");
+        }
+    }
+    void mediaDoesNotChangeWhichArticleAnItemIs() {
+        // Stored articles are found by key and title: neither may depend on what the media says.
+        const QString items = "<item><guid>same</guid><pubDate>Mon, 21 Dec 2026 10:00:00 GMT</pubDate>%1</item>"
+                              "<item><guid>same</guid><pubDate>Tue, 22 Dec 2026 10:00:00 GMT</pubDate>%2</item>"
+                              "<item><title>News</title><link>https://e.com/1</link><description>Own</description></item>"
+                              "<item><link>https://e.com/1</link>%3</item>";
+        const auto parse = [](const QString& xml) {
+            return FeedParser::parse(("<rss xmlns:media='http://search.yahoo.com/mrss/'><channel>" + xml + "</channel></rss>").toUtf8(), QUrl("https://e.com/feed"));
+        };
+        const QString about = "<media:description>%1</media:description>";
+        const auto before = parse(items.arg("", "", ""));
+        const auto after = parse(items.arg(about.arg("First"), about.arg("Second"), about.arg("News")));
+        QCOMPARE(after.feed.items.size(), before.feed.items.size());
+        QSet<QString> keys;
+        for (qsizetype i = 0; i < after.feed.items.size(); ++i) {
+            QCOMPARE(after.feed.items[i].guid, before.feed.items[i].guid);
+            QCOMPARE(after.feed.items[i].title, before.feed.items[i].title);
+            keys.insert(after.feed.items[i].guid);
+        }
+        QCOMPARE(keys.size(), after.feed.items.size());
+        QCOMPARE(after.feed.items[0].summary, "First");
+        // Nor may the limits on media: this link is the item's key.
+        const auto longBase = parse("<item xml:base='https://p.example/blog/?key=" + QString(3000, 'a') + "'><link>story</link></item>");
+        QCOMPARE(longBase.feed.items[0].guid, "https://p.example/blog/story");
+        // Media alone doesn't identify an entry either.
+        QVERIFY(!parse("<item><media:thumbnail url='https://e.com/a.jpg'/></item>").ok);
+    }
+    void deeplyNestedMediaIsHarmless() {
+        // Each base would add to the one before it, so the deepest are not read at all.
+        const int depth = 2000;
+        const auto r = FeedParser::parse("<rss xmlns:media='http://search.yahoo.com/mrss/'><channel><item><title>R</title>"
+            + QByteArray("<media:group xml:base='" + QByteArray(100, 'a') + "/'>").repeated(depth) + "<media:thumbnail url='deep.jpg'/>"
+            + QByteArray("</media:group>").repeated(depth) + "<media:description>About</media:description><guid>g</guid></item></channel></rss>",
+            QUrl("https://e.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].contentHtml, "<p>About</p>");
+        QCOMPARE(r.feed.items[0].guid, "g");
+    }
+    void mediaDescriptionLinks_data() {
+        QTest::addColumn<QString>("text");
+        QTest::addColumn<QString>("link");
+        QTest::newRow("end of a sentence") << "See https://e.com/a." << "https://e.com/a";
+        QTest::newRow("before an ellipsis") << QString::fromUtf8("https://e.com/a…") << "https://e.com/a";
+        QTest::newRow("in parentheses") << "(https://e.com/a)" << "https://e.com/a";
+        QTest::newRow("its own parentheses") << "https://e.com/A_(b), too" << "https://e.com/A_(b)";
+        QTest::newRow("in brackets") << "[https://e.com/a]" << "https://e.com/a";
+        QTest::newRow("upper case") << "HTTPS://e.com/a" << "HTTPS://e.com/a";
+        QTest::newRow("in quotes") << "\"https://e.com/a\"" << "https://e.com/a";
+        QTest::newRow("before another address") << "https://e.com/a,https://" << "https://e.com/a";
+        QTest::newRow("before another address in Japanese") << QString::fromUtf8("公式：https://e.com/a、https://") << "https://e.com/a";
+        QTest::newRow("holding another address") << "https://e.com/web/https://e.org/b" << "https://e.com/web/https://e.org/b";
+        QTest::newRow("no host") << "https://" << "";
+        QTest::newRow("other scheme") << "javascript://e.com/a" << "";
+        QTest::newRow("inside a word") << "xhttps://e.com/a" << "";
+        QTest::newRow("no spaces around it") << QString::fromUtf8("詳細はhttps://e.com/a。") << "https://e.com/a";
+    }
+    void mediaDescriptionLinks() {
+        QFETCH(QString, text);
+        QFETCH(QString, link);
+        const QString xml = "<rss xmlns:media='http://search.yahoo.com/mrss/'><channel><item><title>R</title><media:description>"
+                            + text.toHtmlEscaped() + "</media:description></item></channel></rss>";
+        const auto r = FeedParser::parse(xml.toUtf8(), QUrl("https://e.com/feed"));
+        QVERIFY2(r.ok, qPrintable(r.error));
+        QString expected = text.toHtmlEscaped();
+        if (!link.isEmpty()) expected.replace(link, "<a href=\"" + link + "\">" + link + "</a>");
+        QCOMPARE(r.feed.items[0].contentHtml, "<p>" + expected + "</p>");
+    }
     void atomTextIsNotHtml() {
         const auto r = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom'><title>T</title>
 <entry><id>1</id><title>Using std::vector&lt;T&gt; in C++</title><summary>a &lt;script&gt; b

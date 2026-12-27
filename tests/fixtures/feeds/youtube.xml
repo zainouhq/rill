@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+ <link rel="self" href="http://www.youtube.com/feeds/videos.xml?channel_id=UCabc"/>
+ <id>yt:channel:abc</id>
+ <yt:channelId>abc</yt:channelId>
+ <title>Night Trains</title>
+ <link rel="alternate" href="https://www.youtube.com/channel/UCabc"/>
+ <author>
+  <name>Night Trains</name>
+  <uri>https://www.youtube.com/channel/UCabc</uri>
+ </author>
+ <published>2015-09-18T22:37:10+00:00</published>
+ <entry>
+  <id>yt:video:aaaaaaaaaaa</id>
+  <yt:videoId>aaaaaaaaaaa</yt:videoId>
+  <yt:channelId>UCabc</yt:channelId>
+  <title>Vienna to Rome &amp; back</title>
+  <link rel="alternate" href="https://www.youtube.com/watch?v=aaaaaaaaaaa"/>
+  <author>
+   <name>Night Trains</name>
+   <uri>https://www.youtube.com/channel/UCabc</uri>
+  </author>
+  <published>2026-12-22T17:08:42+00:00</published>
+  <updated>2026-12-23T15:01:36+00:00</updated>
+  <media:group>
+   <media:title>Not the title</media:title>
+   <media:content url="https://www.youtube.com/v/aaaaaaaaaaa?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/aaaaaaaaaaa/hqdefault.jpg" width="480" height="360"/>
+   <media:description>Fourteen hours in a couchette. a &lt; b &lt;script&gt;alert(1)&lt;/script&gt;
+
+Timetable → [https://trains.example/plan?from=vie&amp;to=rom]
+0:00 Departure</media:description>
+   <media:community>
+    <media:starRating count="11416" average="5.00" min="1" max="5"/>
+    <media:statistics views="6063867"/>
+   </media:community>
+  </media:group>
+ </entry>
+ <entry>
+  <id>yt:video:bbbbbbbbbbb</id>
+  <yt:videoId>bbbbbbbbbbb</yt:videoId>
+  <yt:channelId>UCabc</yt:channelId>
+  <title>No description</title>
+  <link rel="alternate" href="https://www.youtube.com/shorts/bbbbbbbbbbb"/>
+  <author>
+   <name>Night Trains</name>
+   <uri>https://www.youtube.com/channel/UCabc</uri>
+  </author>
+  <published>2026-12-21T20:14:16+00:00</published>
+  <updated>2026-12-22T21:28:01+00:00</updated>
+  <media:group>
+   <media:title>No description</media:title>
+   <media:content url="https://www.youtube.com/v/bbbbbbbbbbb?version=3" type="application/x-shockwave-flash" width="640" height="390"/>
+   <media:thumbnail url="https://i2.ytimg.com/vi/bbbbbbbbbbb/hqdefault.jpg" width="480" height="360"/>
+   <media:description/>
+  </media:group>
+ </entry>
+</feed>
