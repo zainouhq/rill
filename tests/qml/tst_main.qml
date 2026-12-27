@@ -946,13 +946,13 @@ TestCase {
     // The line on top of a pane says which one the keys work in. It waits until they are used to move there.
     function paneLine(pane) { return Array.from(pane.children).find(child => child instanceof FocusInset) }
     function test_paneLineWaitsForTheKeyboard_data() {
-        return [{tag: "host"}, {tag: "mac", platform: "macos"}, {tag: "windows", platform: "windows"}]
+        return [{tag: "omarchy"}, {tag: "macos"}, {tag: "windows"}]
     }
     function test_paneLineWaitsForTheKeyboard(data) {
         const motion = App.settings.reduceMotion
         try {
-            macPreview = data.platform === "macos"
-            windowsPreview = data.platform === "windows"
+            desktopProfile = data.tag
+            compare(Style.desktop.platform, data.tag)
             App.settings.reduceMotion = true
             const win = makeWin(1280, true)
             activate(win)
@@ -995,11 +995,20 @@ TestCase {
             keyClick(Qt.Key_Left)
             keyClick(Qt.Key_U)
             compare(win.focusedPane, 0)
+            const people = accounts.children.find(c => c.model === App.accounts)
+            verify(people.count > 1 && people.currentItem.focused)
+            compare(shown(), "0 0 0 0")                 // the selected account shows it
+            keyClick(Qt.Key_J)
+            compare(people.currentIndex, 1)
+            verify(people.currentItem.focused && !people.itemAtIndex(0).focused)
+            compare(shown(), "0 0 0 0")
+            keyClick(Qt.Key_K)
+            people.contentY = people.currentItem.height            // as with more accounts than fit
             compare(shown(), "1 0 0 0")
             mouseClick(accounts, accounts.width / 2, accounts.height - 10)
             compare(shown(), "0 0 0 0")
 
-            if (data.platform !== "macos") return
+            if (data.tag !== "macos") return
             keyClick(Qt.Key_Right)
             keyClick(Qt.Key_Right)
             App.selectView(3, 0)
@@ -1008,7 +1017,37 @@ TestCase {
             compare(shown(), "0 0 0 0")
         } finally {
             App.settings.reduceMotion = motion
-            macPreview = windowsPreview = false
+            App.accountFilter = 0
+            desktopProfile = ""
+        }
+    }
+    function test_paneLineNeedsAMove() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list, line = paneLine(list)
+            win.sidebarCollapsed = true
+            keyClick(Qt.Key_Left)                       // nowhere to go
+            verify(list.activeFocus)
+            compare(line.opacity, 0)
+            keyClick(Qt.Key_Backslash, Qt.ControlModifier)
+            verify(!win.sidebarCollapsed && win.parts.sidebar.activeFocus)
+            keyClick(Qt.Key_Right)
+            verify(list.activeFocus)
+            compare(line.opacity, 1)
+
+            App.articles.searchQuery = "no story says this"
+            tryCompare(list, "emptyKind", "noMatches")
+            mouseClick(list, list.width / 2, list.height / 4)
+            compare(line.opacity, 0)
+            keyClick(Qt.Key_Right)                      // no story to read
+            verify(list.activeFocus)
+            compare(line.opacity, 0)
+        } finally {
+            App.articles.searchQuery = ""
+            App.settings.reduceMotion = motion
         }
     }
 
