@@ -489,7 +489,7 @@ FocusScope {
                     Heading { text: images.title }
                     SettingRow {
                         label: "Load remote images"
-                        hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. The original website is separate and always connects to the site."
+                        hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. Only an article that links to a YouTube video can load its player once. The original website is separate and always connects to the site."
                         Toggle { label: "Load remote images"; objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
                     }
                     SettingRow {
