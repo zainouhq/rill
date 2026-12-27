@@ -96,9 +96,9 @@ QString textToHtml(const QString& text) {
 // Escapes plain text and turns the web addresses in it into links. A comma ends an address only
 // before the next one.
 QString linkedTextToHtml(const QString& text) {
-    static const QRegularExpression address(R"((?<![a-z0-9])https?://(?:(?!,https?://)[^\s<>"])++)",
+    static const QRegularExpression address(R"((?<![a-z0-9])https?://(?:(?![,\x{3001}\x{ff0c}]https?://)[^\s<>"])++)",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    static const QString punctuation = QStringLiteral(".,;:!?'\u2026\u2019\u201d\u00bb\u3001\u3002\u300d\uff09");
+    static const QString punctuation = QStringLiteral(".,;:!?'\u2026\u2019\u201d\u00bb\u3001\u3002\u300d\uff09\uff0c");
     static const QString opening = QStringLiteral("([{"), closing = QStringLiteral(")]}");
     QString out;
     qsizetype done = 0;

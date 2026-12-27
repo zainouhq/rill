@@ -385,6 +385,7 @@ private slots:
         QTest::newRow("upper case") << "HTTPS://e.com/a" << "HTTPS://e.com/a";
         QTest::newRow("in quotes") << "\"https://e.com/a\"" << "https://e.com/a";
         QTest::newRow("before another address") << "https://e.com/a,https://" << "https://e.com/a";
+        QTest::newRow("before another address in Japanese") << QString::fromUtf8("公式：https://e.com/a、https://") << "https://e.com/a";
         QTest::newRow("holding another address") << "https://e.com/web/https://e.org/b" << "https://e.com/web/https://e.org/b";
         QTest::newRow("no host") << "https://" << "";
         QTest::newRow("other scheme") << "javascript://e.com/a" << "";
