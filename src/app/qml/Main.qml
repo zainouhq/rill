@@ -186,7 +186,6 @@ ApplicationWindow {
         if (i < 0 && step < 0) i = 0
         const next = groups[(i + step + groups.length) % groups.length]
         const pane = [accountsPane, sidebar, articleList, articleView].indexOf(next[0])
-        paneLine = true
         if (pane >= 0) { focusPane(pane); return }
         if (next[0] === articleView.scrollTarget()) { focusedPane = 3; paneControl = null }
         const modes = articleList.viewSwitch
@@ -385,7 +384,9 @@ ApplicationWindow {
             articleId: win.currentArticleId
             showPrompt: articleList.emptyKind === ""
             onArticleFocusRequested: win.ensureFocusVisible(3)
-            onWebLeft: step => win.focusStep(step, scrollTarget())
+            onWebLeft: step => win.moveByKey(() => win.focusStep(step, scrollTarget()))
+            // The website takes a press itself. The keys follow it there, also from the list.
+            onWebFocusedChanged: if (webFocused && browserOpen && !win.modal) { win.focusedPane = 3; win.paneControl = null }
             // An automatic page takes focus like Right does. When it closes itself (the next story
             // is not Website, or the load failed), focus goes back to the list it came from, so
             // the next keys walk the list and Right can reopen it. Stack mode stays on the story.
@@ -791,9 +792,9 @@ ApplicationWindow {
     Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(1) || win.moveFocus(1)) }
     // The page keeps Tab for its links. Platforms differ in how they report Shift+Tab.
     readonly property bool tabEnabled: readerEnabled && !articleView.webFocused
-    Shortcut { sequences: ["Tab"]; enabled: win.tabEnabled; onActivated: win.focusStep(1) }
+    Shortcut { sequences: ["Tab"]; enabled: win.tabEnabled; onActivated: win.moveByKey(() => win.focusStep(1)) }
     Shortcut { sequences: ["Shift+Tab", "Shift+Backtab", "Backtab"]; enabled: win.tabEnabled
-               onActivated: win.focusStep(-1); onActivatedAmbiguously: win.focusStep(-1) }
+               onActivated: win.moveByKey(() => win.focusStep(-1)); onActivatedAmbiguously: activated() }
     Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
     Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
     Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }

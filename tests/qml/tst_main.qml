@@ -1331,12 +1331,75 @@ TestCase {
             App.settings.reduceMotion = motion
         }
     }
-    function test_tabSkipsAnEmptyPage() {
-        const win = makeWin(1280, true)
-        activate(win)
-        const seen = []
-        for (let i = 0; i < 6; ++i) { keyClick(Qt.Key_Tab); seen.push(tabStop(win)) }
-        compare(seen, ["openSearch", "All (" + KeyMap.label("Ctrl+3") + ")", "article", "sidebar", "refreshAll", "list"])
+    // Chromium takes the press itself, so only its focus says that the keys belong to the website again.
+    function test_clickedWebsiteTakesTheKeys() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { list, view } = win.parts
+            const click = () => { mouseClick(view, view.width / 2, view.height - 40); tryVerify(() => view.webFocused) }
+            keyClick(Qt.Key_J)
+            const id = win.currentArticleId
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(list.viewSwitch.all.activeFocus)
+            compare(win.focusedPane, 2)
+            click()
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Down)                       // scrolls the page
+            compare(win.currentArticleId, id)
+            win.confirmDialog.show()
+            win.confirmDialog.close()
+            tryVerify(() => view.activeFocus)           // not the filter
+            compare(win.focusedPane, 3)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+    // The empty article is the only stop of a narrow window, so Tab moves nothing there.
+    function test_tabWithOneStop() {
+        const motion = App.settings.reduceMotion, compact = App.settings.compactList
+        try {
+            App.settings.reduceMotion = true
+            App.settings.compactList = true
+            const win = makeWin(480, true)
+            activate(win)
+            const view = win.parts.view, line = paneLine(view)
+            keyClick(Qt.Key_Right)
+            verify(view.activeFocus)
+            compare(line.opacity, 1)
+            mouseClick(win.contentItem, 200, win.contentItem.height - 5)      // the status bar takes no focus
+            verify(view.activeFocus)
+            compare(line.opacity, 0)
+            keyClick(Qt.Key_Tab)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(view.activeFocus)
+            compare(line.opacity, 0)
+        } finally {
+            App.settings.reduceMotion = motion
+            App.settings.compactList = compact
+        }
+    }
+    function test_tabSkipsAnEmptyPage_data() { return [{tag: "omarchy"}, {tag: "macos"}, {tag: "windows"}] }
+    function test_tabSkipsAnEmptyPage(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            desktopProfile = data.tag
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const seen = []
+            for (let i = 0; i < 6; ++i) { keyClick(Qt.Key_Tab); seen.push(tabStop(win)) }
+            compare(seen, ["openSearch", "All (" + KeyMap.label("Ctrl+3") + ")", "article", "sidebar",
+                           data.tag === "macos" ? "toggleSidebar" : "refreshAll", "list"])
+        } finally {
+            App.settings.reduceMotion = motion
+            desktopProfile = ""
+        }
     }
 
     function test_tabThenNavigate_data() {
