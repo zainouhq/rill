@@ -51,10 +51,9 @@ bool isMedia(const QXmlStreamReader& r, const char* name) {
 }
 
 // The base URL in effect for the current element: its xml:base resolved against the inherited one.
-// Every descendant resolves against it, so an absurdly long one is ignored.
 QUrl baseOf(const QXmlStreamReader& r, const QUrl& inherited) {
     const QString base = r.attributes().value(kXmlNs, QLatin1String("base")).toString();
-    return base.isEmpty() || base.size() > 2048 ? inherited : inherited.resolved(QUrl(base));
+    return base.isEmpty() ? inherited : inherited.resolved(QUrl(base));
 }
 QString resolveLink(const QUrl& base, const QString& link) {
     return link.isEmpty() ? QString() : base.resolved(QUrl(link)).toString();
@@ -99,7 +98,7 @@ QString textToHtml(const QString& text) {
 QString linkedTextToHtml(const QString& text) {
     static const QRegularExpression address(R"((?<![a-z0-9])https?://(?:(?!,https?://)[^\s<>"])++)",
         QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
-    static const QString punctuation = QStringLiteral(".,;:!?'\u2019\u201d\u00bb\u3001\u3002\u300d\uff09");
+    static const QString punctuation = QStringLiteral(".,;:!?'\u2026\u2019\u201d\u00bb\u3001\u3002\u300d\uff09");
     static const QString opening = QStringLiteral("([{"), closing = QStringLiteral(")]}");
     QString out;
     qsizetype done = 0;
@@ -135,23 +134,26 @@ struct Media {
 };
 // Reads the current element if it is a Media RSS one, and skips it otherwise. Thumbnails and
 // descriptions may be nested in groups and contents. A real feed nests two of these at most; the
-// limit keeps a hostile one from piling up base URLs.
+// limits keep a hostile one from piling up base URLs.
 void readMedia(QXmlStreamReader& r, Media& media, const QUrl& parentBase) {
     QList<QUrl> bases{parentBase};     // one more for each open group or content
-    const auto picture = [&r, &bases] {
+    const auto base = [&r, &bases] {
+        return r.attributes().value(kXmlNs, QLatin1String("base")).size() > 2048 ? bases.last() : baseOf(r, bases.last());
+    };
+    const auto picture = [&r, &base] {
         const QString link = r.attributes().value("url").toString().trimmed();
-        const QUrl url = baseOf(r, bases.last()).resolved(QUrl(link));
+        const QUrl url = base().resolved(QUrl(link));
         return !link.isEmpty() && isWebUrl(url) ? url.toString(QUrl::FullyEncoded) : QString();
     };
     do {
         if (r.isEndElement()) { bases.removeLast(); continue; }
         if (!r.isStartElement()) continue;
         if (bases.size() > 8) r.skipCurrentElement();
-        else if (isMedia(r, "group")) bases.append(baseOf(r, bases.last()));
+        else if (isMedia(r, "group")) bases.append(base());
         else if (isMedia(r, "content")) {
             const auto attrs = r.attributes();
             if (media.image.isEmpty() && (attrs.value("medium") == u"image" || attrs.value("type").startsWith(u"image/"))) media.image = picture();
-            bases.append(baseOf(r, bases.last()));
+            bases.append(base());
         } else if (isMedia(r, "thumbnail")) {
             if (media.thumbnail.isEmpty()) media.thumbnail = picture();
             r.skipCurrentElement();
@@ -193,7 +195,7 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString
     // A guid is a permalink unless it says otherwise; it is the only link some feeds give.
     if (item.url.isEmpty() && guidIsPermaLink && isWebUrl(QUrl(item.guid))) item.url = item.guid;
     item.contentHtml = encoded.isEmpty() ? description : encoded;
-    item.mediaHtml = media.html();
+    if (item.contentHtml.isEmpty()) item.mediaHtml = media.html();
     item.publishedAt = FeedParser::parseDate(date);
 }
 
@@ -287,7 +289,7 @@ void parseAtomEntry(QXmlStreamReader& r, ParsedItem& item, const QString& ns, co
         else readMedia(r, media, base);
     }
     item.contentHtml = content.isEmpty() ? summary : content;
-    item.mediaHtml = media.html();
+    if (item.contentHtml.isEmpty()) item.mediaHtml = media.html();
     item.publishedAt = FeedParser::parseDate(published.isEmpty() ? updated : published);
 }
 
@@ -395,7 +397,7 @@ void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl, QHash<QString, int> ke
         it.guid = FeedParser::dedupeKey(it.guid, it.url, it.title, it.publishedAt);
         ++keyUses[it.guid];
         // Only now: the key and title find the stored article, so media must not change them.
-        if (it.contentHtml.isEmpty() && !it.mediaHtml.isEmpty()) {
+        if (!it.mediaHtml.isEmpty()) {
             it.contentHtml = it.mediaHtml;
             it.summary = HtmlText::summary(it.contentHtml);
         }

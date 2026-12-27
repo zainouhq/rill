@@ -357,6 +357,9 @@ private slots:
         }
         QCOMPARE(keys.size(), after.feed.items.size());
         QCOMPARE(after.feed.items[0].summary, "First");
+        // Nor may the limits on media: this link is the item's key.
+        const auto longBase = parse("<item xml:base='https://p.example/blog/?key=" + QString(3000, 'a') + "'><link>story</link></item>");
+        QCOMPARE(longBase.feed.items[0].guid, "https://p.example/blog/story");
         // Media alone doesn't identify an entry either.
         QVERIFY(!parse("<item><media:thumbnail url='https://e.com/a.jpg'/></item>").ok);
     }
@@ -375,6 +378,7 @@ private slots:
         QTest::addColumn<QString>("text");
         QTest::addColumn<QString>("link");
         QTest::newRow("end of a sentence") << "See https://e.com/a." << "https://e.com/a";
+        QTest::newRow("before an ellipsis") << QString::fromUtf8("https://e.com/a…") << "https://e.com/a";
         QTest::newRow("in parentheses") << "(https://e.com/a)" << "https://e.com/a";
         QTest::newRow("its own parentheses") << "https://e.com/A_(b), too" << "https://e.com/A_(b)";
         QTest::newRow("in brackets") << "[https://e.com/a]" << "https://e.com/a";
