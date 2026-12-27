@@ -26,8 +26,10 @@ Item {
     SettingsPage { id: page; updates: null }
 
     TestCase {
+        id: tc
         name: "UpdateBanner"
         when: windowShown
+        ReaderWindows { id: readers; testCase: tc }
         property var updates
         property var banner
 
@@ -36,7 +38,7 @@ Item {
             banner = createTemporaryObject(bannerComponent, root)
             banner.updates = updates
         }
-        function cleanup() { page.updates = null; page.close(); tryVerify(() => !page.visible) }
+        function cleanup() { readers.closeAll(); page.updates = null; page.close(); tryVerify(() => !page.visible) }
         function act() {
             tryCompare(banner, "y", 0)
             mouseClick(banner, banner.width - 44 - 8, 18)
@@ -95,6 +97,54 @@ Item {
             updates.become("available", "1.0.1")
             act()
             compare(updates.calls, ["install"])
+        }
+
+        function test_checkFromAppMenu() {
+            const win = readers.create(480, 400, true)
+            readers.activate(win)
+            const settings = win.parts.settings
+            win.checkForUpdates()   // no updater in a package-managed copy
+            verify(!settings.open)
+            settings.updates = updates
+            win.shortcutsDialog.show()
+            verify(!win.settingsMenuEnabled)
+            win.checkForUpdates()
+            verify(!settings.open)
+            compare(updates.calls, [])
+            win.shortcutsDialog.close()
+
+            verify(win.settingsMenuEnabled)
+            updates.become("checking")   // join a background check so the result is shown
+            win.checkForUpdates()
+            compare(updates.calls, ["check"])
+            const row = findChild(settings, "updateRow")
+            const content = findChild(settings, "settingsContent")
+            function inView() {
+                const y = row.mapToItem(content, 0, 0).y
+                return row.visible && y >= 0 && y + row.height <= content.height
+            }
+            tryVerify(inView)
+            updates.become("offline")
+            tryVerify(inView)
+            verify(row.hint.includes("Could not check"))
+            const action = findChild(settings, "updateAction")
+            verify(action.activeFocus)
+            keyClick(Qt.Key_Return)
+            compare(updates.calls, ["check", "check"])
+
+            // Reopening the update row must never press Install or Restart.
+            for (const status of ["available", "downloading", "ready"]) {
+                settings.showSync()
+                const focus = win.activeFocusItem
+                updates.become(status, "1.0.1")
+                compare(win.activeFocusItem, focus)
+                win.checkForUpdates()
+                tryVerify(inView)
+                compare(action.activeFocus, status !== "downloading")
+                compare(updates.calls, ["check", "check"])
+            }
+            keyClick(Qt.Key_Escape)
+            verify(!settings.open)
         }
 
         function test_settingsRow() {

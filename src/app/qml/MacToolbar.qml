@@ -5,6 +5,8 @@ import Rill
 // otherwise place the commands below the system inset.
 Rectangle {
     id: bar
+    objectName: "macToolbar"
+    property var doubleClickAction: () => MacTitleBar.doubleClickAction()
     required property real listLeft
     required property real readerLeft
     required property real sidebarRight      // where the sidebar ends while it covers the list
@@ -25,10 +27,26 @@ Rectangle {
     readonly property real topInset: sharedRow ? 0 : SafeArea.margins.top
     height: visible ? Math.max(52, Style.toolbarHeight) + topInset : 0
 
-    // Behind the command buttons and search input, the blank toolbar moves the window.
+    // Let clicks reach the blank toolbar before handing an actual drag to AppKit.
     MouseArea {
         anchors.fill: parent
-        onPressed: bar.Window.window.startSystemMove()
+        onDoubleClicked: {
+            const win = bar.Window.window
+            if (win.visibility !== Window.Windowed && win.visibility !== Window.Maximized) return
+            const action = bar.doubleClickAction()
+            if (action === "Minimize") win.showMinimized()
+            else if (action === "Fill" || action === "Maximize") {
+                if (action === "Fill" && MacTitleBar.fill(win)) return
+                // macOS calls its Zoom preference "Maximize". Qt uses NSWindow.zoom for it.
+                if (win.visibility === Window.Maximized) win.showNormal()
+                else win.showMaximized()
+            }
+        }
+        DragHandler {
+            objectName: "windowDrag"
+            target: null
+            onActiveChanged: if (active) bar.Window.window.startSystemMove()
+        }
     }
 
     Item {

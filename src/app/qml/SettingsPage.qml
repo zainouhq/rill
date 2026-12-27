@@ -44,6 +44,13 @@ FocusScope {
         if (!open) show()
         jumpTo(syncSection, (notes ? syncSettings.firstNoteControl() : null) ?? syncSettings.firstControl)
     }
+    function checkForUpdates() {
+        if (!updates) return
+        if (!open) show()
+        // Join a background check to request its result, but leave an existing offer intact.
+        if (!["available", "downloading", "ready"].includes(updates.status)) updates.check()
+        jumpTo(general, updateAction.enabled ? updateAction : updateRow)
+    }
     function revealAccount(id) {
         if (!open || !enabled) return
         for (let i = 0; i < servers.count; ++i) {
@@ -341,9 +348,11 @@ FocusScope {
                             : status === "ready" ? (page.updates.restarting ? "Rill restarts when the feeds are up to date." : offered + " is ready.")
                             : status === "failed" ? offered + " could not be installed." : ""
                         Dialog.Action {
+                            id: updateAction
                             objectName: "updateAction"
                             readonly property bool install: updateRow.status === "available" && page.updates.canInstall
                             enabled: !updateRow.busy && page.updates !== null && !page.updates.restarting
+                            onEnabledChanged: if (enabled && updateRow.activeFocus) forceActiveFocus(Qt.TabFocusReason)
                             glyph: updateRow.status === "ready" ? "Restart to update" : install ? "Install"
                                  : updateRow.status === "available" ? "Open downloads" : "Check for updates"
                             label: glyph

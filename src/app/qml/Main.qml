@@ -184,6 +184,8 @@ ApplicationWindow {
         ensureFocusVisible(!shown ? 1 : focusedPane <= 1 ? 2 : focusedPane)
     }
     function openSearch() { ensureFocusVisible(2); articleList.focusSearch() }
+    readonly property bool settingsMenuEnabled: !dialogs.dialogOpen && !menuOpen && !sidebar.reordering
+    function checkForUpdates() { if (settingsMenuEnabled) settingsPage.checkForUpdates() }
     function toggleSettings() { if (settingsPage.open) settingsPage.close(); else settingsPage.show() }
     // J/K: the next / previous account, sidebar row or article, by focused pane.
     function step(d) {

@@ -1155,6 +1155,63 @@ TestCase {
         }
     }
 
+    function test_macToolbarDoubleClick() {
+        try {
+            macPreview = true
+            const win = makeWin(760, true)
+            win.height = 540
+            activate(win)
+            const size = Qt.size(win.width, win.height)
+            const header = win.header
+            const bar = findChild(header, "macToolbar")
+            compare(typeof bar.doubleClickAction(), "string")
+            // Change the preference between clicks without touching the user's desktop settings.
+            let action = "Maximize"
+            bar.doubleClickAction = () => action
+            const drag = findChild(header, "windowDrag")
+            mousePress(header, 200, 6)
+            verify(!drag.active)
+            mouseMove(header, 240, 6, 10, Qt.LeftButton)
+            verify(drag.active)
+            mouseRelease(header, 240, 6)
+            verify(!drag.active)
+            compare(win.visibility, Window.Windowed)
+            mouseDoubleClickSequence(header, 300, 6)
+            tryCompare(win, "visibility", Window.Maximized)
+            for (action of ["None", "Unknown"]) {
+                mouseDoubleClickSequence(header, 300, 6)
+                compare(win.visibility, Window.Maximized)
+            }
+            action = "Maximize"
+            mouseDoubleClickSequence(header, 300, 6)
+            tryCompare(win, "visibility", Window.Windowed)
+            tryVerify(() => win.width === size.width && win.height === size.height)
+
+            action = "Minimize"
+            mouseDoubleClickSequence(header, 300, 6)
+            tryCompare(win, "visibility", Window.Minimized)
+            win.showNormal()
+            activate(win)
+            action = "Fill"
+            mouseDoubleClickSequence(header, 300, 6)
+            tryVerify(() => win.width > size.width || win.height > size.height)
+            mouseDoubleClickSequence(header, 300, 6)
+            tryVerify(() => win.width === size.width && win.height === size.height)
+
+            mouseClick(findChild(header, "openSearch"))
+            tryVerify(() => win.typing)
+            win.parts.list.searchText = "Alpha"
+            mouseDoubleClickSequence(win.activeFocusItem, 8, win.activeFocusItem.height / 2)
+            compare(win.activeFocusItem.selectedText, "Alpha")
+            mouseDoubleClickSequence(findChild(header, "exactSearch"))
+            compare(win.visibility, Window.Windowed)
+            verify(win.typing)
+            keyClick(Qt.Key_Escape)
+        } finally {
+            macPreview = false
+        }
+    }
+
     function test_macToolbarCommands() {
         const motion = App.settings.reduceMotion
         const retention = App.settings.retentionDays
