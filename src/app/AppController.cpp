@@ -5,6 +5,7 @@
 #include <optional>
 #include "Log.h"
 #include "models/FeedTitle.h"
+#include "parse/HtmlText.h"
 #include "parse/Opml.h"
 #include "reader/ArticleDocument.h"
 #include "sources/FreshRssClient.h"
@@ -1930,7 +1931,8 @@ void AppController::cacheSavedPage(const QVariant& id) {
 // A video's page has no text but the description its feed already gives, and may be a cookie notice instead.
 // A saved link has only what its page gave.
 QString AppController::readerText(const ArticleRecord& article) const {
-    if (article.contentHtml.isEmpty() || !youtubeVideo(QUrl(article.url))) return article.readerHtml;
+    // A picture or a player alone is no text either: Rill's player replaces both.
+    if (!youtubeVideo(QUrl(article.url)) || HtmlText::toPlainText(article.contentHtml).isEmpty()) return article.readerHtml;
     const auto feed = m_store.feed(article.feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     return account && account->kind == "readlater" ? article.readerHtml : article.contentHtml;
@@ -1947,7 +1949,8 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     if (!a) { emit readerFailed(itemKey(id), "unknown article"); return; }
     if (!readerText(*a).isEmpty()) { emit readerReady(itemKey(id)); return; }
     // The player is what the feed's default shows of a video. Only asking for Reader View asks YouTube.
-    if (automatic && youtubeVideo(QUrl(a->url))) {
+    const bool video = bool(youtubeVideo(QUrl(a->url)));
+    if (automatic && video) {
         QTimer::singleShot(0, this, [this, id] { emit readerReady(itemKey(id)); });
         return;
     }
@@ -1961,7 +1964,8 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     // deadline. Go straight to the local extractor until a refresh succeeds again.
     const auto& last = account ? account->lastError : QString();
     const auto now = QDateTime::currentSecsSinceEpoch();
-    const bool server = account && !a->remoteId.isEmpty() && !last.startsWith("auth:") && !last.startsWith("network:")
+    // A server would keep what it finds on a video's page, even a cookie notice.
+    const bool server = account && !video && !a->remoteId.isEmpty() && !last.startsWith("auth:") && !last.startsWith("network:")
         && !last.startsWith("keyring:") && m_fullTextOfflineUntil.value(account->id) <= now
         && m_engine.capabilities(*account).fullText;
     const bool local = m_extractor && isWebUrl(QUrl(a->url));   // feed-supplied: never fetch file: or other schemes

@@ -112,24 +112,21 @@ ExtractResult parseResult(const QVariant& value) {
 
 // Readability finds nothing in a video's page, which scripts put together. The page's data names the video.
 ExtractResult videoResult(const QString& html, const QUrl& page) {
-    const qsizetype details = html.indexOf(QLatin1String("\"videoDetails\":{"));
-    // Quotes inside a value are escaped, so this matches names only.
-    const auto value = [&html, details](QLatin1String name) {
-        const qsizetype at = html.indexOf(QLatin1Char('"') + name + QLatin1String("\":\""), details);
-        if (details < 0 || at < 0) return QString();
-        const qsizetype from = at + name.size() + 3;
-        qsizetype end = from + 1;
-        while (end < html.size() && html[end] != u'"') end += html[end] == u'\\' ? 2 : 1;
-        if (end >= html.size()) return QString();
-        return QJsonDocument::fromJson('[' + QStringView(html).sliced(from, end + 1 - from).toUtf8() + ']').array().at(0).toString();
-    };
+    const qsizetype at = html.indexOf(QLatin1String("\"videoDetails\":{"));
+    if (at < 0) return failure(QStringLiteral("YouTube did not describe the video"));
+    // The rest of the page follows the data. The parser says where.
+    QByteArray json = QStringView(html).sliced(html.indexOf(u'{', at)).toUtf8();
+    QJsonParseError end;
+    QJsonDocument::fromJson(json, &end);
+    if (end.error == QJsonParseError::GarbageAtEnd) json.truncate(end.offset);
+    const QJsonObject details = QJsonDocument::fromJson(json).object();
     ExtractResult r;
-    r.title = value(QLatin1String("title"));
+    r.title = details.value("title").toString();
     if (r.title.isEmpty()) return failure(QStringLiteral("YouTube did not describe the video"));
     r.ok = true;
-    r.byline = value(QLatin1String("author"));
+    r.byline = details.value("author").toString();
     // Many videos have no description. Their link is the text then, as on a saved link without a page.
-    const QString text = value(QLatin1String("shortDescription")).trimmed();
+    const QString text = details.value("shortDescription").toString().trimmed();
     r.contentHtml = QStringLiteral("<p>") + HtmlText::linkedTextToHtml(text.isEmpty() ? page.toString() : text) + QStringLiteral("</p>");
     return r;
 }

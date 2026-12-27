@@ -136,7 +136,8 @@ private slots:
         const auto quiet = run(ex, QUrl("https://youtu.be/bbbbbbbbbbb"));
         QVERIFY(quiet && quiet->ok);
         QCOMPARE(quiet->contentHtml, "<p><a href=\"https://www.youtube.com/watch?v=bbbbbbbbbbb\">https://www.youtube.com/watch?v=bbbbbbbbbbb</a></p>");
-        for (const QByteArray& page : {QByteArray("<title>Before you continue to YouTube</title>" + prose()), QByteArray("\"videoDetails\":{\"title\":\"cut \\")}) {
+        for (const QByteArray& page : {QByteArray("<title>Before you continue to YouTube</title>" + prose()), QByteArray("\"videoDetails\":{\"title\":\"cut \\"),
+                                       QByteArray("\"videoDetails\":{},\"other\":{\"title\":\"Before you continue\"}")}) {
             srv.routeStatic("/watch", 200, page, {{"Content-Type", "text/html"}});
             const auto result = run(ex, QUrl("https://youtu.be/bbbbbbbbbbb"));
             QVERIFY(result && !result->ok);

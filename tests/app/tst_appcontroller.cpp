@@ -3972,6 +3972,18 @@ private slots:
         e.c.requestReader(bare);
         QTRY_COMPARE(ready.count(), 3);
         QCOMPARE(e.extractor.calls, 1);
+        // Nor is a picture or a player alone a description.
+        int calls = 1;
+        for (const char* only : {"<p><img src=\"https://i2.ytimg.com/vi/ccccccccccc/hqdefault.jpg\"></p>",
+                                 "<iframe src=\"https://www.youtube-nocookie.com/embed/ccccccccccc\"></iframe>"}) {
+            a.guid = only; a.url = "https://www.youtube.com/watch?v=ccccccccccc"; a.contentHtml = only;
+            const qint64 video = e.store.insertRemoteArticle(a);
+            QVERIFY(!e.c.hasReaderHtml(video));
+            e.c.requestReader(video);
+            QTRY_COMPARE(ready.count(), 3 + calls);
+            QCOMPARE(e.extractor.calls, ++calls);
+            QCOMPARE(e.c.articleContent(video, true).value("body").toString(), e.extractor.result.contentHtml);
+        }
         // A saved link has only what its page gave.
         const qint64 saved = e.store.saveReadLater(e.store.feeds(e.store.accountByKind("readlater")->id)[0].id, a.url, 1);
         QVERIFY(!e.c.hasReaderHtml(saved));
@@ -6475,6 +6487,17 @@ private slots:
         });
         QCOMPARE(fetched, 1);
         QVERIFY(server.writes.isEmpty());
+        // Not for a video: the server would keep whatever its page says, even a cookie notice.
+        ArticleRecord video;
+        video.feedId = e.store.article(id)->feedId; video.remoteId = video.guid = "99"; video.title = "v"; video.url = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+        const auto videoId = e.store.insertRemoteArticle(video);
+        const auto sent = server.requests.size();
+        const int extracted = e.extractor.calls;
+        e.c.requestReader(itemKey(videoId));
+        QTRY_COMPARE(ready.size(), 2);
+        QCOMPARE(e.store.article(videoId)->readerHtml, "<p>Local copy</p>");
+        QCOMPARE(e.extractor.calls, extracted + 1);
+        QCOMPARE(server.requests.size(), sent);
         // When both fail, the local extractor's reason is shown.
         const auto other = e.store.articleByRemoteId(a.id, "22")->id;
         server.fullTextStatus = 500;
