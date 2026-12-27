@@ -1026,6 +1026,27 @@ private slots:
         QVERIFY(again.isStarred);
         QCOMPARE(again.bodyText, "body");
     }
+    void contentThatArrivesLaterKeepsTheFlags() {
+        // A video stored before Rill read its description gets one at the next fetch.
+        Store s; QVERIFY(s.open(":memory:"));
+        auto f = makeFixture(&s);
+        QCOMPARE(s.upsertArticles(f.feedA, {item("v1", "Video", 1, "")}, 1000).inserted, 1);
+        const auto id = s.articles({ViewKind::Feed, f.feedA})[0].id;
+        s.setRead(id, true);
+        s.setStarred(id, true);
+        auto described = item("v1", "Video", 1, "<p>Couchette</p>");
+        described.summary = "Couchette";
+        const auto result = s.upsertArticles(f.feedA, {described}, 2000);
+        QCOMPARE(result.inserted, 0);
+        QCOMPARE(result.updated, 1);
+        const auto again = *s.article(id);
+        QCOMPARE(again.contentHtml, "<p>Couchette</p>");
+        QCOMPARE(again.summary, "Couchette");
+        QCOMPARE(again.bodyText, "Couchette");
+        QVERIFY(again.isRead);
+        QVERIFY(again.isStarred);
+        QCOMPARE(s.upsertArticles(f.feedA, {described}, 3000).updated, 0);
+    }
     void missingDateUsesFetchedAt() {
         Store s; QVERIFY(s.open(":memory:"));
         auto f = makeFixture(&s);

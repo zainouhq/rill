@@ -20,6 +20,7 @@ const QString kAtomNs = QStringLiteral("http://www.w3.org/2005/Atom");
 const QString kAtom03Ns = QStringLiteral("http://purl.org/atom/ns#");
 const QString kContentNs = QStringLiteral("http://purl.org/rss/1.0/modules/content/");
 const QString kDcNs = QStringLiteral("http://purl.org/dc/elements/1.1/");
+const QString kMediaNs = QStringLiteral("http://search.yahoo.com/mrss/");
 const QString kRss1Ns = QStringLiteral("http://purl.org/rss/1.0/");
 const QString kXmlNs = QStringLiteral("http://www.w3.org/XML/1998/namespace");
 
@@ -41,6 +42,12 @@ bool isRss2(const QXmlStreamReader& r, const char* name, const QString& rootNs) 
 // common case), or with no namespace when it isn't.
 bool isRdf(const QXmlStreamReader& r, const char* name) {
     return (r.namespaceUri().isEmpty() || r.namespaceUri() == kRss1Ns) && r.name() == QLatin1String(name);
+}
+
+// Some feeds leave out the namespace's closing slash.
+bool isMedia(const QXmlStreamReader& r, const char* name) {
+    const auto ns = r.namespaceUri();
+    return (ns == kMediaNs || ns == QStringView(kMediaNs).chopped(1)) && r.name() == QLatin1String(name);
 }
 
 // The base URL in effect for the current element: its xml:base resolved against the inherited one.
@@ -86,12 +93,81 @@ QString textToHtml(const QString& text) {
     return text.toHtmlEscaped().replace(QLatin1String("\r\n"), QLatin1String("\n")).replace('\n', QLatin1String("<br>"));
 }
 
+// Escapes plain text and turns the web addresses in it into links.
+QString linkedTextToHtml(const QString& text) {
+    static const QRegularExpression address(R"((?<![a-z0-9])https?://[^\s<>"]+)",
+        QRegularExpression::CaseInsensitiveOption | QRegularExpression::UseUnicodePropertiesOption);
+    static const QString punctuation = QStringLiteral(".,;:!?'\u2019\u201d\u00bb\u3001\u3002\u300d\uff09");
+    static const QString opening = QStringLiteral("([{"), closing = QStringLiteral(")]}");
+    QString out;
+    qsizetype done = 0;
+    for (auto matches = address.globalMatch(text); matches.hasNext();) {
+        const auto m = matches.next();
+        QStringView link = m.capturedView();
+        qsizetype unmatched[3];       // closing brackets the address itself didn't open
+        for (int i = 0; i < 3; ++i) unmatched[i] = link.count(closing[i]) - link.count(opening[i]);
+        while (!link.isEmpty()) {
+            const qsizetype bracket = closing.indexOf(link.back());
+            if (bracket >= 0 ? unmatched[bracket]-- <= 0 : !punctuation.contains(link.back())) break;
+            link.chop(1);
+        }
+        const QUrl url(link.toString());
+        if (!isWebUrl(url)) continue;
+        const QString shown = link.toString().toHtmlEscaped();
+        out += textToHtml(text.mid(done, m.capturedStart() - done));
+        out += QStringLiteral("<a href=\"") + shown + QStringLiteral("\">") + shown + QStringLiteral("</a>");
+        done = m.capturedStart() + link.size();
+    }
+    return out + textToHtml(text.mid(done));
+}
+
+// Media RSS: what a video or picture feed says about an entry instead of giving it content.
+struct Media {
+    QString thumbnail, image, description;     // the first of each; description is HTML
+
+    QString html() const {
+        const QString picture = thumbnail.isEmpty() ? image : thumbnail;
+        return (picture.isEmpty() ? QString() : QStringLiteral("<p><img src=\"") + picture.toHtmlEscaped() + QStringLiteral("\"></p>"))
+            + description;
+    }
+};
+// Reads the current element if it is a Media RSS one, and skips it otherwise. Thumbnails and
+// descriptions may be nested in groups and contents. A loop, so that no feed can nest them deep
+// enough to exhaust the stack.
+void readMedia(QXmlStreamReader& r, Media& media, const QUrl& parentBase) {
+    const auto picture = [&r, &parentBase] {
+        const QString link = r.attributes().value("url").toString().trimmed();
+        const QUrl url = baseOf(r, parentBase).resolved(QUrl(link));
+        return !link.isEmpty() && isWebUrl(url) ? url.toString(QUrl::FullyEncoded) : QString();
+    };
+    int depth = 0;
+    do {
+        if (r.isEndElement()) { --depth; continue; }
+        if (!r.isStartElement()) continue;
+        if (isMedia(r, "group")) ++depth;
+        else if (isMedia(r, "content")) {
+            const auto attrs = r.attributes();
+            if (media.image.isEmpty() && (attrs.value("medium") == u"image" || attrs.value("type").startsWith(u"image/"))) media.image = picture();
+            ++depth;
+        } else if (isMedia(r, "thumbnail")) {
+            if (media.thumbnail.isEmpty()) media.thumbnail = picture();
+            r.skipCurrentElement();
+        } else if (isMedia(r, "description")) {
+            const bool html = r.attributes().value("type") == u"html";
+            const QString text = textOf(r);
+            if (media.description.isEmpty() && !text.isEmpty())
+                media.description = html ? text : QStringLiteral("<p>") + linkedTextToHtml(text) + QStringLiteral("</p>");
+        } else r.skipCurrentElement();
+    } while (depth > 0 && r.readNext() != QXmlStreamReader::Invalid);
+}
+
 // `rdf` selects which bare-name matcher applies to this item: RSS 2.0 items accept the empty
 // namespace or the document's root namespace (`rss2Ns`, unused when rdf is true), RDF/RSS 1.0
 // items accept the RSS 1.0 namespace too (see isRss2/isRdf above).
 void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString& rss2Ns, const QUrl& parentBase) {
     const QUrl base = baseOf(r, parentBase);
     QString description, encoded, date;
+    Media media;
     bool guidIsPermaLink = true;
     const auto bare = [rdf, &rss2Ns](const QXmlStreamReader& reader, const char* name) {
         return rdf ? isRdf(reader, name) : isRss2(reader, name, rss2Ns);
@@ -109,11 +185,12 @@ void parseRssItem(QXmlStreamReader& r, ParsedItem& item, bool rdf, const QString
         else if (bare(r, "description")) description = textOf(r);
         else if (bare(r, "author")) { const QString author = textOf(r); if (item.author.isEmpty()) item.author = author; }
         else if (bare(r, "pubDate")) date = textOf(r);
-        else r.skipCurrentElement();
+        else readMedia(r, media, base);
     }
     // A guid is a permalink unless it says otherwise; it is the only link some feeds give.
     if (item.url.isEmpty() && guidIsPermaLink && isWebUrl(QUrl(item.guid))) item.url = item.guid;
     item.contentHtml = encoded.isEmpty() ? description : encoded;
+    if (item.contentHtml.isEmpty()) item.contentHtml = media.html();
     item.publishedAt = FeedParser::parseDate(date);
 }
 
@@ -194,6 +271,7 @@ void atomLink(QXmlStreamReader& r, const QUrl& base, QString& url) {
 void parseAtomEntry(QXmlStreamReader& r, ParsedItem& item, const QString& ns, const QUrl& parentBase) {
     const QUrl base = baseOf(r, parentBase);
     QString published, updated, summary, content;
+    Media media;
     while (r.readNextStartElement()) {
         if (isNs(r, ns, "id")) item.guid = textOf(r);
         else if (isNs(r, ns, "title")) item.title = atomTitle(r);
@@ -203,9 +281,10 @@ void parseAtomEntry(QXmlStreamReader& r, ParsedItem& item, const QString& ns, co
         else if (isNs(r, ns, "author")) { const QString name = atomAuthor(r, ns); if (item.author.isEmpty()) item.author = name; }
         else if (isNs(r, ns, "summary")) summary = atomHtml(r);
         else if (isNs(r, ns, "content")) content = atomHtml(r);
-        else r.skipCurrentElement();
+        else readMedia(r, media, base);
     }
     item.contentHtml = content.isEmpty() ? summary : content;
+    if (item.contentHtml.isEmpty()) item.contentHtml = media.html();
     item.publishedAt = FeedParser::parseDate(published.isEmpty() ? updated : published);
 }
 
