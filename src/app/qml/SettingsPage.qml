@@ -50,6 +50,7 @@ FocusScope {
         // Join a background check to request its result, but leave an existing offer intact.
         if (!["available", "downloading", "ready"].includes(updates.status)) updates.check()
         jumpTo(general, updateAction.enabled ? updateAction : updateRow)
+        Style.reveal(content, updateRow)   // the result next to the button too
     }
     function revealAccount(id) {
         if (!open || !enabled) return
