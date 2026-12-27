@@ -1360,10 +1360,12 @@ TestCase {
             App.settings.reduceMotion = motion
         }
     }
-    // The empty article is the only stop of a narrow window, so Tab moves nothing there.
-    function test_tabWithOneStop() {
+    // The empty article is the only stop of a narrow window, so Tab moves nothing there. The Mac header adds its buttons.
+    function test_tabWithOneStop_data() { return [{tag: "omarchy"}, {tag: "windows"}] }
+    function test_tabWithOneStop(data) {
         const motion = App.settings.reduceMotion, compact = App.settings.compactList
         try {
+            desktopProfile = data.tag
             App.settings.reduceMotion = true
             App.settings.compactList = true
             const win = makeWin(480, true)
@@ -1372,6 +1374,7 @@ TestCase {
             keyClick(Qt.Key_Right)
             verify(view.activeFocus)
             compare(line.opacity, 1)
+            compare(win.tabGroups().length, 1)
             mouseClick(win.contentItem, 200, win.contentItem.height - 5)      // the status bar takes no focus
             verify(view.activeFocus)
             compare(line.opacity, 0)
@@ -1382,6 +1385,7 @@ TestCase {
         } finally {
             App.settings.reduceMotion = motion
             App.settings.compactList = compact
+            desktopProfile = ""
         }
     }
     function test_tabSkipsAnEmptyPage_data() { return [{tag: "omarchy"}, {tag: "macos"}, {tag: "windows"}] }
