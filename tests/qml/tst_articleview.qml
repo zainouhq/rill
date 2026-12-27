@@ -1237,6 +1237,7 @@ Item {
             open(fixture("Huge", "<p>" + "x".repeat(2200000) + "</p>", "https://example.test/huge"))
             tryVerify(() => view.loadFailed, 5000)
             verify(!web().visible)    // Chromium still holds the previous story underneath
+            tryVerify(() => appJs("document.body.childElementCount") === 0)       // emptied, so nothing in it plays on
             verify(!view.scrollTarget())
             verify(find(view, o => o.visible && typeof o.text === "string" && o.text.includes("too large to display")))
             open(valid)

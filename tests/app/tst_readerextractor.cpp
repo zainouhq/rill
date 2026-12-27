@@ -132,11 +132,14 @@ private slots:
         QCOMPARE(srv.requests.size(), 2);
         for (const auto& request : std::as_const(srv.requests)) QVERIFY(!request.headers.contains("cookie") && !request.headers.contains("Cookie"));
 
+        srv.routeStatic("/watch", 200, "\"videoDetails\":{\"title\":\"Quiet\",\"shortDescription\":\"\"}", {{"Content-Type", "text/html"}});
+        const auto quiet = run(ex, QUrl("https://youtu.be/bbbbbbbbbbb"));
+        QVERIFY(quiet && quiet->ok);
+        QCOMPARE(quiet->contentHtml, "<p><a href=\"https://www.youtube.com/watch?v=bbbbbbbbbbb\">https://www.youtube.com/watch?v=bbbbbbbbbbb</a></p>");
         for (const QByteArray& page : {QByteArray("<title>Before you continue to YouTube</title>" + prose()), QByteArray("\"videoDetails\":{\"title\":\"cut \\")}) {
             srv.routeStatic("/watch", 200, page, {{"Content-Type", "text/html"}});
             const auto result = run(ex, QUrl("https://youtu.be/bbbbbbbbbbb"));
-            QVERIFY(result);
-            QVERIFY(result->contentHtml.isEmpty());
+            QVERIFY(result && !result->ok);
         }
     }
     void reportsHttpFailure() {

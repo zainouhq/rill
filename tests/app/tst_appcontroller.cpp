@@ -3966,8 +3966,11 @@ private slots:
         a.guid = "bare"; a.url = "https://www.youtube.com/watch?v=bbbbbbbbbbb"; a.contentHtml.clear();
         const qint64 bare = e.store.insertRemoteArticle(a);
         QVERIFY(!e.c.hasReaderHtml(bare));
-        e.c.requestReader(bare);
+        e.c.requestReader(bare, true);          // but not by a feed that opens in Reader View by itself
         QTRY_COMPARE(ready.count(), 2);
+        QCOMPARE(e.extractor.calls, 0);
+        e.c.requestReader(bare);
+        QTRY_COMPARE(ready.count(), 3);
         QCOMPARE(e.extractor.calls, 1);
         // A saved link has only what its page gave.
         const qint64 saved = e.store.saveReadLater(e.store.feeds(e.store.accountByKind("readlater")->id)[0].id, a.url, 1);

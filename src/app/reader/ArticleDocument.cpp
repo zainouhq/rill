@@ -541,12 +541,16 @@ private:
     }
 };
 
-// What the <iframe> elements of an article need or say.
 struct Embeds {
     QUrl base;
-    QSet<QString> rules;      // their proportions, in CSS
-    QSet<QString> videos;     // the YouTube videos they play
+    YouTubeVideo video;       // the one Rill shows a player for: the article's own players of it are left out
+    QSet<QString> rules;      // the proportions of the others, in CSS
 };
+
+bool plays(const Attributes& iframe, const Embeds& embeds) {
+    const QUrl url = embeds.base.resolved(QUrl(attribute(iframe, u"src").trimmed()));
+    return embeds.video && url.path().startsWith(u"/embed/") && youtubeVideo(url).id == embeds.video.id;
+}
 
 // Qt 6.9 WebEngine cannot use typed CSS attr() values in aspect-ratio. Keep
 // author styles and percentage heights intact. Only digits can enter the CSS.
@@ -613,9 +617,8 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             if (closing && name == u"picture") picture = NoPicture;
             if (embeds && !closing && name == u"iframe") {
                 const Attributes attrs = attributes(tag, k);
+                if (opensText && plays(attrs, *embeds)) { i = textEnd; continue; }
                 addEmbedRatio(attrs, embeds->rules);
-                if (!markup.inInertTemplate())
-                    if (const auto video = youtubeVideo(embeds->base.resolved(QUrl(attribute(attrs, u"src").trimmed())))) embeds->videos.insert(video.id);
             }
             if (images && !closing && !markup.inInertTemplate()) {
                 if (name == u"img") {
@@ -762,11 +765,11 @@ QString withoutPicture(const QString& html, const YouTubeVideo& video) {
 
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const ImageSources local{baseUrl, opt.localImage, opt.shownCopies};
-    Embeds embeds{baseUrl, {}, {}};
+    const YouTubeVideo video = opt.remoteImages || opt.loadImagesOnce ? youtubeVideo(baseUrl) : YouTubeVideo();
+    Embeds embeds{baseUrl, video, {}};
     QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embeds);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
-    const YouTubeVideo video = opt.remoteImages || opt.loadImagesOnce ? youtubeVideo(baseUrl) : YouTubeVideo();
-    if (video && !embeds.videos.contains(video.id)) body = playerHtml(video) + withoutPicture(body, video);
+    if (video) body = playerHtml(video) + withoutPicture(body, video);
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
@@ -786,7 +789,7 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
 img:not([src^="data:" i]):not([alt=""]) { min-height: 1.5em; min-width: 4em; outline: 1px dashed currentColor; }
 img:not([alt])::after { content: "Image blocked"; }
 )CSS"_s;
-        if (video) policy += u"; frame-src https://www.youtube-nocookie.com https://www.youtube.com"_s;
+        if (video) policy += u"; frame-src https://www.youtube-nocookie.com/embed/"_s + video.id;
     }
     return QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">"
                           "<meta http-equiv=\"Content-Security-Policy\" content=\"%4\">%5"

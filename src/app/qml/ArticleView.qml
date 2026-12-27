@@ -823,7 +823,12 @@ Rectangle {
                 // same URL. Show the error without consuming the next render's
                 // position, measurements or highlights. Only its marker can settle it.
                 pane.loadFailed = change.status === WebEngineView.LoadFailedStatus && !!pane.settling
-                if (pane.loadFailed) snapshotFade.restart()
+                if (pane.loadFailed) {
+                    snapshotFade.restart()
+                    // The previous article is still there, hidden, and could play on.
+                    web.runJavaScript("(d => { const m = document.querySelector('head meta[name=\"rill-document\"]');"
+                        + "if (m && Number(m.content) < d) document.body.replaceChildren() })(" + pane.settling.document + ")", WebEngineScript.ApplicationWorld)
+                }
                 else pane.resumeSettlement()
             }
         }

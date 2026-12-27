@@ -1946,6 +1946,11 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     const auto a = m_store.article(id);
     if (!a) { emit readerFailed(itemKey(id), "unknown article"); return; }
     if (!readerText(*a).isEmpty()) { emit readerReady(itemKey(id)); return; }
+    // The player is what the feed's default shows of a video. Only asking for Reader View asks YouTube.
+    if (automatic && youtubeVideo(QUrl(a->url))) {
+        QTimer::singleShot(0, this, [this, id] { emit readerReady(itemKey(id)); });
+        return;
+    }
     if (m_readerPending.contains(id)) {
         if (!automatic) m_readerPending[id] = true;
         return;

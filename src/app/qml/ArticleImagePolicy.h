@@ -38,7 +38,7 @@ private:
     enum Policy { Blocked, ImagesOnly, ImagesAndPlayer, Automatic };
     // The player's page, and whatever that page loads.
     static bool isPlayer(const QUrl& url) {
-        return url.scheme() == u"https" && (url.host() == u"www.youtube-nocookie.com" || url.host() == u"www.youtube.com");
+        return url.scheme() == u"https" && url.host() == u"www.youtube-nocookie.com";
     }
     struct Guard : QWebEngineUrlRequestInterceptor {
         using QWebEngineUrlRequestInterceptor::QWebEngineUrlRequestInterceptor;

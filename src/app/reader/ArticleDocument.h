@@ -43,8 +43,8 @@ QString bionicHtml(const QString& html);
 // resolves in any case, except for a YouTube video: YouTube refuses to play one in a page of its own site, and
 // wants to be told which application shows it.
 QUrl documentUrl(const QUrl& baseUrl);
-// An article that links to a YouTube video starts with its player, unless the body already has it. Without
-// remote images it does so only once they are allowed for this article.
+// An article that links to a YouTube video starts with its player, in place of any the body has: a feed's own
+// could start by itself. Without remote images it does so only once they are allowed for this article.
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt);
 
 // ---- highlights ----------------------------------------------------------------------------
