@@ -457,6 +457,36 @@ second line</summary></entry>
         QVERIFY(r.feed.items[2].url.isEmpty());
         QCOMPARE(r.feed.items[3].url, "https://example.com/d");
     }
+    void hugeBaseIsNotCopiedIntoEveryLink_data() {
+        QTest::addColumn<QString>("xml");
+        QTest::newRow("rss") << "<rss xml:base='%1'><channel><item><title>A</title><link>a</link></item></channel></rss>";
+        QTest::newRow("rss item") << "<rss xml:base='%1'><channel><item xml:base='./'><title>A</title><link>a</link></item></channel></rss>";
+        QTest::newRow("rdf") << "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' xmlns='http://purl.org/rss/1.0/' xml:base='%1'>"
+                                "<channel/><item><title>A</title><link>a</link></item></rdf:RDF>";
+        QTest::newRow("atom") << "<feed xmlns='http://www.w3.org/2005/Atom' xml:base='%1'><entry><title>A</title><link href='a'/></entry></feed>";
+    }
+    void hugeBaseIsNotCopiedIntoEveryLink() {
+        QFETCH(QString, xml);
+        const auto link = [&xml](const QString& base, const QUrl& feedUrl = QUrl("https://e.com/feed")) {
+            const auto r = FeedParser::parse(xml.arg(base).toUtf8(), feedUrl);
+            return r.ok && r.feed.items.size() == 1 ? r.feed.items[0].url : r.error;
+        };
+        const QString huge(5000, 'a');
+        // Links find stored articles, so a base that is only long in parts they don't use still counts.
+        QCOMPARE(link("https://p.example/blog/?key=" + huge), "https://p.example/blog/a");
+        QCOMPARE(link("https://p.example/blog/#" + huge), "https://p.example/blog/a");
+        QCOMPARE(link("https://p.example/story?id=12#" + huge), "https://p.example/a");
+        for (const auto& folder : {QString(3000, 'b'), QString::fromUtf8("鉄道").repeated(150)})
+            QCOMPARE(link("https://p.example/" + folder + "/"), "https://p.example/" + folder + "/a");
+        QCOMPARE(link("https://p.example/" + huge + "/"), "https://e.com/a");
+        const auto part = FeedParser::parse(("<rss xml:base='https://p.example/story?id=12#" + huge + "'><channel><item><title>A</title>"
+            "<link>#part0</link></item></channel></rss>").toUtf8(), QUrl("https://e.com/feed"));
+        QCOMPARE(part.feed.items[0].url, "https://p.example/story?id=12#part0");
+        // The feed's own address can be as long after a redirect.
+        QCOMPARE(link("", QUrl("https://e.com/blog/feed?key=" + huge)), "https://e.com/blog/a");
+        QCOMPARE(link("", QUrl("https://e.com/" + huge + "/feed")), "https://e.com/a");
+        QCOMPARE(link("", QUrl("https://" + huge + "@e.com/feed")), "");
+    }
     void xmlBaseResolvesLinks() {
         const auto atom = FeedParser::parse(R"(<feed xmlns='http://www.w3.org/2005/Atom' xml:base='https://example.com/blog/'><title>T</title><link href='./'/>
 <entry><id>1</id><title>A</title><link href='posts/a'/></entry>
