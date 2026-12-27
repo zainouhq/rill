@@ -44,6 +44,11 @@ ApplicationWindow {
     // Moving between panes with the keys shows a line on one where no selected row says that they work there.
     // A press puts it away.
     property bool paneLine: false
+    function moveByKey(move) {
+        const before = activeFocusItem
+        move()
+        if (activeFocusItem !== before) paneLine = true
+    }
     property var currentArticleId: 0
     property int paneBeforeWebsite: -1                         // focused when the Website default took focus
     property alias confirmDialog: confirm
@@ -148,7 +153,6 @@ ApplicationWindow {
     }
     function closeBrowser() { articleView.closeBrowser(); ensureFocusVisible(2) }
     function moveFocus(step) {
-        paneLine = true
         // While the web page is open, Left only closes it (focus back to the list).
         if (step < 0 && browserOpen) { closeBrowser(); return }
         if (step > 0 && focusedPane === 2 && !currentArticleId && articleList.emptyKind) return
@@ -776,8 +780,8 @@ ApplicationWindow {
     readonly property bool readerEnabled: !welcome && !modal && !menuOpen
     readonly property bool keysEnabled: readerEnabled && !typing
     readonly property bool arrowsEnabled: keysEnabled
-    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: if (!win.stepInGroup(-1)) win.moveFocus(-1) }
-    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: if (!win.stepInGroup(1)) win.moveFocus(1) }
+    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(-1) || win.moveFocus(-1)) }
+    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(1) || win.moveFocus(1)) }
     // The page keeps Tab for its links. Platforms differ in how they report Shift+Tab.
     readonly property bool tabEnabled: readerEnabled && !articleView.webFocused
     Shortcut { sequences: ["Tab"]; enabled: win.tabEnabled; onActivated: win.focusStep(1) }
@@ -785,15 +789,15 @@ ApplicationWindow {
                onActivated: win.focusStep(-1); onActivatedAmbiguously: win.focusStep(-1) }
     Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
     Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
-    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: { win.paneLine = true; win.toggleAccounts() } }
-    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: { win.paneLine = true; win.toggleSidebar() } }
+    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }
+    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleSidebar) }
     Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
     Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     // From the list (any mode) it goes to the rendered article, as Right would without the web page.
     Shortcut { autoRepeat: false; sequences: ["Return", "Enter"]
                enabled: win.keysEnabled && ((win.mode !== 3 && win.focusedPane <= 1) || (win.focusedPane === 2 && articleView.articleId > 0))
-               onActivated: { win.paneLine = true; win.ensureFocusVisible(win.focusedPane + 1) } }
+               onActivated: win.moveByKey(() => win.ensureFocusVisible(win.focusedPane + 1)) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
