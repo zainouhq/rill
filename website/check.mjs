@@ -14,8 +14,8 @@ const fetchFrom = (path, options) => fetch(new URL(path, live), { signal: AbortS
 async function checkFiles() {
   const own = 'https://rill.zainou.com/'
   const needed = new Set(['font-licenses.txt'])
-  for (const text of [html, read('site.css').toString()])
-    for (const [, path] of text.matchAll(/(?:(?:src|href|content)="|url\()((?:https:|\w)[^")#]*\.\w+)["#)]/g))
+  for (const text of [html, read('404.html').toString(), read('site.css').toString()])
+    for (const [, path] of text.matchAll(/(?:(?:src|srcset|href|content)="|url\()\/?((?:https:|\w)[^")#]*\.\w+)["#)]/g))
       if (path.startsWith(own)) needed.add(path.slice(own.length))
       else if (!path.includes(':')) needed.add(path)
   // page.js puts these together from a view and the name of a theme.
@@ -40,6 +40,7 @@ async function checkLive() {
   }))
   const unknown = await fetchFrom('no-such-page')
   if (unknown.status !== 404) problems.push(`no-such-page returned ${unknown.status} instead of 404`)
+  if (!Buffer.from(await unknown.arrayBuffer()).equals(read('404.html'))) problems.push('no-such-page does not show 404.html')
   return problems.filter(Boolean)
 }
 

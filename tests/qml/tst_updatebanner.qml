@@ -143,6 +143,22 @@ Item {
                 compare(action.activeFocus, status !== "downloading")
                 compare(updates.calls, ["check", "check"])
             }
+
+            // The whole row shows, even where its button alone already fits.
+            settings.showSync()
+            win.checkForUpdates()
+            win.minimumHeight = 0
+            const fits = row.mapToItem(content.contentItem, 0, row.height).y - 2
+            win.height += fits - content.height
+            tryCompare(content, "height", fits)
+            settings.showSync()
+            win.checkForUpdates()
+            tryVerify(inView)
+            const height = row.height
+            updates.become("available", "1.0.1 " + "with a long name ".repeat(8))
+            tryVerify(() => row.height > height)
+            tryVerify(inView)
+            compare(updates.calls, ["check", "check"])
             keyClick(Qt.Key_Escape)
             verify(!settings.open)
         }
