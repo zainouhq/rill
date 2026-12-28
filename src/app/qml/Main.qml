@@ -34,7 +34,7 @@ ApplicationWindow {
     }
 
     // ---- state ----------------------------------------------------------------
-    readonly property int mode: Style.modeFor(width)           // 3 panes, 2 overlay, 1 stack
+    readonly property int mode: Style.modeFor(panes.span)      // 3 panes, 2 overlay, 1 stack
     property bool accountsVisible: false                     // shown on Left from the sidebar, not persisted
     property bool sidebarCollapsed: App.settings.sidebarCollapsed
     property bool overlayOpen: false
@@ -278,6 +278,15 @@ ApplicationWindow {
         anchors.fill: parent
         anchors.bottomMargin: footer.fullWidth ? footer.height : 0
 
+        // The width the panes share, and what the layout follows from. Both change in one step, so that no pane
+        // gets the new width in the old layout. The panes slide when one of them hides or shows, but a resize
+        // moves them at once, also out of a slide: they would trail behind the edge of the window.
+        property int span: win.width
+        property bool resizing: false
+        function follow() { resizing = true; span = win.width; resizing = false }
+        Connections { target: win; function onWidthChanged() { panes.follow() } }
+        Component.onCompleted: follow()
+
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
         // window width: the list gives way first, then the sidebar, then the accounts pane. The
         // overlay (mode 2) keeps its own widths; only the list shares the row with the article there.
@@ -285,17 +294,19 @@ ApplicationWindow {
         // slides to x 0 and keeps its width (listMaxW counts the left panes as if they were there),
         // and the article pane takes the rest.
         readonly property bool leftHidden: win.browserOpen && win.mode === 3
-        readonly property int accountsMaxW: Math.max(Style.accountsMin, width - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
-        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, width - Style.articleMin - Style.listMin - 2 - shownAccountsW)
-        readonly property int listMaxW: Math.max(Style.listMin, width - Style.articleMin - 1 - (win.mode === 3 ? shownAccountsW + shownSidebarW + (shownSidebarW > 0 ? 1 : 0) : 0))
+        readonly property int accountsMaxW: Math.max(Style.accountsMin, span - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
+        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, span - Style.articleMin - Style.listMin - 2 - shownAccountsW)
+        readonly property int listMaxW: Math.max(Style.listMin, span - Style.articleMin - 1 - (win.mode === 3 ? shownAccountsW + shownSidebarW + (shownSidebarW > 0 ? 1 : 0) : 0))
         readonly property int shownAccountsW: !win.accountsVisible ? 0 : Math.min(accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth, win.mode === 3 ? accountsMaxW : Style.accountsMax)
         readonly property int shownSidebarW: win.sidebarCollapsed ? 0 : Math.min(sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth, win.mode === 3 ? sidebarMaxW : Style.sidebarMax)
         readonly property int accountsW: leftHidden ? 0 : shownAccountsW
         readonly property int sidebarW: leftHidden ? 0 : shownSidebarW
         readonly property int listW: Math.min(listSplit.dragging ? listSplit.dragValue : App.settings.listWidth, listMaxW)
-        readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
+        readonly property bool animate: !resizing && !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
 
+        // Both read span whatever the layout: a resize writes every pane's place again, which ends its slide.
         function paneX(i) {
+            if (span <= 0) return 0
             if (win.mode === 3) return i === 0 ? 0 : i === 1 ? accountsW : i === 2 ? accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) : accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) + listW + 1
             if (win.mode === 2) {
                 // Off-screen by the overlay's real width (it ignores the collapsed flag), not sidebarW,
@@ -304,35 +315,40 @@ ApplicationWindow {
                 if (i === 1) return win.overlayOpen ? accountsW : -App.settings.sidebarWidth
                 return i === 2 ? 0 : listW + 1
             }
-            return i < win.stackDepth ? -width / 3 : i === win.stackDepth ? 0 : width
+            return i < win.stackDepth ? -span / 3 : i === win.stackDepth ? 0 : span
         }
         function paneW(i) {
-            if (win.mode === 1) return width
+            if (span <= 0) return 0
+            if (win.mode === 1) return span
             if (i === 0) return accountsW
             if (i === 1) return win.mode === 2 ? App.settings.sidebarWidth : sidebarW
             if (i === 2) return listW
-            return win.mode === 3 ? width - paneX(3) : width - listW - 1
+            return win.mode === 3 ? span - paneX(3) : span - listW - 1
         }
         function paneOpacity(i) { return win.mode === 1 && i < win.stackDepth ? 0.6 : 1 }
+
+        readonly property int slide: win.mode === 1 ? Style.stackPush : Style.paneSlide
+        PanePlace { id: accountsPlace; animate: panes.animate; duration: panes.slide; x: panes.paneX(0); width: panes.paneW(0) }
+        PanePlace { id: sidebarPlace; animate: panes.animate; duration: win.mode === 2 ? Style.overlaySlide : panes.slide; x: panes.paneX(1); width: panes.paneW(1) }
+        PanePlace { id: listPlace; animate: panes.animate; duration: panes.slide; x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2) }
+        PanePlace { id: articlePlace; animate: panes.animate; duration: panes.slide; x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3) }
 
         AccountsPane {
             id: accountsPane
             enabled: panes.exposed.includes(0)
             // Stack mode: z 0 for every pane, so declaration order (accounts < sidebar < list < view)
             // keeps the pane on top of the stack above the ones it was pushed over.
-            x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
+            x: accountsPlace.x; width: accountsPlace.width; height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(0); clip: true
             paneFocused: win.focusedPane === 0
             showLine: win.paneLine
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         Sidebar {
             id: sidebar
             refreshHost: Style.desktop.macOS ? macToolbar.refreshHost : null
             enabled: panes.exposed.includes(1)
-            x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
+            x: sidebarPlace.x; width: sidebarPlace.width; height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
             showLine: win.paneLine
@@ -345,8 +361,6 @@ ApplicationWindow {
             onSettingsRequested: win.toggleSettings()
             onManageRequested: function(kind, itemId, removing, parentId) { editor.begin(kind, itemId, removing, parentId) }
             onTagManageRequested: function(tagId, removing) { tagEditor.begin(tagId, removing) }
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
@@ -357,7 +371,7 @@ ApplicationWindow {
             openArticleId: win.currentArticleId
             enabled: panes.exposed.includes(2)
             onSearchRequested: win.openSearch()
-            x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2)
+            x: listPlace.x; width: listPlace.width
             height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
@@ -369,15 +383,13 @@ ApplicationWindow {
             onArticleActivated: function(id) { win.showArticle(id) }
             onStopped: win.showArticle(0)
             onPopRequested: win.popStack()
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         ArticleView {
             id: articleView
             toolbarHost: Style.desktop.macOS ? macToolbar.articleHost : null
             enabled: panes.exposed.includes(3)
-            x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
+            x: articlePlace.x; width: articlePlace.width
             height: parent.height - (footer.fullWidth ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
@@ -402,8 +414,6 @@ ApplicationWindow {
             onTagsRequested: tagsDlg.begin(articleView.articleId)
             onHighlightsRequested: function(focusId) { highlightsDlg.begin(articleView, focusId) }
             onPopRequested: win.popStack()
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
 

@@ -39,6 +39,7 @@ TestCase {
         if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
         App.settings.sidebarCollapsed = false
         frames.stop()
+        paneFrames.stop()
         TestSeed.clearReadLater()
         readers.closeAll()
     }
@@ -3152,6 +3153,123 @@ TestCase {
         verify(win.popStack()); compare(win.visiblePanes(), [2])
         verify(win.popStack()); compare(win.visiblePanes(), [1])
         verify(!win.popStack()); compare(win.visiblePanes(), [1])   // accounts hidden: already at the bottom of the stack
+    }
+    // What every frame shows of the panes. A pane that trails behind the window ends in the right place too, so
+    // checking it afterwards proves nothing.
+    QtObject {
+        id: paneFrames
+        property var win: null
+        property var recorded: []
+        property Connections sampler: Connections {
+            target: paneFrames.win
+            function onAfterAnimating() { paneFrames.recorded.push(paneFrames.shown()); paneFrames.win.update() }
+        }
+        function shown() {
+            // A window reports a requested size before it has it. The frame has the size of its content.
+            const at = {width: win.contentItem.width, mode: win.mode, depth: win.stackDepth}
+            for (const pane of ["accounts", "sidebar", "list", "view"]) at[pane] = {x: win.parts[pane].x, width: win.parts[pane].width}
+            return at
+        }
+        function start(window) { recorded = []; win = window; win.update(); next(1) }
+        function next(count) { const target = recorded.length + count; tc.tryVerify(() => recorded.length >= target) }
+        function stop() { win = null }
+        // The article ends at the edge of the window and starts where the list ends. A stack shows one pane, all of it.
+        function verifyFilled(frame, what) {
+            const text = what + ": " + JSON.stringify(frame)
+            tc.compare(frame.mode, Style.modeFor(frame.width), text)
+            for (const pane of ["accounts", "sidebar", "list", "view"]) tc.verify(frame[pane].width >= 0, pane + ", " + text)
+            if (frame.mode === 1) {
+                const pane = ["accounts", "sidebar", "list", "view"][frame.depth]
+                tc.compare(frame[pane].x, 0, text)
+                tc.compare(frame[pane].width, frame.width, text)
+                return
+            }
+            tc.compare(frame.view.x + frame.view.width, frame.width, text)
+            tc.compare(frame.list.x + frame.list.width + 1, frame.view.x, text)
+            if (frame.mode === 3) tc.compare(frame.list.x, frame.sidebar.x + frame.sidebar.width + (frame.sidebar.width > 0 ? 1 : 0), text)
+        }
+        // Resizes the window and checks the frames that follow, until any slide would be over.
+        function resize(width) {
+            const first = recorded.length
+            win.width = width
+            tc.wait(Style.paneSlide + 100)
+            next(2)
+            const there = JSON.stringify(shown()), after = recorded.slice(first).filter(at => at.width === width)
+            tc.verify(after.length > 2)
+            verifyFilled(shown(), "in the end")
+            after.forEach((at, i) => tc.compare(JSON.stringify(at), there, "frame " + i + " after the resize"))
+        }
+    }
+    // The panes slide when one of them hides or shows. A resize is no slide: they keep up with the window.
+    function test_panesFollowTheWindowWithoutASlide_data() {
+        return [{tag: "three panes", from: 1400, to: 1700}, {tag: "smaller", from: 1700, to: 1400}, {tag: "list gives way", from: 1400, to: 1100, listWidth: 480},
+                {tag: "overlay", from: 800, to: 900}, {tag: "stack", from: 600, to: 500},
+                {tag: "three panes to overlay", from: 1400, to: 900}, {tag: "overlay to three panes", from: 900, to: 1400},
+                {tag: "three panes to stack", from: 1400, to: 480}, {tag: "stack to three panes", from: 480, to: 1400},
+                {tag: "accounts to stack", from: 1400, to: 480, accounts: true}, {tag: "accounts to overlay", from: 1400, to: 900, accounts: true}]
+    }
+    function test_panesFollowTheWindowWithoutASlide(data) {
+        verify(!Style.reduceMotion)
+        if (data.listWidth) App.settings.listWidth = data.listWidth
+        const win = makeWin(data.from, true)
+        if (data.accounts) { win.accountsVisible = true; win.focusPane(0) }
+        paneFrames.start(win)
+        wait(Style.paneSlide + 100)                             // whatever moved at the start has stopped
+        paneFrames.verifyFilled(paneFrames.shown(), "before")
+        paneFrames.resize(data.to)
+        paneFrames.stop()
+    }
+    // Hiding the sidebar and opening a page slide the panes. A resize meanwhile ends that slide for all of them.
+    function test_resizeDuringASlideEndsIt_data() {
+        return [{tag: "sidebar hides", to: 1500}, {tag: "sidebar shows", hidden: true, to: 1500}, {tag: "website opens", website: true, to: 1500},
+                {tag: "sidebar hides, smaller", to: 1399}, {tag: "sidebar hides, to overlay", to: 900}, {tag: "website opens, to stack", website: true, to: 480}]
+    }
+    function test_resizeDuringASlideEndsIt(data) {
+        const win = makeWin(1400, true)
+        const view = win.parts.view
+        if (data.hidden) win.sidebarCollapsed = true
+        if (data.website) { win.showArticle(App.articles.articleIdAt(0)); tryVerify(() => view.articleId > 0) }
+        paneFrames.start(win)
+        wait(Style.paneSlide + 100)
+        const before = view.x, first = paneFrames.recorded.length
+        if (data.website) win.openBrowser()
+        else win.sidebarCollapsed = !data.hidden
+        const target = data.hidden ? before + 241 : before - 241
+        tryVerify(() => view.x !== before)
+        verify(Math.abs(view.x - before) < 241, "the pane slides: " + view.x)
+        paneFrames.resize(data.to)
+        verify(paneFrames.recorded.slice(first).some(at => at.view.x !== before && at.view.x !== target && at.width === 1400))
+        // The next one slides again.
+        if (win.mode === 3 && !data.website) {
+            const from = view.x, next = paneFrames.recorded.length
+            win.sidebarCollapsed = !win.sidebarCollapsed
+            tryCompare(view, "x", before)
+            verify(paneFrames.recorded.slice(next).some(at => at.view.x > Math.min(from, view.x) && at.view.x < Math.max(from, view.x)))
+        }
+        paneFrames.stop()
+    }
+    // As a dragged edge does it: many small steps, over both changes of the layout and back.
+    function test_dragOfTheWindowEdge_data() {
+        return [{tag: "three panes and overlay", from: 1115, to: 1085}, {tag: "overlay and stack", from: 715, to: 685}, {tag: "all", from: 1400, to: 500, step: 30}]
+    }
+    function test_dragOfTheWindowEdge(data) {
+        const win = makeWin(data.from, true)
+        paneFrames.start(win)
+        wait(Style.paneSlide + 100)
+        const before = JSON.stringify(paneFrames.shown())
+        const drag = function(from, to) {
+            for (let w = from; w !== to; w += Math.sign(to - from) * (data.step || 1)) { win.width = w; paneFrames.next(1) }
+            win.width = to
+            tryCompare(win.contentItem, "width", to)
+            paneFrames.next(2)
+        }
+        const first = paneFrames.recorded.length
+        drag(data.from, data.to)
+        drag(data.to, data.from)
+        verify(new Set(paneFrames.recorded.slice(first).map(at => at.width)).size > 20)
+        paneFrames.recorded.slice(first).forEach((at, i) => paneFrames.verifyFilled(at, "frame " + i))
+        compare(JSON.stringify(paneFrames.shown()), before)
+        paneFrames.stop()
     }
     function test_resizeAcrossBoundaryReflows() {
         const win = makeWin(1400)
