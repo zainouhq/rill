@@ -7,6 +7,7 @@
 <meta name="description" content="Rill is a quiet, keyboard-first RSS reader for Linux and macOS. Follow sites, sync with FreshRSS or Miniflux, and save pages to read offline. Free and open source.">
 <link rel="canonical" href="https://rill.zainou.com/">
 <meta property="og:type" content="website">
+<meta property="og:site_name" content="Rill">
 <meta property="og:url" content="https://rill.zainou.com/">
 <meta property="og:title" content="Rill: every site you follow, in one stream">
 <meta property="og:description" content="A quiet, keyboard-first RSS reader for Linux and macOS.">
@@ -17,6 +18,23 @@
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/svg+xml" href="icon.svg">
 <link rel="stylesheet" href="site.css">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Rill",
+  "description": "A quiet, keyboard-first RSS reader for Linux and macOS.",
+  "url": "https://rill.zainou.com/",
+  "image": "https://rill.zainou.com/share.png",
+  "applicationCategory": "UtilitiesApplication",
+  "operatingSystem": "Linux, macOS",
+  "downloadUrl": "https://downloads.zainou.com/rill/",
+  "license": "https://opensource.org/license/mit",
+  "sameAs": "https://github.com/zainouhq/rill",
+  "offers": { "@type": "Offer", "price": "0", "priceCurrency": "EUR" },
+  "author": { "@type": "Organization", "name": "Zainou", "url": "https://zainou.com/" }
+}
+</script>
 <main class="map">
   <svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
     <g id="old"></g><g id="river"></g><g id="headlines"></g>
@@ -31,15 +49,20 @@
     <h1>Every site you follow, in one stream.</h1>
     <p>Rill is a quiet RSS reader for Linux and macOS, made for the keyboard. The newest story comes first, and the list has an end.</p>
     <div class="go">
-      <button class="pill" data-install><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</button>
+      <a class="pill" data-install href="https://downloads.zainou.com/rill/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</a>
       <div class="controls"><button data-do="j"><kbd>J</kbd> Downstream</button><button data-do="k"><kbd>K</kbd> Back</button></div>
     </div>
-    <p class="hint">Version 0.1.2. Free and open source.</p>
+    <p class="hint">Version 0.1.4. Free and open source.</p>
   </section>
   <div class="band small" aria-hidden="true"><svg viewBox="655 20 700 740"><use href="#old"/><use href="#river"/><use href="#headlines"/></svg><svg class="current" viewBox="655 20 700 740"><use href="#headlines"/></svg></div>
   <section class="app">
     <div class="shot" data-wide="t" data-narrow="s">
-      <a title="Open the full screenshot"><picture><source media="(max-width: 999px)"><img alt="Rill with an article open"></picture></a>
+      <a title="Open the full screenshot" href="screens/t-flexoki-light.webp"><picture>
+        <source media="(max-width: 999px) and (prefers-color-scheme: dark)" srcset="screens/s-jade-horse.webp" width="720" height="1200">
+        <source media="(max-width: 999px)" srcset="screens/s-flexoki-light.webp" width="720" height="1200">
+        <source media="(prefers-color-scheme: dark)" srcset="screens/t-jade-horse.webp">
+        <img alt="Rill with an article open" width="1980" height="1200" src="screens/t-flexoki-light.webp">
+      </picture></a>
       <div class="wears">
         <span>On Omarchy, Rill wears your theme.</span>
         <div role="group" aria-label="Preview an Omarchy theme"></div>
@@ -79,7 +102,12 @@
     <h2>Save it for later.</h2>
     <p>Press <strong>L</strong> on a story, or <strong data-mac="⌘L">Ctrl+L</strong> to paste any address. Rill keeps the text on your computer, so you can read it without a connection.</p>
     <div class="shot" data-wide="r" data-narrow="q">
-      <a title="Open the full screenshot"><picture><source media="(max-width: 999px)" width="720" height="960"><img alt="Read Later in Rill, with a tagged and highlighted article open" width="1440" height="992" loading="lazy"></picture></a>
+      <a title="Open the full screenshot" href="screens/r-flexoki-light.webp"><picture>
+        <source media="(max-width: 999px) and (prefers-color-scheme: dark)" srcset="screens/q-jade-horse.webp" width="720" height="960">
+        <source media="(max-width: 999px)" srcset="screens/q-flexoki-light.webp" width="720" height="960">
+        <source media="(prefers-color-scheme: dark)" srcset="screens/r-jade-horse.webp">
+        <img alt="Read Later in Rill, with a tagged and highlighted article open" width="1440" height="992" loading="lazy" src="screens/r-flexoki-light.webp">
+      </picture></a>
     </div>
     <ul class="facts">
       <li><strong>On your other computers</strong> Sync saved pages, tags, highlights and notes through a WebDAV folder of your own, for example on Nextcloud.</li>
@@ -95,9 +123,9 @@
     <h2>You’re all caught up.</h2>
     <p class="kept" hidden></p>
     <p class="unkept">That’s the end of the stream. The stories you star or save will be here when you want them again.</p>
-    <button class="pill" data-install><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</button>
+    <a class="pill" data-install href="https://downloads.zainou.com/rill/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</a>
     <nav class="links" aria-label="More about Rill">
-      <a href="https://downloads.zainou.com/rill/v0.1.2/#notes">What’s in 0.1.2</a>
+      <a href="https://downloads.zainou.com/rill/v0.1.4/#notes">What’s in 0.1.4</a>
       <a href="https://git.zainou.com/peter/rill/src/branch/master/docs/using-rill.md">Guide</a>
       <a href="https://git.zainou.com/peter/rill">Source</a>
       <a href="https://github.com/zainouhq/rill/issues">Report a problem</a>
@@ -114,17 +142,17 @@
   </dialog>
 <dialog class="install" aria-label="Get Rill">
     <form method="dialog"><button aria-label="Close">×</button></form>
-    <h2>Get Rill 0.1.2</h2>
+    <h2>Get Rill 0.1.4</h2>
     <section>
       <h3>Linux</h3>
-      <a class="pill" href="https://downloads.zainou.com/rill/v0.1.2/Rill-0.1.2-x86_64.AppImage">AppImage <small>152 MB</small></a>
+      <a class="pill" href="https://downloads.zainou.com/rill/v0.1.4/Rill-0.1.4-x86_64.AppImage">AppImage <small>152 MB</small></a>
       <p>For Omarchy and other x86-64 systems with glibc 2.39 or newer, as in Ubuntu 24.04. Make the file executable and open it. It updates itself.</p>
     </section>
     <section data-system="mac">
       <h3>macOS</h3>
       <div class="pills">
-        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.2/Rill-0.1.2-macos-arm64.dmg">Apple silicon <small>88 MB</small></a>
-        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.2/Rill-0.1.2-macos-x86_64.dmg">Intel <small>116 MB</small></a>
+        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.4/Rill-0.1.4-macos-arm64.dmg">Apple silicon <small>87 MB</small></a>
+        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.4/Rill-0.1.4-macos-x86_64.dmg">Intel <small>113 MB</small></a>
       </div>
       <p>For macOS 14.4 or newer. A chip named M1 or later is Apple silicon. Drag Rill into Applications. It updates itself.</p>
     </section>

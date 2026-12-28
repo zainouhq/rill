@@ -1,6 +1,8 @@
 # Changes in Rill
 
-## 0.1.3
+## 0.1.4
+
+Version 0.1.3 was tagged but never offered for download. Its changes are here.
 
 - **YouTube videos with their picture and description.** A video in a channel's feed opens with its picture, the whole description and working links. So do entries of other feeds that carry only a picture and a description. Videos you already have are filled in when their channel next publishes something, as long as they are still in its feed.
 - **More in the Mac menu.** The Rill menu now has About Rill, Check for Updates and Settings (`⌘,`).
