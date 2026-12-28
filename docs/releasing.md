@@ -93,7 +93,7 @@ to the public `zainouhq/rill-bar` on GitHub, which people install from. Never co
 Forgejo stops the publishing, and the mirror overwrites one on GitHub. Raise `version` in the plugin's `manifest.json`
 with each change people should get. `tests/scripts/tst_mirror_bar.sh` rehearses the publishing offline.
 
-The workflow fails when GitHub does not have the new version after three minutes. The push mirror's settings show its last
+The workflow fails when GitHub does not have the new version after about three minutes. The push mirror's settings show its last
 error and can synchronize it again. Then run the workflow again.
 
 To set it up:

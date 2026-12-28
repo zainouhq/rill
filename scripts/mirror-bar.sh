@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Publishes integrations/omarchy-bar with its history as a repository of its own, which `omarchy plugin add` needs:
 #   scripts/mirror-bar.sh TARGET COPY
-# TARGET is on Forgejo, which copies it to COPY on GitHub, where people install from. This waits for the copy, up to
-# RILL_BAR_MIRROR_WAIT seconds. Run it in a full Forgejo master checkout. Local paths are for the rehearsal.
+# TARGET is on Forgejo, which copies it to COPY on GitHub, where people install from. This waits for the copy, about
+# RILL_BAR_MIRROR_WAIT seconds at most. Run it in a full Forgejo master checkout. Local paths are for the rehearsal.
 set -euo pipefail
 fail() { echo "mirror-bar: $*" >&2; exit 1; }
 [[ $# == 2 ]] || fail 'expected the destination and its copy'
@@ -16,7 +16,7 @@ esac
 tip=$(git subtree split --quiet --prefix=integrations/omarchy-bar HEAD)
 git -c push.followTags=false push --no-follow-tags "$1" "$tip:refs/heads/master"
 # Omarchy installs and updates from the default branch, so that one must be the published master.
-published() { [[ $(git ls-remote --symref "$1" HEAD) == $'ref: refs/heads/master\tHEAD\n'"$tip"$'\tHEAD' ]]; }
+published() { [[ $(timeout 30 git ls-remote --symref "$1" HEAD) == $'ref: refs/heads/master\tHEAD\n'"$tip"$'\tHEAD' ]]; }
 published "$1" || fail 'master is not the default branch of the destination'
 deadline=$((SECONDS + ${RILL_BAR_MIRROR_WAIT:-180}))
 until published "$2"; do
