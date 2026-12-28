@@ -4312,6 +4312,15 @@ private slots:
         QCOMPARE(row, list->count());
         QCOMPARE(title(row - 1), "old0");
         QCOMPARE(list->stop(), -1);
+        // Retrying a failed read shows this end again.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE articles(unavailable)"));
+        list->navigationRow(-1, false);
+        QVERIFY(list->loadFailed());
+        QVERIFY(q.exec("DROP TABLE temp.articles"));
+        list->reload();
+        QVERIFY(!list->loadFailed());
+        QCOMPARE(title(list->count() - 1), "old0");
         QVERIFY(e.c.openAdjacentView(true));
         QCOMPARE(e.c.viewId(), second);
         // Forwards, more than a page arrives above the row at the top of the scrolled list.

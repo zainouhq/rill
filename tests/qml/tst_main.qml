@@ -113,6 +113,13 @@ TestCase {
         compare(findChild(view, "viewStopTitle").text, App.sidebar.heldTitle)
         compare(findChild(view, "viewStopCount").text, count)
     }
+    function test_spaceWithoutAnArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        verify(findChild(win.parts.view, "articlePrompt").visible)
+        keyClick(Qt.Key_Space)
+        compare(win.currentArticleId, App.articles.articleIdAt(0))
+    }
     function test_folderBoundary_data() {
         return [{tag: "wide", width: 1400, key: Qt.Key_J}, {tag: "stack", width: 500, key: Qt.Key_Down}]
     }
@@ -292,8 +299,18 @@ TestCase {
             keyClick(Qt.Key_Up)
             compare(App.viewId, bulkFeed)
             verifyStop(win, "449 unread articles")
+            // Space finds nothing after the last article, and does not answer late in the next feed.
+            App.setRead(single, false)
+            keyClick(Qt.Key_Space)
             keyClick(Qt.Key_Down)
             compare(App.viewId, feed)
+            wait(300)
+            verifyStop(win, "1 unread article")
+            keyClick(Qt.Key_Space)
+            compare(win.currentArticleId, single)
+            keyClick(Qt.Key_Up)
+            keyClick(Qt.Key_Down)
+            verifyStop(win, "No unread articles")
             keyClick(Qt.Key_Down)
             compare(win.currentArticleId, single)
             list.next()

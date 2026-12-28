@@ -358,9 +358,7 @@ int ArticleListModel::navigationRow(int currentIndex, bool forward) {
         if (m_stop && forward == (m_stop > 0)) {
             m_sticky.clear();
             m_heldPreviews.clear();
-            QScopedValueRollback guard(m_changing, true);
-            beginResetModel();
-            finishReset(readWindow(forward ? Load::First : Load::Last), false);
+            resetPages();
         }
         return m_stop < 0 ? count() : -1;
     }
@@ -476,7 +474,7 @@ ArticlePage ArticleListModel::readWindow(Load load) {
 void ArticleListModel::resetPages(bool restore) {
     QScopedValueRollback guard(m_changing, true);
     beginResetModel();
-    finishReset(readWindow(restore ? Load::Restore : Load::First), restore);
+    finishReset(readWindow(restore ? Load::Restore : m_stop < 0 ? Load::Last : Load::First), restore);
 }
 
 void ArticleListModel::finishReset(ArticlePage page, bool restore) {

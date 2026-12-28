@@ -106,6 +106,8 @@ Rectangle {
     }
     // At the end of a live page Space stays put: jumping to the next article there would surprise.
     function pageDown() {
+        // With no article there is nothing to scroll, and the hidden web view need not answer.
+        if (articleId <= 0) { if (!browserOpen) reachedEnd(); return }
         const v = scrollTarget(), live = browserOpen, id = articleId
         if (v) v.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !live && !pane.browserOpen && id === pane.articleId) pane.reachedEnd() })
     }
