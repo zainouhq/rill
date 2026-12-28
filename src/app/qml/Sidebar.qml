@@ -6,8 +6,8 @@ Rectangle {
     id: pane
     color: Style.desktop.sidebarSurface
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     property Item refreshHost
-    property Item nextControl
     property alias currentRow: list.currentIndex
     signal refreshRequested()
     signal subscribeRequested()
@@ -184,7 +184,7 @@ Rectangle {
         function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
+    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     // Keep a cancelled row tap from reaching the overlay scrim underneath.
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
@@ -228,8 +228,6 @@ Rectangle {
             objectName: "refreshAll"
             parent: pane.refreshHost || refreshSlot
             anchors.centerIn: parent
-            // When the sidebar collapses, keep the query's reverse link on Refresh.
-            KeyNavigation.tab: !pane.refreshHost ? null : pane.enabled ? subscribe : pane.nextControl
             iconSource: Icons.refresh
             label: "Refresh all (R)"
             active: App.syncing
@@ -438,7 +436,6 @@ Rectangle {
     ToolButton {
         id: settings
         objectName: "openSettings"
-        KeyNavigation.tab: pane.enabled ? pane.nextControl : null
         anchors { right: parent.right; bottom: parent.bottom }
         width: pane.refreshHost
             ? Math.max(32, Math.min(48, parent.width - addIcon.x - addIcon.width - addFeedLabel.anchors.leftMargin

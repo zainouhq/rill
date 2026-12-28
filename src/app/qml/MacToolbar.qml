@@ -13,6 +13,7 @@ Rectangle {
     required property bool sidebarShown
     required property bool listShown
     required property bool readerShown
+    property alias navigation: navigation
     property alias refreshHost: refresh
     property alias listHost: list
     property alias articleHost: article

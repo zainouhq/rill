@@ -41,6 +41,14 @@ ApplicationWindow {
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
     property int focusedPane: 2
     property Item paneControl: null
+    // Moving between panes with the keys shows a line on one where no selected row says that they work there.
+    // A press puts it away.
+    property bool paneLine: false
+    function moveByKey(move) {
+        const before = activeFocusItem
+        move()
+        if (activeFocusItem !== before) paneLine = true
+    }
     property var currentArticleId: 0
     property int paneBeforeWebsite: -1                         // focused when the Website default took focus
     property alias confirmDialog: confirm
@@ -80,11 +88,14 @@ ApplicationWindow {
     // Tab can cross panes without going through moveFocus. Keep the button's
     // own Enter/Space handling, but send navigation keys to its pane.
     onActiveFocusItemChanged: {
-        // A click back into an open query must keep its pane on the stack
-        // even while the selected story's website is still open.
-        if (modal || !activeFocusItem || (browserOpen && !(activeFocusItem instanceof TextInput))) return
+        if (modal || !activeFocusItem) return
         if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
             paneControl = null
+        // A click back into an open query must keep its pane on the stack
+        // even while the selected story's website is still open.
+        if (!browserOpen || activeFocusItem instanceof TextInput) followControl()
+    }
+    function followControl() {
         if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput)) return
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === welcomeScreen) { paneControl = activeFocusItem; return }
@@ -158,6 +169,40 @@ ApplicationWindow {
         const v = visiblePanes()
         let i = v.indexOf(focusedPane); if (i < 0) i = 0
         focusPane(v[Math.max(0, Math.min(v.length - 1, i + step))])
+    }
+    // Tab stops once at each pane and each group of buttons, in the order they are on screen. Left and Right
+    // choose within a group. Header and panes share groups on the Mac, so Qt's own order doesn't fit.
+    function tabGroups() {
+        const shown = visiblePanes()
+        return [shown.includes(0) ? [accountsPane] : [], shown.includes(1) ? [sidebar] : [],
+                Style.tabStops(macToolbar.navigation).concat(Style.tabStops(sidebar)),
+                ...(shown.includes(2) ? articleList.tabGroups() : []), ...(shown.includes(3) ? articleView.tabGroups() : []),
+                Style.tabStops(updateBanner), Style.tabStops(banner), syncNotice.visible ? [syncNotice] : []]
+            .filter(group => group.length)
+    }
+    function focusStep(step, from) {
+        const groups = tabGroups()
+        let i = groups.findIndex(group => group.some(item => from ? item === from : item.activeFocus))
+        if (i < 0 && step < 0) i = 0
+        const next = groups[(i + step + groups.length) % groups.length]
+        const pane = [accountsPane, sidebar, articleList, articleView].indexOf(next[0])
+        if (pane >= 0) { focusPane(pane); return }
+        if (next[0] === articleView.scrollTarget()) { focusedPane = 3; paneControl = null }
+        const modes = articleList.viewSwitch
+        focusControl(next.includes(modes.current) ? modes.current : next[0], step)
+    }
+    // Also while a website is open, the next keys belong to the pane of this control.
+    function focusControl(item, step) {
+        item.forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        followControl()
+    }
+    // Left and Right on a button: the one beside it. A button on its own leaves them to the panes.
+    function stepInGroup(step) {
+        const group = tabGroups().find(items => items.some(item => item.activeFocus))
+        if (!group || group.length < 2) return false
+        const i = group.findIndex(item => item.activeFocus) + step
+        if (i >= 0 && i < group.length) focusControl(group[i], step)
+        return true
     }
     function showArticle(id) {
         currentArticleId = id
@@ -277,6 +322,7 @@ ApplicationWindow {
             x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(0); clip: true
             paneFocused: win.focusedPane === 0
+            showLine: win.paneLine
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
@@ -284,11 +330,11 @@ ApplicationWindow {
         Sidebar {
             id: sidebar
             refreshHost: Style.desktop.macOS ? macToolbar.refreshHost : null
-            nextControl: refreshHost && articleList.enabled ? articleList.firstControl : null
             enabled: panes.exposed.includes(1)
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
+            showLine: win.paneLine
             // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
             // move the selection, so subscriptions can be browsed; Enter then opens the list.
             onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
@@ -308,14 +354,13 @@ ApplicationWindow {
             onDeleteRequested: id => win.requestDeleteSaved(id)
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
             openArticleId: win.currentArticleId
-            // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
-            viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)
             onSearchRequested: win.openSearch()
             x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2)
             height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
+            showLine: win.paneLine
             paneExposed: enabled && !settingsPage.visible
             stackMode: win.mode === 1
             // Clicking a story returns the keys to the list, except when following links in Website mode.
@@ -335,10 +380,14 @@ ApplicationWindow {
             height: parent.height - (footer.fullWidth ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
+            showLine: win.paneLine
             stackMode: win.mode === 1
             articleId: win.currentArticleId
             showPrompt: articleList.emptyKind === ""
             onArticleFocusRequested: win.ensureFocusVisible(3)
+            onWebLeft: step => win.moveByKey(() => win.focusStep(step, scrollTarget()))
+            // The website takes a press itself. The keys follow it there, also from the list.
+            onWebFocusedChanged: if (webFocused && browserOpen && !win.modal) { win.focusedPane = 3; win.paneControl = null }
             // An automatic page takes focus like Right does. When it closes itself (the next story
             // is not Website, or the load failed), focus goes back to the list it came from, so
             // the next keys walk the list and Right can reopen it. Stack mode stays on the story.
@@ -726,25 +775,38 @@ ApplicationWindow {
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() }
         function onArticleOpenRequested(id) { win.openArticle(id) } }
 
+    // Above the header and the panes, so that it sees each press before a button or the web page takes it.
+    Item {
+        parent: win.header.parent
+        anchors.fill: parent
+        z: 1000
+        PointHandler { acceptedButtons: Qt.AllButtons; onActiveChanged: if (active) win.paneLine = false }
+    }
+
     // ---- keyboard map -----------------------------------------------------------
     // An open context menu takes the keys: arrows walk its items, and letters must not act behind it.
     readonly property bool menuOpen: sidebar.menuOpen || articleList.menuOpen || articleView.menuOpen
     readonly property bool readerEnabled: !welcome && !modal && !menuOpen
     readonly property bool keysEnabled: readerEnabled && !typing
     readonly property bool arrowsEnabled: keysEnabled
-    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
-    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(1) }
+    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(-1) || win.moveFocus(-1)) }
+    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(1) || win.moveFocus(1)) }
+    // The page keeps Tab for its links. Platforms differ in how they report Shift+Tab.
+    readonly property bool tabEnabled: readerEnabled && !articleView.webFocused
+    Shortcut { sequences: ["Tab"]; enabled: win.tabEnabled; onActivated: win.moveByKey(() => win.focusStep(1)) }
+    Shortcut { sequences: ["Shift+Tab", "Shift+Backtab", "Backtab"]; enabled: win.tabEnabled
+               onActivated: win.moveByKey(() => win.focusStep(-1)); onActivatedAmbiguously: activated() }
     Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
     Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
-    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
-    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.toggleSidebar() }
+    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }
+    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleSidebar) }
     Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
     Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     // From the list (any mode) it goes to the rendered article, as Right would without the web page.
     Shortcut { autoRepeat: false; sequences: ["Return", "Enter"]
                enabled: win.keysEnabled && ((win.mode !== 3 && win.focusedPane <= 1) || (win.focusedPane === 2 && articleView.articleId > 0))
-               onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
+               onActivated: win.moveByKey(() => win.ensureFocusVisible(win.focusedPane + 1)) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
@@ -793,7 +855,9 @@ ApplicationWindow {
     // Let the focused dialog, picker or menu handle its own Escape, including
     // when it is on top of Settings or has an open combo box.
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: win.readerEnabled && !sidebar.pendingDrag; onActivated: {
-        if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
+        if ((win.activeFocusItem instanceof ToolButton && !articleList.searchFocused) || syncNotice.activeFocus)
+            win.moveByKey(() => win.focusPane(win.focusedPane))
+        else if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }
 
