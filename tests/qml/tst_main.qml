@@ -101,6 +101,104 @@ TestCase {
         }
     }
 
+    // Stepped into a feed or folder: it is named with its count, and no article is open.
+    function verifyStop(win, count) {
+        const { list, view } = win.parts
+        compare(win.currentArticleId, 0)
+        compare(list.currentIndex, -1)
+        verify(findChild(view, "viewStop").visible)
+        verify(!findChild(view, "articlePrompt").visible)
+        compare(findChild(view, "viewStopTitle").text, App.sidebar.heldTitle)
+        compare(findChild(view, "viewStopCount").text, count)
+    }
+    function test_folderBoundary_data() {
+        return [{tag: "wide", width: 1400}, {tag: "stack", width: 500}]
+    }
+    function test_folderBoundary(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const { list, sidebar, view } = win.parts
+        // init() puts the subscriptions back.
+        const games = TestSeed.putInFolder(TestSeed.localFeedId("https://alpha.example/feed"), "Games")
+        const news = TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), "News")
+        try {
+            App.viewMode = 1
+            App.selectView(4, games)
+            compare(App.viewId, games)
+            win.ensureFocusVisible(2)
+            const step = key => { keyClick(key); return view.info.title }
+            while (list.currentIndex < App.articles.count - 1) step(Qt.Key_J)
+            compare(view.info.title, "Alpha two")
+            const unread = App.unreadCountInView(4, news)
+            verify(unread > 1)
+            step(Qt.Key_J)
+            compare([App.viewKind, App.viewId], [4, news])
+            compare(sidebar.currentRow, App.sidebar.rowForView(4, news))
+            verifyStop(win, unread + " unread articles")
+            compare(App.unreadCountInView(4, news), unread)
+            compare(step(Qt.Key_J), App.articleDetails(App.articles.articleIdAt(0)).title)
+            compare(App.unreadCountInView(4, news), unread - 1)
+            // Everything in Games is read, so there is nothing to go back to.
+            step(Qt.Key_K)
+            compare(App.viewId, news)
+            verify(win.currentArticleId)
+            App.viewMode = 0
+            App.selectView(4, news)
+            list.activate(0)
+            step(Qt.Key_K)
+            compare(App.viewId, games)
+            verifyStop(win, "No unread articles")
+            step(Qt.Key_K)
+            compare(view.info.title, "Alpha three")             // read, so not in Unread
+            // A click in the list, another mode or a view chosen by hand ends the stop.
+            for (const leave of [() => list.activate(0), () => { App.viewMode = 1 }, () => App.selectView(4, news), () => { list.focusSearch(); list.searchText = "a" }]) {
+                App.viewMode = 0
+                App.selectView(4, games)
+                list.activate(App.articles.count - 1)
+                list.next()
+                verify(findChild(view, "viewStop").visible)
+                leave()
+                verify(!findChild(view, "viewStop").visible)
+                list.closeSearch()
+            }
+        } finally {
+            App.viewMode = 0
+            App.selectView(3, 0)
+        }
+    }
+
+    // A feed that opens its articles as web pages closes the page at the stop and gives the keys back.
+    function test_feedBoundaryWebsite() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const { list, view } = win.parts
+        view.browserLoads = false
+        const alpha = TestSeed.localFeedId("https://alpha.example/feed")
+        const beta = TestSeed.localFeedId("https://beta.example/feed")
+        App.openFeedMenuAction(beta, "reading:website")
+        try {
+            App.selectView(5, alpha)
+            win.focusPane(2)
+            list.activate(App.articles.count - 1)
+            keyClick(Qt.Key_J)
+            compare(App.viewId, beta)
+            verifyStop(win, "2 unread articles")
+            verify(!win.browserOpen)
+            keyClick(Qt.Key_J)
+            compare(view.info.title, "Beta one")
+            verify(win.browserOpen)
+            keyClick(Qt.Key_K)
+            compare(App.viewId, alpha)
+            verifyStop(win, App.unreadCountInView(5, alpha) + " unread article" + (App.unreadCountInView(5, alpha) === 1 ? "" : "s"))
+            verify(!win.browserOpen)
+            compare(win.focusedPane, 2)
+            keyClick(Qt.Key_K)
+            compare(view.info.title, "Alpha three")
+        } finally {
+            App.openFeedMenuAction(beta, "reading:feed")
+        }
+    }
+
     function test_feedBoundary_data() {
         return [{tag: "standard", compact: false}, {tag: "compact", compact: true}]
     }
@@ -124,6 +222,10 @@ TestCase {
             keyClick(Qt.Key_Up)
             compare(App.viewId, bulkFeed)
             compare(sidebar.currentRow, App.sidebar.rowForView(5, bulkFeed))
+            verifyStop(win, "450 unread articles")
+            wait(750)
+            compare(App.unreadCountInView(5, bulkFeed), 450)
+            keyClick(Qt.Key_Up)
             compare(view.info.title, "Bulk 0")
             compare(list.currentIndex, App.articles.count - 1)
             verify(list.activeFocus)
@@ -139,6 +241,15 @@ TestCase {
             compare(App.viewId, bulkFeed)
             compare(view.info.title, "Bulk 0")
             keyClick(Qt.Key_Down)
+            compare(App.viewId, feed)
+            verifyStop(win, "No unread articles")
+            // Turning around at the stop goes back.
+            keyClick(Qt.Key_Up)
+            compare(App.viewId, bulkFeed)
+            verifyStop(win, "449 unread articles")
+            keyClick(Qt.Key_Down)
+            compare(App.viewId, feed)
+            keyClick(Qt.Key_Down)
             compare(win.currentArticleId, single)
             list.next()
             compare(win.currentArticleId, single)
@@ -146,7 +257,11 @@ TestCase {
             keyClick(Qt.Key_Up)
             compare(win.currentArticleId, single)
             keyClick(Qt.Key_K)
-            verify(win.browserOpen)
+            verifyStop(win, "449 unread articles")
+            verify(win.browserOpen && !view.browser)          // no page, and no sound, until the next article
+            keyClick(Qt.Key_K)
+            compare(view.info.title, "Bulk 0")
+            verify(win.browserOpen && view.browser)
             compare(win.focusedPane, 3)
             keyClick(Qt.Key_K)
             compare(view.info.title, "Bulk 1")
@@ -165,6 +280,7 @@ TestCase {
             list.next()
             list.previous()
             App.selectView(5, feed)
+            verify(!findChild(view, "viewStop").visible)
             list.next()
             wait(550)
             compare(win.currentArticleId, single)
@@ -213,11 +329,16 @@ TestCase {
             compare(view.info.title, "Alpha one")
             list.activate(2)
             list.next()
+            verifyStop(win, "2 unread articles")
+            list.next()
             compare(view.info.title, "Beta one")
             list.next()
             compare(view.info.title, "Beta two")
             list.next()
+            verifyStop(win, "1 unread article")
+            list.next()
             compare(win.currentArticleId, single)
+            list.previous()
             list.previous()
             compare(App.viewId, beta)
             list.focusSearch()
@@ -233,6 +354,8 @@ TestCase {
             list.activate(0)
             list.previous()
             compare(App.viewMode, 1)
+            verifyStop(win, "2 unread articles")
+            list.previous()
             compare(view.info.title, "Alpha two")
             verify(!App.articles.isReadAt(0))
             App.setStarred(win.currentArticleId, true)
@@ -242,7 +365,10 @@ TestCase {
             list.next()
             list.previous()
             compare(App.viewMode, 2)
+            verifyStop(win, "1 starred article")
+            list.previous()
             compare(view.info.title, "Alpha two")
+            list.next()
             list.next()
             compare(win.currentArticleId, single)
         } finally {

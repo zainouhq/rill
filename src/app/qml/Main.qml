@@ -321,6 +321,7 @@ ApplicationWindow {
             // Clicking a story returns the keys to the list, except when following links in Website mode.
             onFocusRequested: if (!win.browserOpen) win.ensureFocusVisible(2)
             onArticleActivated: function(id) { win.showArticle(id) }
+            onStopped: win.currentArticleId = 0
             onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -665,10 +666,10 @@ ApplicationWindow {
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }
-    // A manual view change closes the web page. J/K keep following the article across feeds.
+    // A manual view change closes the web page. J/K keep following the article across feeds and folders.
     Connections { target: App
         function onFeedRemovalRequested(feedId) { editor.begin(5, feedId, true, 0) }
-        function onViewChanged() { if (win.browserOpen && !articleList.steppingFeed) win.closeBrowser() }
+        function onViewChanged() { if (win.browserOpen && !articleList.steppingView) win.closeBrowser() }
         function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
     function viewAccount(id) {

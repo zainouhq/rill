@@ -62,6 +62,7 @@ void SidebarModel::setHeld(ViewKind kind, qint64 id) {
     m_heldKind = kind;
     m_heldId = id;
     if (shownSetChanged()) { rebuild(); return; }
+    updateHeldCount();
     const int row = rowForView(int(kind), id);
     if (row >= 0) setHeldTitle(m_rows.at(row).title);
     else if (kind == ViewKind::Feed && m_feedIds.contains(id)) {
@@ -77,6 +78,18 @@ void SidebarModel::setHeldTitle(const QString& title) {
     if (m_heldTitle == title) return;
     m_heldTitle = title;
     emit heldTitleChanged();
+}
+
+void SidebarModel::updateHeldCount() {
+    Row held;
+    held.viewKind = int(m_heldKind);
+    held.itemId = m_heldId;
+    held.kind = m_heldKind == ViewKind::Feed ? "feed" : m_heldKind == ViewKind::Folder ? "folder"
+              : m_heldKind == ViewKind::Tag ? "tag" : "smart";
+    const int count = countFor(held, m_counts);
+    if (count == m_heldCount) return;
+    m_heldCount = count;
+    emit heldCountChanged();
 }
 
 bool SidebarModel::contains(ViewKind kind, qint64 id) const {
@@ -361,6 +374,8 @@ void SidebarModel::rebuild() {
         if (r.viewKind == int(m_heldKind) && (r.kind == "smart" || r.itemId == m_heldId)) heldTitle = r.title;
     }
     setHeldTitle(heldTitle);
+    m_counts = counts;
+    updateHeldCount();
 
     // Every sync end and account toggle lands here. When the same rows come back in the same
     // order, update them in place: a reset scrolls the sidebar to the top and drops the highlight.

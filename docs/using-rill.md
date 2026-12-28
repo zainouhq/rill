@@ -9,7 +9,9 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
 ## Keyboard
 
 `Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
-the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
+the focused pane; in the article pane, `Down` / `Up` scroll instead. Past the last article of a feed or
+folder, the next one opens and shows its name and number of unread articles; press the key again to open
+its first article. `Space` pages down and moves
 on to the next unread article at the end. Press `A` to mark all read. Use
 the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
 Later read changes are preserved. Press `?` for the full list, which is also in

@@ -4091,9 +4091,84 @@ private slots:
             e.c.articles()->setCurrentArticle(e.c.articles()->articleIdAt(0));
             e.c.sidebar()->toggleFolder(second);
             QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), open), -1);
-            QCOMPARE(e.c.adjacentFeedArticle(forward), 0);
+            QVERIFY(e.c.openAdjacentView(forward));
             QCOMPARE(e.c.viewId(), forward ? after : before);
+            QCOMPARE(e.c.sidebar()->heldCount(), 1);
         }
+    }
+    // A, A/1, A/2, a feed, B (empty), C, C/1. A folder's subfolders are part of it.
+    void folderBoundary() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        int order = 0;
+        const auto folder = [&](const QString& title, qint64 parent) {
+            FolderRecord f; f.accountId = e.local(); f.title = title; f.sortOrder = order++;
+            const auto id = e.store.upsertFolder(f);
+            if (parent) e.store.moveFolder(id, parent);
+            return id;
+        };
+        const auto add = [&](const QString& name, qint64 parent) {
+            const auto id = e.addFeedWithArticles("https://" + name + ".example/feed", 2);
+            auto feed = *e.store.feed(id);
+            if (parent) feed.folderId = parent;
+            feed.sortOrder = order++;
+            e.store.upsertFeed(feed);
+        };
+        const auto a = folder("A", 0), a1 = folder("A1", a), a2 = folder("A2", a);
+        add("a1", a1); add("a2", a2); add("root", 0);
+        const auto b = folder("B", 0), c = folder("C", 0), c1 = folder("C1", c);
+        add("c1", c1);
+        auto* list = e.c.articles();
+        const auto step = [&](qint64 from, bool forward) -> qint64 {
+            e.c.selectView(int(ViewKind::Folder), from);
+            list->setCurrentArticle(list->articleIdAt(forward ? list->count() - 1 : 0));
+            const bool opened = e.c.openAdjacentView(forward);
+            if (list->stop() != (!opened ? 0 : forward ? 1 : -1)) return -1;
+            return opened ? e.c.viewId() : 0;
+        };
+        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Folder), b) >= 0);
+        QCOMPARE(step(a, true), c);
+        QCOMPARE(step(a1, true), a2);
+        QCOMPARE(step(a2, true), c);
+        QCOMPARE(step(c, true), 0);
+        QCOMPARE(step(c1, true), 0);
+        QCOMPARE(step(c, false), a);
+        QCOMPARE(step(c1, false), a);
+        QCOMPARE(step(a2, false), a1);
+        QCOMPARE(step(a1, false), 0);
+        QCOMPARE(step(a, false), 0);
+        e.c.sidebar()->toggleFolder(a);
+        QCOMPARE(step(a1, true), c);
+        QCOMPARE(e.c.sidebar()->heldCount(), 2);
+
+        // Nothing happens before the edge, and a stop leads only on or back.
+        e.c.selectView(int(ViewKind::Folder), a);
+        QVERIFY(!e.c.openAdjacentView(true) && !e.c.openAdjacentView(false));
+        list->setCurrentArticle(list->articleIdAt(0));
+        QVERIFY(!e.c.openAdjacentView(true));
+        QCOMPARE(step(a, true), c);
+        QVERIFY(!e.c.openAdjacentView(true));
+        QCOMPARE(list->navigationRow(-1), -1);
+        QVERIFY(e.c.openAdjacentView(false));
+        QCOMPARE(e.c.viewId(), a);
+        QCOMPARE(list->navigationRow(-1), list->count());
+
+        // Read elsewhere while the reader is at the stop: there is still a way on.
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(list->stop(), 0);
+        QCOMPARE(step(a, true), c);
+        QVERIFY(e.c.markAllRead(int(ViewKind::Folder), c) > 0);
+        QCOMPARE(e.c.sidebar()->heldCount(), 0);
+        list->clearRead();
+        QCOMPARE(list->count(), 0);
+        QCOMPARE(list->stop(), 1);
+        QVERIFY(e.c.openAdjacentView(false));
+        QCOMPARE(e.c.viewId(), a);
+
+        // The other views have no neighbours.
+        e.c.selectView(int(ViewKind::All), 0);
+        list->setCurrentArticle(list->articleIdAt(list->count() - 1));
+        QVERIFY(!e.c.openAdjacentView(true));
     }
     void offlineIsToastedOncePerSpell() {
         Env e;
