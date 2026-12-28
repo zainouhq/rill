@@ -37,3 +37,19 @@ jobs:
           echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$temp/known_hosts"
           export GIT_SSH_COMMAND="ssh -F /dev/null -i $temp/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$temp/known_hosts"
           scripts/mirror.sh git@github.com:zainouhq/rill.git "$RELEASE_TAG"
+      # `omarchy plugin add` installs a whole repository, so the bar plugin has one of its own.
+      - name: Publish the Omarchy bar plugin
+        if: vars.RILL_BAR_MIRROR_ENABLED == 'true'
+        shell: bash
+        env:
+          MIRROR_KEY: ${{ secrets.RILL_BAR_MIRROR_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          temp=$(mktemp -d)
+          trap 'rm -rf -- "$temp"' EXIT
+          printf '%s\n' "${MIRROR_KEY:?missing deploy key}" > "$temp/key"
+          unset MIRROR_KEY
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$temp/known_hosts"
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i $temp/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$temp/known_hosts"
+          scripts/mirror-bar.sh git@github.com:zainouhq/rill-bar.git

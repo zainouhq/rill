@@ -85,6 +85,14 @@ The push disables automatic tag following. It never forces, prunes or deletes
 refs. Work branches, review refs and local checkpoints stay out of the
 mirror. Do not configure a second push mirror or use a blanket mirror push.
 
+## The Omarchy bar plugin
+
+`omarchy plugin add` installs a whole repository, so the same workflow publishes `integrations/omarchy-bar` with its
+history to the public `zainouhq/rill-bar` whenever master changes. Never commit there directly. Raise `version` in the
+plugin's `manifest.json` with each change people should get. To set it up, create the empty public repository, add
+a dedicated, write-enabled SSH deploy key to it, save the private key as the Actions secret `RILL_BAR_MIRROR_KEY` and set
+the variable `RILL_BAR_MIRROR_ENABLED` to `true`. `tests/scripts/tst_mirror_bar.sh` rehearses it offline.
+
 ## Initial setup
 
 1. Review the full history reachable from Forgejo master, including identities,
