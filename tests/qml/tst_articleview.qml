@@ -2426,34 +2426,33 @@ Item {
         // Off screen, on another workspace, Qt loses the picture of a page. Back on screen the page has to be
         // asked for a new one, or its place stays black. The article and a web page both, and nothing else changes.
         function test_pagesAreDrawnAgainWhenTheWindowIsBackOnScreen() {
-            const colors = []
-            const note = function() { colors.push(String(this.backgroundColor)) }
             const window = root.Window.window
-            const away = function(shown) {
-                colors.length = 0
-                window.visible = false
-                wait(50)
-                compare(colors, [])
-                window.visible = true
-                tryVerify(() => colors.length === 2, 2000)
-                verify(colors[0] !== shown)
-                compare(colors[1], shown)
+            const away = function(page, run, shown) {
+                // A mark that a reload would lose, and a place in the page.
+                run("window.mark = 'same page'; document.scrollingElement.scrollTop = 700; 1")
+                const state = () => run("window.mark + ' at ' + document.scrollingElement.scrollTop")
+                compare(state(), "same page at 700")
+                const colors = [], note = function() { colors.push(String(page.backgroundColor)) }
+                page.backgroundColorChanged.connect(note)
+                try {
+                    window.visible = false
+                    wait(50)
+                    compare(colors, [])
+                    window.visible = true
+                    tryVerify(() => colors.length === 2, 2000)
+                    verify(colors[0] !== shown)
+                    compare(colors[1], shown)
+                } finally {
+                    page.backgroundColorChanged.disconnect(note)
+                }
+                wait(100)
+                compare(state(), "same page at 700")
             }
             open(fixture("Away", paragraphs(), "https://example.test/away"))
-            const article = web(), noteArticle = note.bind(article)
-            article.backgroundColorChanged.connect(noteArticle)
-            const generation = view.renderGeneration
-            try {
-                away(String(Theme.background))
-                compare(view.renderGeneration, generation)      // drawn again, not loaded again
-            } finally {
-                article.backgroundColorChanged.disconnect(noteArticle)
-            }
-            openPage(TestSeed.servePage("<title>live</title><p>live</p>"))
+            away(web(), appJs, String(Theme.background))
+            openPage(TestSeed.servePage("<title>live</title>" + paragraphs()))
             waitLoaded()
-            const page = view.browser, notePage = note.bind(page)
-            page.backgroundColorChanged.connect(notePage)
-            try { away("#ffffff") } finally { page.backgroundColorChanged.disconnect(notePage) }
+            away(view.browser, browserJs, "#ffffff")
         }
         // Chromium kills a renderer when one of its internal checks fails; the pane then says so and
         // a click reloads, instead of sitting blank.
