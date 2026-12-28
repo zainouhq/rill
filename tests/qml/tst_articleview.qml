@@ -986,7 +986,7 @@ Item {
                 root.width = width - 150
                 open(id)
                 verify(web().visible)
-                tryVerify(() => Math.abs(appJs("innerWidth") - web().width) <= 1)
+                tryVerify(() => viewportMatches(appJs("visualViewport.width"), web().width))
                 verify(App.removeFeed(fixtureFeed, App.removalCounts(fixtureFeed)))
                 fixtureFeed = 0
                 verify(view.articleRemoved && !web().visible)
