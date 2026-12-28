@@ -48,7 +48,8 @@ which you can delete. Rill and its library are untouched.
 
 Opening a story starts Rill if it is not running and focuses the Rill window, on its own workspace. If
 a refresh holds the library, the open waits for it for up to `refreshTimeoutSec` plus 15 seconds (40 by
-default, 600 at most), which covers the bar's own refresh. A longer refresh started from a terminal may outlast it.
+default), which covers the bar's own refresh. Rill waits 600 seconds at most, so with a limit above 585 those 15 seconds
+shrink. A longer refresh started from a terminal may outlast it.
 An open that took more than 10 seconds leaves focus where it is. Starring and marking read update an
 open Rill window at once, without bringing it forward. When the panel is closed, a failed action shows
 a notification.
