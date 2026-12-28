@@ -283,6 +283,7 @@ for (const button of page.querySelectorAll('[data-do]')) {
 for (const link of page.querySelectorAll('[data-install]')) link.onclick = event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey) return
   event.preventDefault()
+  $('.copied').textContent = ''
   $('.install').showModal()
 }
 
