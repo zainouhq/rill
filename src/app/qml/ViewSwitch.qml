@@ -7,7 +7,7 @@ Rectangle {
     property alias starred: starredButton
     property alias unread: unreadButton
     property alias all: allButton
-    property Item nextControl
+    readonly property Item current: App.viewMode === 2 ? starredButton : App.viewMode === 1 ? unreadButton : allButton
     height: Style.desktop.macOS ? Math.max(50, Style.navigationFooterHeight) : Style.navigationFooterHeight
     color: Theme.background
     function selectMode(mode) { App.viewMode = mode }
@@ -59,6 +59,6 @@ Rectangle {
         anchors.centerIn: parent
         Segment { id: starredButton; mode: 2; title: "Starred"; symbol: Icons.star }
         Segment { id: unreadButton; mode: 1; title: "Unread"; symbol: Icons.circle }
-        Segment { id: allButton; mode: 0; title: "All"; symbol: Icons.list; KeyNavigation.tab: bar.nextControl }
+        Segment { id: allButton; mode: 0; title: "All"; symbol: Icons.list }
     }
 }

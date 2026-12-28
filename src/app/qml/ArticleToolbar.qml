@@ -22,8 +22,6 @@ Rectangle {
     readonly property int inset: width < 460 ? Style.desktop.groupInset : 26
     readonly property int buttonWidth: Math.max(Style.desktop.actionMin,
         Math.min(44, Math.floor((width - 2 * (inset + Style.desktop.groupGap)) / 9)))
-    readonly property Item firstControl: reader.enabled ? reader : bionicButton
-    property Item nextControl
     signal readerToggled()
     signal bionicToggled()
     signal starToggled()
@@ -102,7 +100,6 @@ Rectangle {
         StoryButton {
             iconSource: Icons.external
             label: "Open in browser (V) · background (B)"
-            KeyNavigation.tab: bar.nextControl
             onClicked: bar.openRequested(false)
         }
         StoryButton {
