@@ -27,7 +27,7 @@ repository and install Rill:
 ```bash
 curl -fsSLO https://downloads.zainou.com/rill/latest/rill-package-key.asc
 sudo pacman-key --add rill-package-key.asc
-sudo pacman-key --lsign-key FINGERPRINT
+sudo pacman-key --lsign-key D76CDCA5FA787BB7F49402995969E5AC13789B67
 printf '[rill]\nServer = https://downloads.zainou.com/rill/latest\n' | sudo tee /etc/pacman.d/rill.conf
 echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf
 sudo pacman -Sy rill-reader

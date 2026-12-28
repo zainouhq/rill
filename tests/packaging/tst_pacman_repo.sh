@@ -25,6 +25,9 @@ make_key() {            # make_key NAME: NAME.key and NAME.asc
 }
 make_key release
 make_key other
+fingerprint() { gpg --batch --quiet --with-colons --show-keys "$1" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }'; }
+# The README has people trust the key that signs releases.
+grep -qxF "sudo pacman-key --lsign-key $(fingerprint "$source/data/package-key.asc")" "$source/README.md"
 
 # An older version, for the update.
 mkdir older
@@ -69,7 +72,7 @@ echo 'Include = /etc/pacman.d/rill.conf' >> /etc/pacman.conf
 refused "is unknown" "${install[@]}"
 [[ -z $(installed) ]]
 pacman-key --add site/rill/v0.0.1/rill-package-key.asc 2>/dev/null
-pacman-key --lsign-key "$(gpg --batch --quiet --with-colons --show-keys release.asc 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')" >/dev/null 2>&1
+pacman-key --lsign-key "$(fingerprint release.asc)" >/dev/null 2>&1
 "${install[@]}" >/dev/null
 [[ $(installed) == 0.0.1.r1.gabc1234-1 ]]
 
