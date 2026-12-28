@@ -13,7 +13,7 @@ esac
 [[ $(git rev-parse --is-shallow-repository) == false ]] || fail 'full history required'
 [[ $(git rev-parse HEAD) == "$(git rev-parse --verify refs/heads/master)" ]] || fail 'checkout differs from master'
 # The same history gives the same commits each time, so this push only ever adds to the last one. It never forces.
-tip=$(git subtree split --quiet --prefix=integrations/omarchy-bar HEAD)
+tip=$(git subtree split -q --prefix=integrations/omarchy-bar HEAD)
 git -c push.followTags=false push --no-follow-tags "$1" "$tip:refs/heads/master"
 # Omarchy installs and updates from the default branch, so that one must be the published master.
 published() { [[ $(timeout 30 git ls-remote --symref "$1" HEAD) == $'ref: refs/heads/master\tHEAD\n'"$tip"$'\tHEAD' ]]; }
