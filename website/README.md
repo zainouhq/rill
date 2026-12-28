@@ -17,6 +17,17 @@ on Cloudflare and compares the live site with these files. To deploy again, run 
 After a release, change the version, the download links and their sizes in `public/index.html`. The shortcuts in
 `public/page.js` have to match [the ones in the app](../src/app/qml/KeyMap.qml).
 
+When the app looks different, take the screenshots in `public/screens` again. On Omarchy, with the packages that
+[build Rill](../docs/building.md#build), ImageMagick and Python, run this in the root of the repository:
+
+```sh
+scripts/website-screens.sh
+```
+
+It builds the checked-out commit and takes four pictures in each theme that `public/page.js` offers. Look at them before
+you commit. To try it on a few themes, name a folder and the themes: `scripts/website-screens.sh build/screens nord`.
+The sample articles are in [seed.py](../scripts/website-screens/seed.py).
+
 The workflow needs two repository secrets, in **Settings → Actions → Secrets**:
 
 - `CLOUDFLARE_API_TOKEN`: a token from the **Edit Cloudflare Workers** template, for the account and the zone `zainou.com`
