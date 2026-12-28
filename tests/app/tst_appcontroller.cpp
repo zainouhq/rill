@@ -4162,35 +4162,39 @@ private slots:
             QVERIFY(!e.c.openAdjacentView(true));
             e.store.setRead(list->articleIdAt(row), true);
         }
+        QCOMPARE(list->navigationRow(-1), -1);
         QVERIFY(e.c.openAdjacentView(true));               // nothing left to open in A2
         QCOMPARE(e.c.viewId(), c);
         QCOMPARE(step(a, true), c);
-        QCOMPARE(list->navigationRow(-1), -1);
+        const auto unread = list->articleIdAt(1);
         e.store.setRead(list->articleIdAt(0), true);
         QCOMPARE(e.c.sidebar()->heldCount(), 1);
         QCOMPARE(list->count(), 2);
-        QCOMPARE(list->navigationRow(-1), 0);              // the next one is row 1
+        QCOMPARE(list->navigationRow(-1), -1);
+        QCOMPARE(list->articleIdAt(0), unread);
         QVERIFY(!e.c.openAdjacentView(true));
-        e.store.setRead(list->articleIdAt(1), true);
+        e.store.setRead(unread, true);
         QCOMPARE(e.c.sidebar()->heldCount(), 0);
-        QCOMPARE(list->navigationRow(-1), 1);
+        QCOMPARE(list->navigationRow(-1), -1);
+        QCOMPARE(list->count(), 0);
         QVERIFY(!e.c.openAdjacentView(true));              // C is the last one
         QCOMPARE(list->stop(), 1);
         QVERIFY(e.c.openAdjacentView(false));
         QCOMPARE(e.c.viewId(), a);
         // Backwards: the last one that is still unread, or on to the folder before.
-        e.store.setRead(list->articleIdAt(list->count() - 1), true);
-        QCOMPARE(list->navigationRow(-1, false), list->count() - 1);
-        list->clearRead();
+        const auto last = list->articleIdAt(list->count() - 1), before = list->articleIdAt(list->count() - 2);
+        e.store.setRead(last, true);
+        int row = list->navigationRow(-1, false);
+        QCOMPARE(row, list->count());
+        QCOMPARE(list->articleIdAt(row - 1), before);
         QCOMPARE(list->stop(), -1);
-        QCOMPARE(list->navigationRow(-1, false), list->count());
 
         // The other views have no neighbours.
         e.c.selectView(int(ViewKind::All), 0);
         list->setCurrentArticle(list->articleIdAt(list->count() - 1));
         QVERIFY(!e.c.openAdjacentView(true));
     }
-    void olderArticlesArriveAtAStop() {
+    void articlesArriveAtAStop() {
         Env e;
         e.c.setViewMode(int(ViewFilter::All));
         const auto add = [&](const QString& url, const QString& prefix, int from, int n) {
@@ -4206,19 +4210,34 @@ private slots:
             return id;
         };
         const auto first = add("https://a.example/feed", "new", 1700000000, 450);
-        const auto second = add("https://b.example/feed", "only", 1700000000, 1);
+        const auto second = add("https://b.example/feed", "b", 1700000000, 450);
         auto* list = e.c.articles();
         e.c.selectView(int(ViewKind::Feed), second);
         list->setCurrentArticle(list->articleIdAt(0));
         QVERIFY(e.c.openAdjacentView(false));
         QCOMPARE(e.c.viewId(), first);
         add("https://a.example/feed", "old", 1600000000, 250);
-        const int row = list->navigationRow(-1, false) - 1;
-        QCOMPARE(row, list->count() - 1);
-        QCOMPARE(e.store.article(list->articleIdAt(row))->title, "old0");
+        const auto title = [&](int row) { return e.store.article(list->articleIdAt(row))->title; };
+        QVERIFY(title(list->count() - 1) != "old0");
+        const int row = list->navigationRow(-1, false);
+        QCOMPARE(row, list->count());
+        QCOMPARE(title(row - 1), "old0");
         QCOMPARE(list->stop(), -1);
         QVERIFY(e.c.openAdjacentView(true));
         QCOMPARE(e.c.viewId(), second);
+        // Forwards, more than a page arrives above the row at the top of the scrolled list.
+        const auto arrive = [&](const QString& prefix, int from) {
+            list->setScrollAnchor(10);
+            add("https://b.example/feed", prefix, from, 250);
+            QVERIFY(title(0) != prefix + "249");
+        };
+        arrive("newer", 1800000000);
+        QCOMPARE(list->navigationRow(-1), -1);
+        QCOMPARE(title(0), "newer249");
+        QCOMPARE(list->stop(), 1);
+        arrive("newest", 1900000000);
+        QVERIFY(e.c.openAdjacentView(false));              // turning around still leads back
+        QCOMPARE(e.c.viewId(), first);
     }
     void offlineIsToastedOncePerSpell() {
         Env e;

@@ -35,8 +35,8 @@ public:
     // The pause between two views: 1 before the first article, -1 after the last one, 0 when not at it.
     int stop() const { return m_stop; }
     // The open article's row for J (forward) or K. When the article left the
-    // list, the row before (J) or after (K) the place it had. At a stop, the row before (J) or after (K) the
-    // one to open.
+    // list, the row before (J) or after (K) the place it had. At a stop, -1 or count(), and going on
+    // from it loads the view again.
     Q_INVOKABLE int navigationRow(int currentIndex, bool forward = true);
     Q_INVOKABLE void setCurrentArticle(const QVariant& id) { m_current = id.toLongLong(); if (m_current) setStop(0); }
     Q_INVOKABLE void setScrollAnchor(int row) { m_anchor = articleIdAt(row); }
@@ -101,8 +101,6 @@ private:
     bool updateFlags(const QSet<qint64>& flags);
     void changeView(const ViewSelector& view, qint64 keep);
     void setStop(int stop);
-    bool fitsFilter(const ArticleRecord& row) const;
-    int rowFromStop(bool forward);
     void resetPages(bool restore = false);
     void finishReset(ArticlePage page, bool restore);
     int showPageAt(const ArticleRecord& target);

@@ -205,6 +205,43 @@ TestCase {
         }
     }
 
+    // Articles unstarred during the stop are neither opened nor marked read by the jump past them.
+    function test_feedBoundaryStarred() {
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        const win = makeWin(1400, true)
+        activate(win)
+        const { list, view } = win.parts
+        bulkFeed = TestSeed.addFeedWithUnread(60)
+        const beta = TestSeed.localFeedId("https://beta.example/feed")
+        App.selectView(5, beta)
+        const single = App.articles.articleIdAt(0)
+        const starred = App.articleDetails(single).isStarred
+        try {
+            App.setMarkReadOnScroll(account, true)
+            App.selectView(5, bulkFeed)
+            const ids = []
+            for (let row = 0; row < 60; ++row) ids.push(App.articles.articleIdAt(row))
+            for (const id of ids.concat(single)) App.setStarred(id, true)
+            App.viewMode = 2
+            App.selectView(5, beta)
+            win.focusPane(2)
+            list.next()
+            for (let n = 0; n < 5 && App.viewId !== bulkFeed; ++n) keyClick(Qt.Key_J)
+            verifyStop(win, "60 starred articles")
+            wait(750)
+            for (const id of ids.slice(0, 40)) App.setStarred(id, false)
+            compare(findChild(view, "viewStopCount").text, "20 starred articles")
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, ids[40])
+            wait(750)
+            compare(ids.filter(id => App.articleDetails(id).isRead), [ids[40]])
+        } finally {
+            App.viewMode = 0
+            App.setMarkReadOnScroll(account, marking)
+            App.setStarred(single, starred)
+        }
+    }
     function test_feedBoundary_data() {
         return [{tag: "standard", compact: false}, {tag: "compact", compact: true}]
     }
@@ -230,6 +267,9 @@ TestCase {
             compare(sidebar.currentRow, App.sidebar.rowForView(5, bulkFeed))
             verifyStop(win, "450 unread articles")
             wait(750)
+            const rows = list.children.find(item => item.model === App.articles)
+            rows.positionViewAtIndex(100, ListView.Beginning)      // K jumps back down from here
+            wait(750)
             compare(App.unreadCountInView(5, bulkFeed), 450)
             keyClick(Qt.Key_Up)
             compare(view.info.title, "Bulk 0")
@@ -240,7 +280,6 @@ TestCase {
             wait(750)
             compare(App.unreadCountInView(5, bulkFeed), 449)
             App.setMarkReadOnScroll(account, false)
-            const rows = list.children.find(item => item.model === App.articles)
             rows.positionViewAtBeginning()
             rows.positionViewAtEnd()
             wait(50)
