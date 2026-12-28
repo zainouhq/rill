@@ -765,8 +765,10 @@ Rectangle {
             x: pane.surfaceX(width)
             clip: Style.desktop.macOS
             anchors { top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
-            // A rejected loadHtml can leave the previous article in Chromium.
-            visible: !pane.browserOpen && !pane.loadFailed
+            // Without an article this would be an empty page as large as the pane, and on a Mac Chromium leaves
+            // part of it black for a moment when the window grows. A rejected loadHtml can leave the previous
+            // article in Chromium.
+            visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen && !pane.loadFailed
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.
             activeFocusOnPress: true

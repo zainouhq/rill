@@ -970,6 +970,29 @@ Item {
             }
         }
 
+        // An empty page is not worth a web view: on a Mac it can show black while the window grows.
+        function test_webViewNeedsAnArticle() {
+            view.articleId = 0
+            verify(!web().visible && findChild(view, "articlePrompt").visible)
+            const id = fixture("Shown", "<p>Text</p>", "https://fixture.example/shown")
+            open(id)
+            verify(web().visible)
+            compare(appJs("document.body.textContent.includes('Text')"), true)
+            view.articleId = 0
+            verify(!web().visible)
+            // Resized while hidden, it lays the next article out for the new size.
+            const width = root.width
+            try {
+                root.width = width - 150
+                open(id)
+                verify(web().visible)
+                tryVerify(() => Math.abs(appJs("innerWidth") - web().width) <= 1)
+                verify(App.removeFeed(fixtureFeed, App.removalCounts(fixtureFeed)))
+                fixtureFeed = 0
+                verify(view.articleRemoved && !web().visible)
+            } finally { root.width = width }
+        }
+
         // Deletion while open says so, drops the content and leaves no action behind.
         function test_removedArticleState() {
             App.settings.remoteImages = false
