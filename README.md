@@ -35,7 +35,11 @@ printf '[rill]\nSigLevel = Required\nServer = https://downloads.zainou.com/rill/
 sudo pacman -Sy rill-reader
 ```
 
-Omarchy writes a new `pacman.conf` when you change its channel. This hook adds the repository again:
+If only the last command fails, the repository is already added, and system updates fail with it too. Try again later, or
+remove the repository as described below.
+
+Omarchy writes a new `pacman.conf` when you change its channel. Once Rill is installed, this hook adds the repository
+again:
 
 ```bash
 mkdir -p ~/.config/omarchy/hooks/pre-refresh-pacman.d
