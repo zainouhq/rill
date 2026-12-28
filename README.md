@@ -1,40 +1,40 @@
 # Rill
 
-Rill is an RSS reader for the desktop that you use from the keyboard. It is made for
-[Omarchy](https://omarchy.org) and follows its colors, fonts and text size. It fetches feeds itself, syncs with
-FreshRSS and Miniflux, which are feed servers you can run yourself, and saves pages to read later.
+[Rill](https://rill.zainou.com/) is an RSS reader for Linux and macOS that you use from the keyboard. It fetches feeds
+itself, syncs with FreshRSS and Miniflux, which are feed servers you can run yourself, and saves pages to read later.
+On [Omarchy](https://omarchy.org) it follows your colors, fonts and text size, and on macOS the light or dark
+appearance.
 
 ![Rill in a dark theme: accounts and feeds on the left, the article list in the middle and an open article on the right.](docs/media/dark.webp)
 
 ## Install
 
-On Omarchy or Arch Linux, build and install the package:
+Download Rill from [downloads.zainou.com](https://downloads.zainou.com/rill/). The [changelog](CHANGELOG.md) says
+what is new.
+
+| System | How to install | Good to know |
+| --- | --- | --- |
+| Omarchy, Arch Linux | Download the package and run `sudo pacman -U ./rill-reader-*.pkg.tar.zst` in its folder | Update the system first, because the package uses its Qt. Rill is not in the AUR or the Arch repositories, so to update it, download and install the next package |
+| Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
+| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon, `x86_64` for Intel and `universal` for both. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
+| Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64), or [make the installer](docs/building.md#windows-download) | There is no download yet |
+
+On Omarchy, open Rill from the menu (`Super+Space`, then type Rill), or run `rill` in a terminal.
+`sudo pacman -R rill-reader` removes the package and keeps your library.
+
+To build the package from the newest source instead:
 
 ```bash
 git clone https://git.zainou.com/peter/rill && cd rill
 makepkg -si
 ```
 
-Open Rill from the Omarchy menu (`Super+Space`, then type Rill), or run `rill` in a terminal.
-
-To update it, run this in the same folder. The first command undoes the version number that `makepkg` writes into
-`PKGBUILD`.
+To update that build, run this in the same folder. The first command undoes the version number that `makepkg` writes
+into `PKGBUILD`.
 
 ```bash
 git restore PKGBUILD && git pull && makepkg -si
 ```
-
-`sudo pacman -R rill-reader` removes Rill and keeps your library.
-
-On other systems, download Rill from [downloads.zainou.com](https://downloads.zainou.com/rill/). The
-[changelog](CHANGELOG.md) says what is new.
-
-| System | How to install | Good to know |
-| --- | --- | --- |
-| Omarchy, Arch Linux | `makepkg -si`, as above | Rill is made for these |
-| Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
-| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon, `x86_64` for Intel and `universal` for both. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
-| Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64), or [make the installer](docs/building.md#windows-download) | There is no download yet |
 
 ## First steps
 
