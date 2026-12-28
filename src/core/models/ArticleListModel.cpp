@@ -19,6 +19,8 @@ QString highlightTitle(const ArticleRecord& row) {
 ArticleCursor key(const ArticleRecord& row) {
     return {row.publishedAt, row.id};
 }
+
+constexpr ArticleCursor beforeOldest{std::numeric_limits<qint64>::min(), 0};
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
@@ -121,6 +123,7 @@ void ArticleListModel::setView(const ViewSelector& view, qint64 keep) {
 void ArticleListModel::changeView(const ViewSelector& view, qint64 keep) {
     m_view = view;
     m_current = keep;
+    setStop(0);
     m_sticky.clear();
     if (keep) m_sticky.insert(keep);
     m_heldPreviews.clear();
@@ -130,21 +133,29 @@ void ArticleListModel::changeView(const ViewSelector& view, qint64 keep) {
     emit viewChanged();
 }
 
-bool ArticleListModel::atFeedEdge(bool forward) const {
-    // A failed page fetch leaves its cursor intact. Never skip that page.
-    return !m_changing && !m_loadFailed && m_query.isEmpty() && m_current && !m_rows.isEmpty()
-        && !(forward ? m_next : m_start) && m_current == (forward ? m_rows.last() : m_rows.first()).id;
+void ArticleListModel::setStop(int stop) {
+    if (stop == m_stop) return;
+    m_stop = stop;
+    emit stopChanged();
 }
 
-ArticleListModel::EdgeResult ArticleListModel::openFeedEdge(const ViewSelector& view, bool forward) {
-    // Probe without publishing empty views. Pending edits apply across feeds,
-    // but rows held or cleared in the current feed do not.
+bool ArticleListModel::atViewEdge(bool forward) const {
+    if (m_changing || m_loadFailed || !m_query.isEmpty()) return false;
+    // A stop leads back, and on when a sync left nothing to open in the view.
+    if (m_stop) return m_rows.isEmpty() || m_stop == (forward ? -1 : 1);
+    // A failed page fetch leaves its cursor intact. Never skip that page.
+    return m_current && !m_rows.isEmpty() && !(forward ? m_next : m_start)
+           && m_current == (forward ? m_rows.last() : m_rows.first()).id;
+}
+
+ArticleListModel::EdgeResult ArticleListModel::openViewEdge(const ViewSelector& view, bool forward) {
+    // Probe without publishing empty views. Pending edits apply across views,
+    // but rows held or cleared in the current one do not.
     const auto [hidden, sticky] = pageMembership({});
     ArticlePage page;
     const auto version = m_store.readConsistently([&](qint64) {
-        constexpr ArticleCursor oldest{std::numeric_limits<qint64>::min(), 0};
         page = forward ? m_store.articlePage(view, {}, {}, hidden, sticky)
-                       : m_store.newerArticles(view, {}, oldest, hidden, sticky);
+                       : m_store.newerArticles(view, {}, beforeOldest, hidden, sticky);
         return page.ok;
     });
     if (!version) return EdgeResult::Failed;
@@ -156,11 +167,13 @@ ArticleListModel::EdgeResult ArticleListModel::openFeedEdge(const ViewSelector& 
     m_dataVersion = version;
     m_start = forward ? std::nullopt : std::exchange(page.next, std::nullopt);
     finishReset(std::move(page), false);
+    setStop(forward ? 1 : -1);
     return EdgeResult::Opened;
 }
 
 void ArticleListModel::setFilter(ViewFilter filter) {
     if (filter == m_view.filter) return;
+    setStop(0);
     m_view.filter = filter;
     m_sticky.clear();
     m_heldPreviews.clear();
@@ -172,6 +185,7 @@ void ArticleListModel::setFilter(ViewFilter filter) {
 
 void ArticleListModel::setDay(DayInterval day) {
     if (day == m_view.day) return;
+    setStop(0);
     // Every loaded row left with the old day. Start the new one from its newest article, as
     // another filter does, rather than at the old window's place.
     m_view.day = day;
@@ -191,6 +205,7 @@ void ArticleListModel::setDay(DayInterval day) {
 
 void ArticleListModel::setIncludeHidden(bool include) {
     if (include == m_view.includeHidden) return;
+    setStop(0);
     m_view.includeHidden = include;
     m_sticky.clear();
     m_heldPreviews.clear();
@@ -203,6 +218,7 @@ void ArticleListModel::setIncludeHidden(bool include) {
 void ArticleListModel::setSearchQuery(const QString& query) {
     if (query == m_query.text() && !m_loadFailed) return;
     m_query = SearchQuery(query, m_query.mode());
+    setStop(0);
     emit searchQueryChanged();
     resetPages(m_query.isEmpty());
 }
@@ -309,6 +325,7 @@ qint64 ArticleListModel::accountIdAt(int row) const {
 }
 
 int ArticleListModel::nextUnreadRow(int fromRow) {
+    if (m_stop < 0) return -1;   // after the last article
     for (int i = std::max(0, fromRow + 1); i < count(); ++i)
         if (!isReadAt(i)) return i;
     if (!canFetchMore()) return -1;
@@ -334,7 +351,17 @@ int ArticleListModel::nextUnreadRow(int fromRow) {
 // A backfill or a re-saved link can put the open article far from the viewport.
 // Keep the viewport on refresh and restore the open article only for navigation.
 int ArticleListModel::navigationRow(int currentIndex, bool forward) {
-    if (!m_current || m_changing) return -1;
+    if (m_changing) return -1;
+    if (!m_current) {
+        // Nothing in the view is open yet, so go on from what it holds by now. Since the stop, articles can have
+        // arrived past the loaded rows, and rows kept on screen can have been read or unstarred.
+        if (m_stop && forward == (m_stop > 0)) {
+            m_sticky.clear();
+            m_heldPreviews.clear();
+            resetPages();
+        }
+        return m_stop < 0 ? count() : -1;
+    }
     if (articleIdAt(currentIndex) == m_current) return currentIndex;
     const int row = rowForArticle(m_current);
     if (row >= 0) return row;
@@ -415,6 +442,11 @@ ArticlePage ArticleListModel::readWindow(Load load) {
         window.query = m_store.resolveSearch(m_view, m_query, window.hidden, window.sticky);
         if (load == Load::Refresh && window.query == m_query) return refreshPage(window);
 
+        if (load == Load::Last) {
+            window.page = m_store.newerArticles(m_view, window.query, beforeOldest, window.hidden, window.sticky);
+            window.start = std::exchange(window.page.next, std::nullopt);
+            return window.page.ok;
+        }
         // A new expression has its own ordering. Keep a reading position only
         // if the row still belongs to this result, otherwise start at the head.
         window.page = m_store.articlePage(m_view, window.query, {}, window.hidden, window.sticky);
@@ -442,7 +474,7 @@ ArticlePage ArticleListModel::readWindow(Load load) {
 void ArticleListModel::resetPages(bool restore) {
     QScopedValueRollback guard(m_changing, true);
     beginResetModel();
-    finishReset(readWindow(restore ? Load::Restore : Load::First), restore);
+    finishReset(readWindow(restore ? Load::Restore : m_stop < 0 ? Load::Last : Load::First), restore);
 }
 
 void ArticleListModel::finishReset(ArticlePage page, bool restore) {

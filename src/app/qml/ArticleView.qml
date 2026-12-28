@@ -19,6 +19,10 @@ Rectangle {
     readonly property bool webFocused: scrollTarget()?.activeFocus ?? false
     signal webLeft(int step)                 // Tab went past the last or first link of the page
     property bool showPrompt: true
+    // Between two feeds or folders (see ArticleList.stepView): the pane names the one just opened.
+    readonly property bool atStop: articleId <= 0 && App.articles.stop !== 0
+    // A search, say, ends the stop with no article to go on with, so a web page kept open for it closes.
+    onAtStopChanged: if (!atStop) Qt.callLater(() => { if (articleId <= 0 && !App.articles.stop) closeBrowser() })
     readonly property color messageColor: Style.readable(Theme.darkForeground, color)
     property var articleId: 0
     property var info: ({})
@@ -110,6 +114,8 @@ Rectangle {
     }
     // At the end of a live page Space stays put: jumping to the next article there would surprise.
     function pageDown() {
+        // With no article there is nothing to scroll, and the hidden web view need not answer.
+        if (articleId <= 0) { if (!browserOpen) reachedEnd(); return }
         const v = scrollTarget(), live = browserOpen, id = articleId
         if (v) v.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !live && !pane.browserOpen && id === pane.articleId) pane.reachedEnd() })
     }
@@ -493,7 +499,8 @@ Rectangle {
     Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 
     function resetDocument() {
-        if (!info.id) closeBrowser()
+        // After a stop the web page goes on with the next article. This can run before atStop is up to date.
+        if (!info.id && !(articleId <= 0 && App.articles.stop)) closeBrowser()
         const reader = info.readingMode === "reader"
         const website = info.readingMode === "website"
         // A pending manual request can finish on a return visit. A Website
@@ -963,7 +970,7 @@ Rectangle {
         Text {
             anchors.centerIn: browserLoader
             width: Math.min(420, browserLoader.width - 48)
-            visible: pane.browserOpen && (pane.browserFailed || pane.browserUrl === "")
+            visible: pane.browserOpen && !pane.atStop && (pane.browserFailed || pane.browserUrl === "")
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: pane.browserUrl === "" ? "This article has no web page" : "This page could not be loaded — press V to open it in the browser"
             color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
@@ -982,9 +989,32 @@ Rectangle {
         Text {
             objectName: "articlePrompt"
             anchors.centerIn: parent
-            visible: pane.articleId <= 0 && pane.showPrompt
+            visible: pane.articleId <= 0 && pane.showPrompt && !pane.atStop
             text: "Select an article"
             color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+        }
+        Column {
+            objectName: "viewStop"
+            anchors.centerIn: parent
+            width: Math.min(420, parent.width - 48)
+            visible: pane.atStop
+            spacing: 4
+            Text {
+                objectName: "viewStopTitle"
+                width: parent.width
+                text: App.sidebar.heldTitle
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
+                color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(18); font.weight: Font.DemiBold
+            }
+            Text {
+                objectName: "viewStopCount"
+                readonly property int count: App.sidebar.heldCount
+                width: parent.width
+                text: (count || "No") + (App.viewMode === 2 ? " starred" : " unread") + (count === 1 ? " article" : " articles")
+                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            }
         }
     }
 }

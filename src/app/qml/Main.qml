@@ -241,7 +241,8 @@ ApplicationWindow {
         else if (d > 0) articleList.next(); else articleList.previous()
     }
     // Down/Up: as J/K, except that the focused article pane scrolls the article a line instead.
-    function arrowStep(d) { if (focusedPane === 3) articleView.scrollLines(d); else step(d) }
+    // At a stop there is nothing to scroll.
+    function arrowStep(d) { if (focusedPane === 3 && !articleView.atStop) articleView.scrollLines(d); else step(d) }
     function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
     function restoreFocus() {
         if (dialogs.dialogOpen) return
@@ -366,6 +367,7 @@ ApplicationWindow {
             // Clicking a story returns the keys to the list, except when following links in Website mode.
             onFocusRequested: if (!win.browserOpen) win.ensureFocusVisible(2)
             onArticleActivated: function(id) { win.showArticle(id) }
+            onStopped: win.showArticle(0)
             onPopRequested: win.popStack()
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
@@ -714,10 +716,10 @@ ApplicationWindow {
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }
-    // A manual view change closes the web page. J/K keep following the article across feeds.
+    // A manual view change closes the web page. J/K keep following the article across feeds and folders.
     Connections { target: App
         function onFeedRemovalRequested(feedId) { editor.begin(5, feedId, true, 0) }
-        function onViewChanged() { if (win.browserOpen && !articleList.steppingFeed) win.closeBrowser() }
+        function onViewChanged() { if (win.browserOpen && !articleList.steppingView) win.closeBrowser() }
         function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
     function viewAccount(id) {
@@ -795,12 +797,13 @@ ApplicationWindow {
     Shortcut { sequences: ["Tab"]; enabled: win.tabEnabled; onActivated: win.moveByKey(() => win.focusStep(1)) }
     Shortcut { sequences: ["Shift+Tab", "Shift+Backtab", "Backtab"]; enabled: win.tabEnabled
                onActivated: win.moveByKey(() => win.focusStep(-1)); onActivatedAmbiguously: activated() }
-    Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
-    Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
+    // A key held down pauses at a stop until it is pressed again, or it would open and read articles unseen.
+    Shortcut { sequences: ["Down"]; autoRepeat: !articleView.atStop; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
+    Shortcut { sequences: ["Up"]; autoRepeat: !articleView.atStop; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
     Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }
     Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleSidebar) }
-    Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
-    Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
+    Shortcut { sequences: ["J"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(1) }
+    Shortcut { sequences: ["K"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     // From the list (any mode) it goes to the rendered article, as Right would without the web page.
     Shortcut { autoRepeat: false; sequences: ["Return", "Enter"]
