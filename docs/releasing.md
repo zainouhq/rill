@@ -46,10 +46,11 @@ password on the runner, not in the variable. The build then fails if a signature
 
 ## Assemble the release
 
-Unpack the three artifacts of the tag's runs and put them together on Linux:
+Unpack the three artifacts of the tag's runs and put them together on Arch or Omarchy:
 
 ```bash
-RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos Rill-windows-x64 release
+RILL_UPDATE_SIGNING_KEY=FILE RILL_PACKAGE_SIGNING_KEY=FILE \
+    scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos Rill-windows-x64 release
 ```
 
 Leave `Rill-windows-x64` out for a release without a Windows download. The script checks all sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
@@ -57,6 +58,21 @@ install a version only if that Ed25519 signature fits the [public key](../data/u
 Back up the private key offline. Without it, nobody's Rill can update itself, and everyone has to download the
 next version by hand. To change the key, first release a version that contains the new one and is still signed
 with the old one.
+
+The script also makes the pacman repository that Arch and Omarchy install Rill from: `rill.db`, `rill.files`, the
+signatures of both and of the package, and `rill-package-key.asc`. People add
+`https://downloads.zainou.com/rill/latest` as its server, so every release needs these files. Pacman stops a whole system
+update when it cannot read a repository. `RILL_PACKAGE_SIGNING_KEY` is the private OpenPGP key to
+[data/package-key.asc](../data/package-key.asc), which was made like this:
+
+```bash
+export GNUPGHOME=$(mktemp -d)
+gpg --batch --passphrase '' --quick-gen-key 'Rill packages' ed25519 sign never
+gpg --armor --export-secret-keys > PRIVATE_KEY_FILE
+gpg --armor --export > data/package-key.asc
+```
+
+Back it up offline too. With another key, everyone has to trust that one by hand before Rill updates again.
 
 Attach all files of `release/` at once to a stable release in Forgejo, on a tag of the form `v1.2.3`.
 downloads.zainou.com copies them from there once `rill` is among its projects, and takes files up to 300 MiB.

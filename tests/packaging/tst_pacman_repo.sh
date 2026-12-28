@@ -86,5 +86,5 @@ publish release "$package"
 pacman -Syu --noconfirm --noprogressbar >/dev/null
 [[ $(installed) == "$(LC_ALL=C pacman -Qp "$package" | cut -d' ' -f2)" ]]
 pacman -Fy --noprogressbar >/dev/null
-pacman -Fl rill-reader | grep -q ' usr/bin/rill$'
+grep -q ' usr/bin/rill$' <<< "$(pacman -Fl rill-reader)"
 echo "tst_pacman_repo: passed"
