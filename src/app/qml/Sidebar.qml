@@ -6,6 +6,7 @@ Rectangle {
     id: pane
     color: Style.desktop.sidebarSurface
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     property Item refreshHost
     property Item nextControl
     property alias currentRow: list.currentIndex
@@ -184,7 +185,7 @@ Rectangle {
         function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
+    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     // Keep a cancelled row tap from reaching the overlay scrim underneath.
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {

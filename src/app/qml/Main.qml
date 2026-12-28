@@ -41,6 +41,14 @@ ApplicationWindow {
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
     property int focusedPane: 2
     property Item paneControl: null
+    // Moving between panes with the keys shows a line on one where no selected row says that they work there.
+    // A press puts it away.
+    property bool paneLine: false
+    function moveByKey(move) {
+        const before = activeFocusItem
+        move()
+        if (activeFocusItem !== before) paneLine = true
+    }
     property var currentArticleId: 0
     property int paneBeforeWebsite: -1                         // focused when the Website default took focus
     property alias confirmDialog: confirm
@@ -277,6 +285,7 @@ ApplicationWindow {
             x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(0); clip: true
             paneFocused: win.focusedPane === 0
+            showLine: win.paneLine
             Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
@@ -289,6 +298,7 @@ ApplicationWindow {
             x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
+            showLine: win.paneLine
             // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
             // move the selection, so subscriptions can be browsed; Enter then opens the list.
             onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
@@ -316,6 +326,7 @@ ApplicationWindow {
             height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
+            showLine: win.paneLine
             paneExposed: enabled && !settingsPage.visible
             stackMode: win.mode === 1
             // Clicking a story returns the keys to the list, except when following links in Website mode.
@@ -334,6 +345,7 @@ ApplicationWindow {
             height: parent.height - (footer.fullWidth ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
+            showLine: win.paneLine
             stackMode: win.mode === 1
             articleId: win.currentArticleId
             showPrompt: articleList.emptyKind === ""
@@ -725,25 +737,33 @@ ApplicationWindow {
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() }
         function onArticleOpenRequested(id) { win.openArticle(id) } }
 
+    // Above the header and the panes, so that it sees each press before a button or the web page takes it.
+    Item {
+        parent: win.header.parent
+        anchors.fill: parent
+        z: 1000
+        PointHandler { acceptedButtons: Qt.AllButtons; onActiveChanged: if (active) win.paneLine = false }
+    }
+
     // ---- keyboard map -----------------------------------------------------------
     // An open context menu takes the keys: arrows walk its items, and letters must not act behind it.
     readonly property bool menuOpen: sidebar.menuOpen || articleList.menuOpen || articleView.menuOpen
     readonly property bool readerEnabled: !welcome && !modal && !menuOpen
     readonly property bool keysEnabled: readerEnabled && !typing
     readonly property bool arrowsEnabled: keysEnabled
-    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
-    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(1) }
+    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.moveFocus(-1)) }
+    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.moveFocus(1)) }
     Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
     Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
-    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
-    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.toggleSidebar() }
+    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }
+    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleSidebar) }
     Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
     Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     // From the list (any mode) it goes to the rendered article, as Right would without the web page.
     Shortcut { autoRepeat: false; sequences: ["Return", "Enter"]
                enabled: win.keysEnabled && ((win.mode !== 3 && win.focusedPane <= 1) || (win.focusedPane === 2 && articleView.articleId > 0))
-               onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
+               onActivated: win.moveByKey(() => win.ensureFocusVisible(win.focusedPane + 1)) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
