@@ -155,7 +155,8 @@ printf '[rill]\nSigLevel = Required\nServer = https://downloads.zainou.com/rill/
 { grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
     echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf; } &amp;&amp;
 sudo pacman -Sy rill-reader</code></pre>
-      <p><a href="https://git.zainou.com/peter/rill/src/branch/master/README.md#omarchy-and-arch-linux">How to keep it when you change Omarchy’s channel, and how to remove it</a></p>
+      <p role="status" class="copied"></p>
+      <p>If only the last command fails, the repository is already added and system updates fail with it too. Try again later or <a href="https://git.zainou.com/peter/rill/src/branch/master/README.md#omarchy-and-arch-linux">remove it</a>. The same guide shows how to keep it when you change Omarchy’s channel.</p>
     </section>
     <section>
       <h3>Other Linux</h3>

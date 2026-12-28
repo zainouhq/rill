@@ -26,11 +26,13 @@ async function checkFiles() {
 
   // The commands for Arch are the ones in the README, which the packaging tests run.
   const commands = readFileSync(new URL('../README.md', import.meta.url), 'utf8').match(/### Omarchy and Arch Linux\n.*?```bash\n(.*?)\n```/s)?.[1]
-  const shown = html.match(/<pre id="arch".*?><code>(.*?)<\/code>/s)?.[1].replaceAll('&amp;', '&').replaceAll('&lt;', '<').replaceAll('&gt;', '>')
+  const shown = html.match(/<pre[^>]* id="arch"[^>]*><code>(.*?)<\/code>/s)?.[1].replaceAll('&amp;', '&').replaceAll('&lt;', '<').replaceAll('&gt;', '>')
   if (!commands || shown !== commands) missing.push('the commands for Arch differ from the README')
 
-  // Also the addresses in those commands: until a release has the package repository, this page must not go live.
+  // Also the addresses in those commands, and what pacman reads first from there: until a release has the complete
+  // package repository, this page must not go live.
   const downloads = new Set([...html.matchAll(/https:\/\/downloads\.zainou\.com\/[\w.\/+-]+/g)].map(match => match[0]))
+  for (const file of ['rill.db', 'rill.db.sig']) downloads.add('https://downloads.zainou.com/rill/latest/' + file)
   const broken = await Promise.all([...downloads].map(async url => {
     const response = await fetchFrom(url, { method: 'HEAD' })
     return response.ok ? undefined : `${url} returned ${response.status}`

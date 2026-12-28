@@ -290,14 +290,15 @@ for (const button of page.querySelectorAll('[data-copy]')) {
   button.hidden = !navigator.clipboard
   button.onclick = async () => {
     const text = $('#' + button.dataset.copy)
+    const said = $('.copied')
+    said.textContent = ''
     try {
       await navigator.clipboard.writeText(text.textContent)
-      button.textContent = 'Copied'
+      said.textContent = 'Copied.'
     } catch {
       getSelection().selectAllChildren(text)
-      button.textContent = 'Selected'
+      said.textContent = 'The browser did not allow copying. The commands are selected, so copy them yourself.'
     }
-    setTimeout(() => button.textContent = 'Copy commands', 2000)
   }
 }
 
