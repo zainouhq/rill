@@ -286,6 +286,21 @@ for (const link of page.querySelectorAll('[data-install]')) link.onclick = event
   $('.install').showModal()
 }
 
+for (const button of page.querySelectorAll('[data-copy]')) {
+  button.hidden = !navigator.clipboard
+  button.onclick = async () => {
+    const text = $('#' + button.dataset.copy)
+    try {
+      await navigator.clipboard.writeText(text.textContent)
+      button.textContent = 'Copied'
+    } catch {
+      getSelection().selectAllChildren(text)
+      button.textContent = 'Selected'
+    }
+    setTimeout(() => button.textContent = 'Copy commands', 2000)
+  }
+}
+
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.target.closest('input, textarea, select, [contenteditable]') || page.querySelector('dialog[open]')) return
   const key = event.key.toLowerCase()

@@ -144,9 +144,23 @@
     <form method="dialog"><button aria-label="Close">×</button></form>
     <h2>Get Rill 0.1.4</h2>
     <section>
-      <h3>Linux</h3>
+      <h3>Omarchy and Arch Linux</h3>
+      <button class="pill" data-copy="arch" hidden>Copy commands</button>
+      <p>Update the system first, then run this. It adds Rill’s package repository and the key that signs it. Rill then updates with the system.</p>
+      <pre id="arch" tabindex="0" aria-label="Commands for Omarchy and Arch Linux"><code>curl -fsSLO https://downloads.zainou.com/rill/latest/rill-package-key.asc &amp;&amp;
+sudo pacman-key --add rill-package-key.asc &amp;&amp;
+sudo pacman-key --lsign-key D76CDCA5FA787BB7F49402995969E5AC13789B67 &amp;&amp;
+printf '[rill]\nSigLevel = Required\nServer = https://downloads.zainou.com/rill/latest\n' |
+    sudo tee /etc/pacman.d/rill.conf &amp;&amp;
+{ grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
+    echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf; } &amp;&amp;
+sudo pacman -Sy rill-reader</code></pre>
+      <p><a href="https://git.zainou.com/peter/rill/src/branch/master/README.md#omarchy-and-arch-linux">How to keep it when you change Omarchy’s channel, and how to remove it</a></p>
+    </section>
+    <section>
+      <h3>Other Linux</h3>
       <a class="pill" href="https://downloads.zainou.com/rill/v0.1.4/Rill-0.1.4-x86_64.AppImage">AppImage <small>152 MB</small></a>
-      <p>For Omarchy and other x86-64 systems with glibc 2.39 or newer, as in Ubuntu 24.04. Make the file executable and open it. It updates itself.</p>
+      <p>For x86-64 systems with glibc 2.39 or newer, as in Ubuntu 24.04. Make the file executable and open it. It updates itself.</p>
     </section>
     <section data-system="mac">
       <h3>macOS</h3>
