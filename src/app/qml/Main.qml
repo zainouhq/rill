@@ -277,6 +277,14 @@ ApplicationWindow {
         anchors.fill: parent
         anchors.bottomMargin: footer.fullWidth ? footer.height : 0
 
+        // The width the panes share. They slide when one of them hides or shows, but a resize moves them at
+        // once: sliding after every step, they would trail behind the edge of the window.
+        property real span: 0
+        property bool resizing: false
+        function follow() { resizing = true; span = width; resizing = false }
+        onWidthChanged: follow()
+        Component.onCompleted: follow()
+
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
         // window width: the list gives way first, then the sidebar, then the accounts pane. The
         // overlay (mode 2) keeps its own widths; only the list shares the row with the article there.
@@ -284,15 +292,15 @@ ApplicationWindow {
         // slides to x 0 and keeps its width (listMaxW counts the left panes as if they were there),
         // and the article pane takes the rest.
         readonly property bool leftHidden: win.browserOpen && win.mode === 3
-        readonly property int accountsMaxW: Math.max(Style.accountsMin, width - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
-        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, width - Style.articleMin - Style.listMin - 2 - shownAccountsW)
-        readonly property int listMaxW: Math.max(Style.listMin, width - Style.articleMin - 1 - (win.mode === 3 ? shownAccountsW + shownSidebarW + (shownSidebarW > 0 ? 1 : 0) : 0))
+        readonly property int accountsMaxW: Math.max(Style.accountsMin, span - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
+        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, span - Style.articleMin - Style.listMin - 2 - shownAccountsW)
+        readonly property int listMaxW: Math.max(Style.listMin, span - Style.articleMin - 1 - (win.mode === 3 ? shownAccountsW + shownSidebarW + (shownSidebarW > 0 ? 1 : 0) : 0))
         readonly property int shownAccountsW: !win.accountsVisible ? 0 : Math.min(accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth, win.mode === 3 ? accountsMaxW : Style.accountsMax)
         readonly property int shownSidebarW: win.sidebarCollapsed ? 0 : Math.min(sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth, win.mode === 3 ? sidebarMaxW : Style.sidebarMax)
         readonly property int accountsW: leftHidden ? 0 : shownAccountsW
         readonly property int sidebarW: leftHidden ? 0 : shownSidebarW
         readonly property int listW: Math.min(listSplit.dragging ? listSplit.dragValue : App.settings.listWidth, listMaxW)
-        readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
+        readonly property bool animate: !resizing && !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
 
         function paneX(i) {
             if (win.mode === 3) return i === 0 ? 0 : i === 1 ? accountsW : i === 2 ? accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) : accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) + listW + 1
@@ -303,14 +311,14 @@ ApplicationWindow {
                 if (i === 1) return win.overlayOpen ? accountsW : -App.settings.sidebarWidth
                 return i === 2 ? 0 : listW + 1
             }
-            return i < win.stackDepth ? -width / 3 : i === win.stackDepth ? 0 : width
+            return i < win.stackDepth ? -span / 3 : i === win.stackDepth ? 0 : span
         }
         function paneW(i) {
-            if (win.mode === 1) return width
+            if (win.mode === 1) return span
             if (i === 0) return accountsW
             if (i === 1) return win.mode === 2 ? App.settings.sidebarWidth : sidebarW
             if (i === 2) return listW
-            return win.mode === 3 ? width - paneX(3) : width - listW - 1
+            return win.mode === 3 ? span - paneX(3) : span - listW - 1
         }
         function paneOpacity(i) { return win.mode === 1 && i < win.stackDepth ? 0.6 : 1 }
 

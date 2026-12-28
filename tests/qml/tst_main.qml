@@ -2951,6 +2951,63 @@ TestCase {
         verify(win.popStack()); compare(win.visiblePanes(), [1])
         verify(!win.popStack()); compare(win.visiblePanes(), [1])   // accounts hidden: already at the bottom of the stack
     }
+    // The panes slide when one of them hides or shows. A resize is no slide: they keep up with the window.
+    function test_panesFollowTheWindowWithoutASlide_data() {
+        return [{tag: "three panes", from: 1400, to: 1700}, {tag: "smaller", from: 1700, to: 1400}, {tag: "list gives way", from: 1400, to: 1100, listWidth: 480},
+                {tag: "overlay", from: 800, to: 900}, {tag: "stack", from: 600, to: 500}]
+    }
+    function test_panesFollowTheWindowWithoutASlide(data) {
+        verify(!Style.reduceMotion)
+        if (data.listWidth) App.settings.listWidth = data.listWidth
+        const win = makeWin(data.from, true)
+        const view = win.parts.view, list = win.parts.list
+        const edge = () => win.mode === 1 ? view.width : view.x + view.width
+        const mode = win.mode
+        tryVerify(() => edge() === data.from)
+        wait(Style.paneSlide + 100)                             // whatever moved at the start has stopped
+        const seen = []
+        const note = () => seen.push(view.x + " " + view.width + " " + list.x + " " + list.width)
+        for (const pane of [view, list]) { pane.xChanged.connect(note); pane.widthChanged.connect(note) }
+        win.width = data.to
+        tryVerify(() => edge() === data.to)
+        const there = seen[seen.length - 1], steps = seen.length
+        wait(Style.paneSlide + 100)
+        compare(win.mode, mode)
+        compare(seen[seen.length - 1], there)
+        compare(seen.length, steps)
+        verify(steps <= 4, "one step for each value, not a slide: " + seen.join(", "))
+    }
+    function test_resizeDuringASlideEndsInPlace() {
+        const win = makeWin(1400, true)
+        const view = win.parts.view
+        tryVerify(() => view.x + view.width === 1400)
+        wait(Style.paneSlide + 100)
+        const before = view.x
+        const xs = []
+        view.xChanged.connect(() => xs.push(view.x))
+        win.sidebarCollapsed = true
+        tryVerify(() => view.x < before)
+        verify(view.x > before - 240, "hiding the sidebar still slides: " + view.x)
+        win.width = 1500
+        tryVerify(() => view.x === before - 241 && view.x + view.width === 1500)
+        verify(xs.length > 2)
+        win.sidebarCollapsed = false
+        tryVerify(() => view.x === before && view.x + view.width === 1500)
+    }
+    // As a dragged edge does it: many small steps, through all three layouts and back.
+    function test_dragOfTheWindowEdgeEndsInPlace() {
+        const win = makeWin(1400, true)
+        const view = win.parts.view, list = win.parts.list, sidebar = win.parts.sidebar
+        const at = () => [sidebar.x, sidebar.width, list.x, list.width, view.x, view.width].join(" ")
+        tryVerify(() => at() === "0 240 241 320 562 838")
+        const drag = function(from, to) {
+            for (let w = from; w !== to; w += Math.sign(to - from) * 20) { win.width = w; wait(4) }
+            win.width = to
+        }
+        drag(1400, 800); tryVerify(() => at() === "-240 240 0 320 321 479")
+        drag(800, 500); tryVerify(() => list.x === 0 && list.width === 500 && view.x === 500 && view.width === 500)
+        drag(500, 1400); tryVerify(() => at() === "0 240 241 320 562 838")
+    }
     function test_resizeAcrossBoundaryReflows() {
         const win = makeWin(1400)
         win.width = 900; compare(win.mode, 2); compare(win.visiblePanes(), [2, 3])
