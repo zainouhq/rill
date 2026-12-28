@@ -71,7 +71,7 @@ Rectangle {
     function navigationRow(forward) {
         const previousIndex = list.currentIndex
         const row = App.articles.navigationRow(previousIndex, forward !== false)
-        if (row >= 0 && row < list.count && row !== previousIndex) holdPosition(currentArticleId, 0)
+        if (currentArticleId > 0 && row >= 0 && row !== previousIndex) holdPosition(currentArticleId, 0)
         return row
     }
     function activate(row) {

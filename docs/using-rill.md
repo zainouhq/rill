@@ -13,7 +13,9 @@ the focused pane; in the article pane, `Down` / `Up` scroll instead. When no sel
 row shows which pane the keys work in, a line on top of it does, until you click.
 
 Past the last article of a feed or folder, the next one opens and shows its name and
-number of unread articles; press the key again to open its first article.
+number of unread articles, or starred ones while the list shows Starred. Press the key
+again to open its first article. Backwards, the first article leads to the previous feed
+or folder and then to its last article.
 
 `Tab` / `Shift+Tab` stop once at each pane and each row of buttons. There, `Left` / `Right`
 choose a button, `Enter` presses it and `Escape` returns to the pane. After the article

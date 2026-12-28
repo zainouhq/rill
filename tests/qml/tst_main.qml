@@ -106,13 +106,15 @@ TestCase {
         const { list, view } = win.parts
         compare(win.currentArticleId, 0)
         compare(list.currentIndex, -1)
-        verify(findChild(view, "viewStop").visible)
+        const stop = findChild(view, "viewStop")
+        verify(stop.visible)
+        tryVerify(() => { const x = stop.mapToItem(win.contentItem, 0, 0).x; return x >= 0 && x + stop.width <= win.width })
         verify(!findChild(view, "articlePrompt").visible)
         compare(findChild(view, "viewStopTitle").text, App.sidebar.heldTitle)
         compare(findChild(view, "viewStopCount").text, count)
     }
     function test_folderBoundary_data() {
-        return [{tag: "wide", width: 1400}, {tag: "stack", width: 500}]
+        return [{tag: "wide", width: 1400, key: Qt.Key_J}, {tag: "stack", width: 500, key: Qt.Key_Down}]
     }
     function test_folderBoundary(data) {
         const win = makeWin(data.width, true)
@@ -131,12 +133,16 @@ TestCase {
             compare(view.info.title, "Alpha two")
             const unread = App.unreadCountInView(4, news)
             verify(unread > 1)
-            step(Qt.Key_J)
+            // From the list, where a narrow window hides the article pane. The key is still held down.
+            if (data.tag === "stack") { keyClick(Qt.Key_Left); compare(win.focusedPane, 2) }
+            keyPress(data.key)
+            for (let n = 0; n < 5; ++n) verify(TestSeed.repeatKey(data.key))
             compare([App.viewKind, App.viewId], [4, news])
             compare(sidebar.currentRow, App.sidebar.rowForView(4, news))
             verifyStop(win, unread + " unread articles")
             compare(App.unreadCountInView(4, news), unread)
-            compare(step(Qt.Key_J), App.articleDetails(App.articles.articleIdAt(0)).title)
+            keyRelease(data.key)
+            compare(step(data.key), App.articleDetails(App.articles.articleIdAt(0)).title)
             compare(App.unreadCountInView(4, news), unread - 1)
             // Everything in Games is read, so there is nothing to go back to.
             step(Qt.Key_K)
@@ -259,6 +265,20 @@ TestCase {
             keyClick(Qt.Key_K)
             verifyStop(win, "449 unread articles")
             verify(win.browserOpen && !view.browser)          // no page, and no sound, until the next article
+            // A search ends the stop, and the web page with it.
+            keyClick(Qt.Key_Slash)
+            keyClick(Qt.Key_B)
+            tryVerify(() => !win.browserOpen)
+            verify(findChild(view, "articlePrompt").visible && !findChild(view, "viewStop").visible)
+            verify(sidebar.enabled)
+            list.closeSearch()
+            App.selectView(5, feed)
+            win.focusPane(2)
+            list.next()
+            verify(win.openBrowser())
+            keyClick(Qt.Key_K)
+            verifyStop(win, "449 unread articles")
+            verify(win.browserOpen && !view.browser)
             keyClick(Qt.Key_K)
             compare(view.info.title, "Bulk 0")
             verify(win.browserOpen && view.browser)

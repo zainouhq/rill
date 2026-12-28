@@ -4157,18 +4157,60 @@ private slots:
         e.c.setViewMode(int(ViewFilter::Unread));
         QCOMPARE(list->stop(), 0);
         QCOMPARE(step(a, true), c);
-        QVERIFY(e.c.markAllRead(int(ViewKind::Folder), c) > 0);
+        QCOMPARE(list->navigationRow(-1), -1);
+        e.store.setRead(list->articleIdAt(0), true);
+        QCOMPARE(e.c.sidebar()->heldCount(), 1);
+        QCOMPARE(list->count(), 2);
+        QCOMPARE(list->navigationRow(-1), 0);              // the next one is row 1
+        QVERIFY(!e.c.openAdjacentView(true));
+        e.store.setRead(list->articleIdAt(1), true);
         QCOMPARE(e.c.sidebar()->heldCount(), 0);
-        list->clearRead();
-        QCOMPARE(list->count(), 0);
+        QCOMPARE(list->navigationRow(-1), 1);
+        QVERIFY(!e.c.openAdjacentView(true));              // C is the last one
         QCOMPARE(list->stop(), 1);
         QVERIFY(e.c.openAdjacentView(false));
         QCOMPARE(e.c.viewId(), a);
+        // Backwards: the last one that is still unread, or on to the folder before.
+        e.store.setRead(list->articleIdAt(list->count() - 1), true);
+        QCOMPARE(list->navigationRow(-1, false), list->count() - 1);
+        list->clearRead();
+        QCOMPARE(list->stop(), -1);
+        QCOMPARE(list->navigationRow(-1, false), list->count());
 
         // The other views have no neighbours.
         e.c.selectView(int(ViewKind::All), 0);
         list->setCurrentArticle(list->articleIdAt(list->count() - 1));
         QVERIFY(!e.c.openAdjacentView(true));
+    }
+    void olderArticlesArriveAtAStop() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const auto add = [&](const QString& url, const QString& prefix, int from, int n) {
+            FeedRecord feed; feed.accountId = e.local(); feed.url = url; feed.title = url;
+            const auto id = e.store.upsertFeed(feed);
+            QList<ParsedItem> items;
+            for (int i = 0; i < n; ++i) {
+                ParsedItem item; item.guid = prefix + QString::number(i); item.title = item.guid; item.contentHtml = "<p>x</p>";
+                item.publishedAt = QDateTime::fromSecsSinceEpoch(from + i);
+                items << item;
+            }
+            e.store.upsertArticles(id, items, from + n);
+            return id;
+        };
+        const auto first = add("https://a.example/feed", "new", 1700000000, 450);
+        const auto second = add("https://b.example/feed", "only", 1700000000, 1);
+        auto* list = e.c.articles();
+        e.c.selectView(int(ViewKind::Feed), second);
+        list->setCurrentArticle(list->articleIdAt(0));
+        QVERIFY(e.c.openAdjacentView(false));
+        QCOMPARE(e.c.viewId(), first);
+        add("https://a.example/feed", "old", 1600000000, 250);
+        const int row = list->navigationRow(-1, false) - 1;
+        QCOMPARE(row, list->count() - 1);
+        QCOMPARE(e.store.article(list->articleIdAt(row))->title, "old0");
+        QCOMPARE(list->stop(), -1);
+        QVERIFY(e.c.openAdjacentView(true));
+        QCOMPARE(e.c.viewId(), second);
     }
     void offlineIsToastedOncePerSpell() {
         Env e;

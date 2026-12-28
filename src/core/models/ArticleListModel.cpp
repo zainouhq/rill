@@ -140,9 +140,32 @@ void ArticleListModel::setStop(int stop) {
 bool ArticleListModel::atViewEdge(bool forward) const {
     // A failed page fetch leaves its cursor intact. Never skip that page.
     if (m_changing || m_loadFailed || !m_query.isEmpty() || (forward ? m_next : m_start)) return false;
-    // A sync can empty the view while the reader is at its stop.
-    if (m_rows.isEmpty()) return !m_current && m_stop;
-    return m_current ? m_current == (forward ? m_rows.last() : m_rows.first()).id : m_stop == (forward ? -1 : 1);
+    if (m_current) return !m_rows.isEmpty() && m_current == (forward ? m_rows.last() : m_rows.first()).id;
+    // A sync can leave nothing to open while the reader is at the stop. Then it leads on as well as back.
+    return m_stop && (m_stop == (forward ? -1 : 1)
+                      || std::none_of(m_rows.cbegin(), m_rows.cend(), [this](const auto& row) { return fitsFilter(row); }));
+}
+
+bool ArticleListModel::fitsFilter(const ArticleRecord& row) const {
+    return m_view.filter == ViewFilter::All || (m_view.filter == ViewFilter::Unread ? !displayedRead(row) : displayedStar(row));
+}
+
+// Rows on screen stay when they are read or unstarred elsewhere, but the reader has opened none of these yet:
+// pass over them. A row before the first or after the last one leaves the view (see atViewEdge).
+int ArticleListModel::rowFromStop(bool forward) {
+    if (m_stop < 0 && m_next) {
+        // A backfill added older articles than the page the reader was stopped at the end of.
+        const auto view = m_view;
+        if (openViewEdge(view, false) == EdgeResult::Failed) return forward ? count() : -1;
+    }
+    if (forward != (m_stop > 0)) return forward ? count() : -1;
+    const int step = forward ? 1 : -1;
+    int row = forward ? 0 : count() - 1;
+    for (;; row += step) {
+        if (forward && row == count()) fetchMore();
+        if (!forward && row < 0) row += fetchNewer();
+        if (row < 0 || row >= count() || fitsFilter(m_rows[row])) return row - step;
+    }
 }
 
 ArticleListModel::EdgeResult ArticleListModel::openViewEdge(const ViewSelector& view, bool forward) {
@@ -349,7 +372,7 @@ int ArticleListModel::nextUnreadRow(int fromRow) {
 // Keep the viewport on refresh and restore the open article only for navigation.
 int ArticleListModel::navigationRow(int currentIndex, bool forward) {
     if (m_changing) return -1;
-    if (!m_current) return m_stop < 0 ? count() : -1;
+    if (!m_current) return m_stop ? rowFromStop(forward) : -1;
     if (articleIdAt(currentIndex) == m_current) return currentIndex;
     const int row = rowForArticle(m_current);
     if (row >= 0) return row;
