@@ -4156,6 +4156,14 @@ private slots:
         // Read elsewhere while the reader is at the stop: there is still a way on.
         e.c.setViewMode(int(ViewFilter::Unread));
         QCOMPARE(list->stop(), 0);
+        e.c.sidebar()->toggleFolder(a);
+        QCOMPARE(step(a1, true), a2);
+        for (int row = 0; row < 2; ++row) {
+            QVERIFY(!e.c.openAdjacentView(true));
+            e.store.setRead(list->articleIdAt(row), true);
+        }
+        QVERIFY(e.c.openAdjacentView(true));               // nothing left to open in A2
+        QCOMPARE(e.c.viewId(), c);
         QCOMPARE(step(a, true), c);
         QCOMPARE(list->navigationRow(-1), -1);
         e.store.setRead(list->articleIdAt(0), true);
