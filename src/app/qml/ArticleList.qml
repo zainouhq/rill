@@ -7,8 +7,10 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     property Item headerHost
     readonly property Item firstControl: search.open ? search.inputControl : openSearch
+    readonly property bool searchFocused: search.hasFocus
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
     // The sidebar can hide an entire library in Unread or Starred. A search
@@ -181,11 +183,10 @@ Rectangle {
         if (!Style.isMenuKey(event) || search.hasFocus) return   // the search field keeps its own keys
         event.accepted = openMenu(list.currentIndex >= 0 ? list.currentIndex : App.articles.rowForArticle(currentArticleId))
     }
-    // The pane itself is focused by navigation, outside Qt's button Tab chain.
-    Keys.onTabPressed: event => {
-        if (!pane.activeFocus) { event.accepted = false; return }
-        if (search.open) search.focusInput()
-        else openSearch.forceActiveFocus(Qt.TabFocusReason)
+    // The stops of Tab in this pane, see Main.tabGroups().
+    function tabGroups() {
+        return [[pane], [firstControl], search.open ? [search.closeControl] : [],
+                [refreshRetry].filter(button => button.visible).concat(Style.tabStops(empty)), Style.tabStops(viewSwitch)]
     }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
@@ -272,7 +273,7 @@ Rectangle {
         }
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
+    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24
@@ -298,8 +299,6 @@ Rectangle {
         id: listHeader
         parent: pane.headerHost || headerSpace
         anchors.fill: parent
-        // Only the visible search control should own the return path for Shift+Tab.
-        readonly property Item nextControl: pane.headerHost ? refreshRetry : null
         Text {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: parent.right; rightMargin: 44; verticalCenter: parent.verticalCenter }
@@ -321,14 +320,12 @@ Rectangle {
             iconSource: Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
-            KeyNavigation.tab: !search.open ? listHeader.nextControl : null
         }
         SearchField {
             id: search
             inTitleBar: !!pane.headerHost
             enabled: open && pane.enabled
             articles: list.model
-            nextControl: listHeader.nextControl
             anchors.fill: parent
             onTextChanged: if (open) articles.searchQuery = text
             onDismissed: pane.closeSearch()
@@ -437,9 +434,6 @@ Rectangle {
     ToolButton {
         id: refreshRetry
         objectName: "retryRefresh"
-        // Link the window header to the list actions. KeyNavigation skips
-        // hidden buttons in both directions as the results change.
-        KeyNavigation.tab: listHeader.nextControl ? clearSearch : null
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0
@@ -487,8 +481,6 @@ Rectangle {
                     onTriggered: pane.deleteRequested(articleMenu.articleId) }
     }
     component EmptyAction: ToolButton {
-        required property Item nextControl
-        KeyNavigation.tab: listHeader.nextControl ? nextControl : null
         width: parent.width
         wrapText: true
         height: Math.max(34, implicitHeight + 14)
@@ -550,7 +542,6 @@ Rectangle {
             }
             EmptyAction {
                 id: clearSearch
-                nextControl: viewAll
                 objectName: "clearSearch"
                 visible: pane.emptyKind === "noMatches"
                 glyph: "Clear search"
@@ -559,7 +550,6 @@ Rectangle {
             }
             EmptyAction {
                 id: viewAll
-                nextControl: allAccounts
                 objectName: "viewAll"
                 visible: pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred"
                 glyph: "View all"
@@ -569,7 +559,6 @@ Rectangle {
             }
             EmptyAction {
                 id: allAccounts
-                nextControl: retryLoad
                 objectName: "allAccounts"
                 visible: App.accountFilter !== 0 && (pane.emptyKind === "emptyAccount" || pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred")
                 glyph: "Show all accounts"
@@ -577,7 +566,6 @@ Rectangle {
             }
             EmptyAction {
                 id: retryLoad
-                nextControl: viewSwitch.starred
                 objectName: "retryLoad"
                 visible: pane.emptyKind === "loadFailed" || pane.emptyKind === "notSynced"
                 glyph: "Retry"

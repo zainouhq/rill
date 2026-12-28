@@ -116,7 +116,8 @@ Use Command for Ctrl on macOS.
 4. Quit and reopen the same app and library. Verify the subscription, read
    and starred state, compact setting and saved text. Toggle Star again and
    reopen Read Later. Stop the helper when done.
-5. Repeat with pointer actions, Tab and Shift+Tab. Check named buttons and
+5. Repeat with pointer actions, Tab and Shift+Tab. Tab stops once at each pane
+   and row of buttons, Left and Right choose in the row. Check named buttons and
    toggles with a screen reader, visible focus, contrast and [reduced motion](MOTION-CHECKLIST.md).
    Test a clean install with no Nerd Font. Inspect all SVG controls and make
    sure the keyboard hints match the commands. Record speech separately from

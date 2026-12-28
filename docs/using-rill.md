@@ -9,9 +9,15 @@ Accounts stays hidden until you press `Left` on the subscriptions pane; `Right` 
 ## Keyboard
 
 `Left` / `Right` move between panes. `J` / `K` and `Down` / `Up` step through
-the focused pane; in the article pane, `Down` / `Up` scroll instead. `Space` pages down and moves
-on to the next unread article at the end. Press `A` to mark all read. Use
-the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
+the focused pane; in the article pane, `Down` / `Up` scroll instead. When no selected
+row shows which pane the keys work in, a line on top of it does, until you click.
+
+`Tab` / `Shift+Tab` stop once at each pane and each row of buttons. There, `Left` / `Right`
+choose a button, `Enter` presses it and `Escape` returns to the pane. After the article
+pane, `Tab` goes through the links of the article.
+
+`Space` pages down and moves on to the next unread article at the end. Press `A` to mark
+all read. Use the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
 Later read changes are preserved. Press `?` for the full list, which is also in
 Settings (`Ctrl+,`) → Shortcuts.
 

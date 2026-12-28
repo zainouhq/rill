@@ -6,13 +6,18 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     readonly property bool menuOpen: toolbar.menuOpen
     property Item toolbarHost
     property alias toolbar: toolbar
-    Keys.onTabPressed: event => {
-        if (toolbarHost && toolbar.visible) toolbar.firstControl.forceActiveFocus(Qt.TabFocusReason)
-        else event.accepted = false
+    // The stops of Tab in this pane, see Main.tabGroups().
+    function tabGroups() {
+        const shown = item => item && item.visible && item.enabled
+        return [Style.tabStops(toolbar), [pane], [loadImages].filter(shown),
+                articleId > 0 && !articleRemoved ? [scrollTarget()].filter(shown) : []]
     }
+    readonly property bool webFocused: scrollTarget()?.activeFocus ?? false
+    signal webLeft(int step)                 // Tab went past the last or first link of the page
     property bool showPrompt: true
     readonly property color messageColor: Style.readable(Theme.darkForeground, color)
     property var articleId: 0
@@ -559,7 +564,7 @@ Rectangle {
         function onDownloadRequested(download) { download.cancel() }
     }
 
-    FocusInset { active: pane.paneFocused }
+    FocusInset { active: pane.showLine && pane.paneFocused }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24
@@ -714,7 +719,6 @@ Rectangle {
             objectName: "articleToolbar"
             parent: pane.toolbarHost || toolbarSpace
             anchors.fill: parent
-            nextControl: !pane.toolbarHost ? null : loadImages.visible && loadImages.enabled ? loadImages : pane.scrollTarget()
             visible: pane.articleId > 0 && !pane.articleRemoved
             info: pane.info
             readerView: pane.readerView
@@ -753,6 +757,8 @@ Rectangle {
                 pane.keepPlace(function(p) { pane.render(!pane.awayFromArticle, p) })
             }
         }
+        // Chromium moves Tab between links by itself, and then on to the item beside its view.
+        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus) pane.webLeft(-1) }
         WebEngineView {
             id: web
             // Chromium includes potentially private resource URLs in CSP diagnostics.
@@ -934,6 +940,7 @@ Rectangle {
                 }
             }
         }
+        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus) pane.webLeft(1) }
         Rectangle {
             id: progress
             anchors { left: browserLoader.left; top: browserLoader.top }
