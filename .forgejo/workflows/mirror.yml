@@ -37,7 +37,8 @@ jobs:
           echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$temp/known_hosts"
           export GIT_SSH_COMMAND="ssh -F /dev/null -i $temp/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$temp/known_hosts"
           scripts/mirror.sh git@github.com:zainouhq/rill.git "$RELEASE_TAG"
-      # `omarchy plugin add` installs a whole repository, so the bar plugin has one of its own.
+      # `omarchy plugin add` installs a whole repository, so the bar plugin has one of its own. Forgejo
+      # itself mirrors that one to GitHub.
       - name: Publish the Omarchy bar plugin
         if: vars.RILL_BAR_MIRROR_ENABLED == 'true'
         shell: bash
@@ -50,6 +51,7 @@ jobs:
           trap 'rm -rf -- "$temp"' EXIT
           printf '%s\n' "${MIRROR_KEY:?missing deploy key}" > "$temp/key"
           unset MIRROR_KEY
-          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$temp/known_hosts"
+          # Forgejo's own host key.
+          echo '[git.zainou.com]:2222 ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAACAQCwTX3WU/4ov5EC9frJzPkuPFsXiqq2aiw5V7Jihu2KfZhVzbsBaQVh9dDH/+Oe4B2m/7uZugdskevRdoqFu24WoFdCa52JmL7JxyjxRH3lUXtBAzThnkU3WmhF35xE0mcNqNVH/lGjbaJnreSnnR9L8xAOla5yCMeYjcZqBbOPkmwpHLWP1oeCWR1TgRDpltgRNX9PruZz7X6PAUIDxT8FIVeyeZ2zbjdDP2DZHyrUbwFYc9AqCt5lVBh6hO/tYoOEpvPa9Kl4uMRiH+lU06gqp/xLeuXKgqkezcQrtAhS9GKA1Wy0F6Gvsa7zG+E87PWUX5y0f5Eym1xCuPq9hKBJVhLeVA4r4t605pTV8dy4JiQgbTpy/AFrOqQdeQCfPWw4f6AiKmFsZhK5jaYF4Kx9jHxW0nASQ/qlUDV3GTY8yTobvEzgSttATUDhsRUFSQKd2sF0R1yd4YCyg1cbNbvn1+fgvAbMxDLuRfZd3SrZaFkU3oSMnP4mwIhWOWL0boU44qhEnGfkpvqSDzgIz++IwiZoj+5S1VUS4Skcq67fS/lvl3NwtWoLNuoXPifnHRUK6Tzrl/EKkhtB+Tif7QIImjUn6/OudZ5c/2Fd/J0noJ7Hp+t1rw7RqDWzCi8CwlZK7YVGcmFm8jon53XniWsQTt2AVJ4uB+JtfIPeBM0gJQ==' > "$temp/known_hosts"
           export GIT_SSH_COMMAND="ssh -F /dev/null -i $temp/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$temp/known_hosts"
-          scripts/mirror-bar.sh git@github.com:zainouhq/rill-bar.git
+          scripts/mirror-bar.sh ssh://git@git.zainou.com:2222/peter/rill-bar.git

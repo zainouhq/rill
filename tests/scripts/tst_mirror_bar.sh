@@ -7,7 +7,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.org
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.org
-remote=$tmp/github.git
+remote=$tmp/rill-bar.git
 git init -q --bare -b master "$remote"
 git init -q -b master "$tmp/forgejo"
 cd "$tmp/forgejo"
@@ -46,6 +46,13 @@ git merge -q --no-ff -m 'Merge work' work
 "$script" "$remote"
 git --git-dir="$remote" merge-base --is-ancestor "$first" master
 [[ $(git --git-dir="$remote" show master:manifest.json) == two ]]
+# Omarchy reads the default branch, so publishing to another one is a failure.
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/main
+refused 'default branch'
+git --git-dir="$remote" branch main "$first"
+refused 'default branch'
+git --git-dir="$remote" symbolic-ref HEAD refs/heads/master
+"$script" "$remote"
 # Work outside master and a destination with commits of its own are refused.
 git switch -q work
 echo three > integrations/omarchy-bar/manifest.json
