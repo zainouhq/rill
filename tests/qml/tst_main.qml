@@ -120,7 +120,6 @@ TestCase {
         const win = makeWin(data.width, true)
         activate(win)
         const { list, sidebar, view } = win.parts
-        // init() puts the subscriptions back.
         const games = TestSeed.putInFolder(TestSeed.localFeedId("https://alpha.example/feed"), "Games")
         const news = TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), "News")
         try {
@@ -170,6 +169,7 @@ TestCase {
         } finally {
             App.viewMode = 0
             App.selectView(3, 0)
+            TestSeed.resetSubscriptions()
         }
     }
 

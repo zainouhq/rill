@@ -19,6 +19,8 @@ QString highlightTitle(const ArticleRecord& row) {
 ArticleCursor key(const ArticleRecord& row) {
     return {row.publishedAt, row.id};
 }
+
+constexpr ArticleCursor beforeOldest{std::numeric_limits<qint64>::min(), 0};
 }
 
 ArticleListModel::ArticleListModel(Store& store, QObject* parent) : QAbstractListModel(parent), m_store(store) {
@@ -152,13 +154,12 @@ ArticleListModel::EdgeResult ArticleListModel::openViewEdge(const ViewSelector& 
     const auto [hidden, sticky] = pageMembership({});
     ArticlePage page;
     const auto version = m_store.readConsistently([&](qint64) {
-        constexpr ArticleCursor oldest{std::numeric_limits<qint64>::min(), 0};
         page = forward ? m_store.articlePage(view, {}, {}, hidden, sticky)
-                       : m_store.newerArticles(view, {}, oldest, hidden, sticky);
+                       : m_store.newerArticles(view, {}, beforeOldest, hidden, sticky);
         return page.ok;
     });
     if (!version) return EdgeResult::Failed;
-    if (page.rows.isEmpty() && view != m_view) return EdgeResult::Empty;
+    if (page.rows.isEmpty()) return EdgeResult::Empty;
 
     QScopedValueRollback guard(m_changing, true);
     changeView(view, 0);
@@ -324,6 +325,7 @@ qint64 ArticleListModel::accountIdAt(int row) const {
 }
 
 int ArticleListModel::nextUnreadRow(int fromRow) {
+    if (m_stop < 0) return -1;   // after the last article
     for (int i = std::max(0, fromRow + 1); i < count(); ++i)
         if (!isReadAt(i)) return i;
     if (!canFetchMore()) return -1;
@@ -351,10 +353,15 @@ int ArticleListModel::nextUnreadRow(int fromRow) {
 int ArticleListModel::navigationRow(int currentIndex, bool forward) {
     if (m_changing) return -1;
     if (!m_current) {
-        // Nothing in the view is open yet, so go on from what it holds by now. A sync during the stop can
-        // have added articles past the loaded rows, or read the ones in them.
-        if (m_stop && forward == (m_stop > 0) && openViewEdge(m_view, forward) == EdgeResult::Failed)
-            return forward ? count() : -1;
+        // Nothing in the view is open yet, so go on from what it holds by now. Since the stop, articles can have
+        // arrived past the loaded rows, and rows kept on screen can have been read or unstarred.
+        if (m_stop && forward == (m_stop > 0)) {
+            m_sticky.clear();
+            m_heldPreviews.clear();
+            QScopedValueRollback guard(m_changing, true);
+            beginResetModel();
+            finishReset(readWindow(forward ? Load::First : Load::Last), false);
+        }
         return m_stop < 0 ? count() : -1;
     }
     if (articleIdAt(currentIndex) == m_current) return currentIndex;
@@ -437,6 +444,11 @@ ArticlePage ArticleListModel::readWindow(Load load) {
         window.query = m_store.resolveSearch(m_view, m_query, window.hidden, window.sticky);
         if (load == Load::Refresh && window.query == m_query) return refreshPage(window);
 
+        if (load == Load::Last) {
+            window.page = m_store.newerArticles(m_view, window.query, beforeOldest, window.hidden, window.sticky);
+            window.start = std::exchange(window.page.next, std::nullopt);
+            return window.page.ok;
+        }
         // A new expression has its own ordering. Keep a reading position only
         // if the row still belongs to this result, otherwise start at the head.
         window.page = m_store.articlePage(m_view, window.query, {}, window.hidden, window.sticky);

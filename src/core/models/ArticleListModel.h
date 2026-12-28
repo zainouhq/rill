@@ -104,7 +104,7 @@ private:
     void resetPages(bool restore = false);
     void finishReset(ArticlePage page, bool restore);
     int showPageAt(const ArticleRecord& target);
-    enum class Load { First, Restore, Refresh };
+    enum class Load { First, Last, Restore, Refresh };
     struct Window {
         SearchQuery query;
         QSet<qint64> hidden, sticky;
