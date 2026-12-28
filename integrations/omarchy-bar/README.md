@@ -1,34 +1,31 @@
 # Rill in the Omarchy bar
 
-An optional Omarchy shell plugin that puts Rill's unread stories in the bar. It shows the unread count
-beside an RSS icon, and a panel with the newest unread stories of all accounts, one account or one feed.
-From the panel you can open a story in the Rill window, star it, mark it read and refresh.
+An Omarchy shell plugin that puts the unread stories of [Rill](https://rill.zainou.com/), an RSS reader, in the bar.
+It shows the unread count beside an RSS icon, and a panel with the newest unread stories of all accounts, one
+account or one feed. From the panel you can open a story in the Rill window, star it, mark it read and refresh.
 
-The plugin only runs Rill's documented command line (`docs/cli.md`) and reads its JSON. It never opens
-Rill's library or any other file.
+![The panel under the bar: eleven unread stories with their feeds and ages, each with a star and a check mark.](preview.png)
 
-## Requirements
-
-- Omarchy with shell plugins (tested with Omarchy 4.6 and Quickshell 0.3.2).
-- A Rill with the command line, output version 1, including `rill open`. Rill's version number
-  (`rill --version`) does not tell these builds apart yet: build Rill from a checkout that contains
-  `integrations/omarchy-bar`. A Rill without the command line makes the bar show a warning icon and
-  say that Rill is too old. One from before `rill open` lists, stars and marks stories read, but says
-  it is too old when you open a story.
-- `rill` on `PATH`, or its full path in the `command` setting.
+The plugin only runs Rill's documented [command line](https://github.com/zainouhq/rill/blob/master/docs/cli.md) and
+reads its JSON. It never opens Rill's library or any other file.
 
 ## Install
 
-From a Rill checkout:
+You need Omarchy with shell plugins (tested with Omarchy 4.6) and [Rill](https://github.com/zainouhq/rill#install)
+0.1.0 or newer. Open Rill once, so that it has a library. Then:
 
 ```bash
-mkdir -p ~/.config/omarchy/plugins/zainou.rill
-cp -r integrations/omarchy-bar/. ~/.config/omarchy/plugins/zainou.rill/
-omarchy plugin enable zainou.rill --section right
+omarchy plugin add https://github.com/zainouhq/rill-bar.git --section right
 ```
 
-To place it next to another widget, use `omarchy bar put zainou.rill --after omarchy.clock`. To update,
-run the same `cp` again from a newer checkout: the bar reloads a plugin when its files change.
+To place it next to another widget, use `omarchy bar move zainou.rill --after omarchy.clock`. To update it, use
+`omarchy plugin update zainou.rill`, which shows the changes first.
+
+If you copied the plugin's folder by hand before, remove that copy first, as below. That also removes the widget's
+settings, so note the ones you changed.
+
+If the `rill` command is not on `PATH`, put its full path in the `command` setting. When the bar shows a warning
+icon, open the panel: it says what is wrong.
 
 ## Remove
 
@@ -36,9 +33,9 @@ run the same `cp` again from a newer checkout: the bar reloads a plugin when its
 omarchy plugin remove zainou.rill
 ```
 
-This takes the widget off the bar and moves the plugin's folder to a hidden backup beside it,
-`~/.config/omarchy/plugins/.zainou.rill.bak.<date>`, which you can delete. Rill and its library are
-untouched.
+This takes the widget off the bar and deletes the plugin's folder, with any changes you made to it. A folder that
+you copied there by hand is moved to a hidden backup beside it instead, `~/.config/omarchy/plugins/.zainou.rill.bak.<date>`,
+which you can delete. Rill and its library are untouched.
 
 ## Using it
 
@@ -51,7 +48,8 @@ untouched.
 
 Opening a story starts Rill if it is not running and focuses the Rill window, on its own workspace. If
 a refresh holds the library, the open waits for it for up to `refreshTimeoutSec` plus 15 seconds (40 by
-default), which covers the bar's own refresh. A longer refresh started from a terminal may outlast it.
+default), which covers the bar's own refresh. Rill waits 600 seconds at most, so with a limit above 585 those 15 seconds
+shrink. A longer refresh started from a terminal may outlast it.
 An open that took more than 10 seconds leaves focus where it is. Starring and marking read update an
 open Rill window at once, without bringing it forward. When the panel is closed, a failed action shows
 a notification.
@@ -87,3 +85,18 @@ bounds that wait.
 A widget on each monitor checks on its own. An action in one tells the others to check again.
 
 Feed titles and story titles are shown as plain text only. They never leave your computer.
+
+## Source
+
+The plugin is developed in [Rill's repository](https://github.com/zainouhq/rill/tree/master/integrations/omarchy-bar),
+with its tests. This text and the files beside it are published from there, so report problems and propose changes there.
+To try a checkout, copy the folder:
+
+```bash
+cp -rT integrations/omarchy-bar ~/.config/omarchy/plugins/zainou.rill
+omarchy plugin enable zainou.rill --section right
+```
+
+The shell takes a moment to find a new folder. If the second command says that the plugin is not known, run it again.
+
+[MIT](LICENSE).
