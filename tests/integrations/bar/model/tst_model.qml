@@ -49,6 +49,7 @@ TestCase {
         compare(Model.actionArgs(Model.config({ refreshTimeoutSec: 60 }), "open", "42"), ["open", "42", "--json", "--timeout", "75"])
         // Even after a full default refresh, a window the open starts has time to answer.
         compare(Model.actionTimeout(Model.config({}), "open"), 40)
+        compare(Model.actionTimeout(Model.config({ refreshTimeoutSec: 600 }), "open"), 600)
         compare(Model.actionArgs(Model.config({ refreshTimeoutSec: 60 }), "star", "42"), ["star", "42", "--json", "--timeout", "15"])
         compare(Model.actionArgs(c, "unsubscribe", "42"), null)  // only the plugin's own actions
         compare(Model.actionArgs(c, "read", "42; rm -rf ~"), null)
