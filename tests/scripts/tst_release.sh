@@ -27,7 +27,7 @@ export RILL_UPDATE_KEY_FILE=$work/public.pem RILL_UPDATE_SIGNING_KEY=$work/key.p
 cp -r "$source/scripts" scripts
 cat > scripts/pacman-repo.sh <<'END'
 #!/usr/bin/env bash
-[[ $RILL_PACKAGE_SIGNING_KEY == /* && -f $RILL_PACKAGE_SIGNING_KEY && -f $1 && $# == 2 ]]
+[[ $RILL_PACKAGE_SIGNING_KEY == /* && -f $RILL_PACKAGE_SIGNING_KEY && -f $1 && $# == 2 ]] || exit 1
 touch "$2/${1##*/}.sig" "$2"/{rill.db,rill.db.sig,rill.files,rill.files.sig,rill-package-key.asc}
 END
 touch package.key

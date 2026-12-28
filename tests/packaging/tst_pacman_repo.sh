@@ -26,8 +26,6 @@ make_key() {            # make_key NAME: NAME.key and NAME.asc
 make_key release
 make_key other
 fingerprint() { gpg --batch --quiet --with-colons --show-keys "$1" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }'; }
-# The README has people trust the key that signs releases.
-grep -qxF "sudo pacman-key --lsign-key $(fingerprint "$source/data/package-key.asc")" "$source/README.md"
 
 # An older version, for the update.
 mkdir older
@@ -42,11 +40,14 @@ useradd --create-home older-builder
 chown -R older-builder: older
 (cd older && runuser -u older-builder -- makepkg --noprogressbar >/dev/null 2>&1)
 
+stamp=1700000000
 publish() {             # publish KEY PACKAGE: as downloads.zainou.com serves a release
     rm -rf site && mkdir -p site/rill/v0.0.1
     cp "$2" site/rill/v0.0.1/
     RILL_PACKAGE_SIGNING_KEY=$work/$1.key RILL_PACKAGE_KEY_FILE=$work/$1.asc \
         "$source/scripts/pacman-repo.sh" "$2" site/rill/v0.0.1
+    # pacman keeps a database that is not newer than its own, in whole seconds.
+    touch -d "@$((stamp += 60))" site/rill/v0.0.1/*
 }
 installed() { pacman -Q rill-reader 2>/dev/null | cut -d' ' -f2 || true; }
 refused() {             # refused MESSAGE COMMAND...
@@ -66,15 +67,29 @@ for _ in {1..100}; do if [[ -s port ]]; then break; fi; sleep 0.1; done
 
 pacman-key --init 2>/dev/null
 pacman-key --populate archlinux 2>/dev/null
-printf '[rill]\nServer = http://127.0.0.1:%s/rill/latest\n' "$(<port)" > /etc/pacman.d/rill.conf
-echo 'Include = /etc/pacman.d/rill.conf' >> /etc/pacman.conf
-# Nothing installs before its key is trusted.
-refused "is unknown" "${install[@]}"
+# The README's own commands, with this server and the test's key in place of the real ones.
+awk '/^### Omarchy and Arch Linux/ { here = 1 } here && /^```$/ { exit } block { print } here && /^```bash/ { block = 1 }' \
+    "$source/README.md" > readme.sh
+real=$(fingerprint "$source/data/package-key.asc")
+grep -qF "https://downloads.zainou.com/rill/latest" readme.sh
+grep -qF -- "--lsign-key $real " readme.sh
+sed -i "s|https://downloads.zainou.com|http://127.0.0.1:$(<port)|; s/$real/$(fingerprint release.asc)/; s/sudo //g
+    s/pacman -Sy /&--noconfirm --noprogressbar /" readme.sh
+# A release without the repository leaves the system as it was, so its updates still work.
+cp /etc/pacman.conf before.conf
+mkdir aside
+mv site/rill/v0.0.1/rill* aside/
+refused "404" bash readme.sh
+cmp /etc/pacman.conf before.conf
+[[ ! -e /etc/pacman.d/rill.conf ]]
+mv aside/rill* site/rill/v0.0.1/
+# A list of packages without a signature is refused, and a second try installs without adding the repository again.
+mv site/rill/v0.0.1/rill.db.sig aside/
+refused "rill.db.sig" bash readme.sh
 [[ -z $(installed) ]]
-pacman-key --add site/rill/v0.0.1/rill-package-key.asc 2>/dev/null
-pacman-key --lsign-key "$(fingerprint release.asc)" >/dev/null 2>&1
-"${install[@]}" >/dev/null
-[[ $(installed) == 0.0.1.r1.gabc1234-1 ]]
+mv aside/rill.db.sig site/rill/v0.0.1/
+bash readme.sh >/dev/null 2>&1
+[[ $(installed) == 0.0.1.r1.gabc1234-1 && $(grep -c rill.conf /etc/pacman.conf) == 1 ]]
 
 # A package that is not the signed one, and a repository signed with another key.
 publish release "$package"
@@ -90,4 +105,10 @@ pacman -Syu --noconfirm --noprogressbar >/dev/null
 [[ $(installed) == "$(LC_ALL=C pacman -Qp "$package" | cut -d' ' -f2)" ]]
 pacman -Fy --noprogressbar >/dev/null
 grep -q ' usr/bin/rill$' <<< "$(pacman -Fl rill-reader)"
+
+# Only the public half of the key is published, even when the file with the public key has both.
+mkdir both
+RILL_PACKAGE_SIGNING_KEY=$work/release.key RILL_PACKAGE_KEY_FILE=$work/release.key \
+    "$source/scripts/pacman-repo.sh" older/*.pkg.tar.zst both
+[[ $(<both/rill-package-key.asc) != *PRIVATE* && $(fingerprint both/rill-package-key.asc) == "$(fingerprint release.asc)" ]]
 echo "tst_pacman_repo: passed"

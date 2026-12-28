@@ -22,20 +22,23 @@ what is new.
 ### Omarchy and Arch Linux
 
 Update the system first, on Omarchy with `omarchy update`. Then trust the key that signs Rill's packages, add the
-repository and install Rill:
+repository and install Rill. Copy all of it at once: it stops at the first command that fails.
 
 ```bash
-curl -fsSLO https://downloads.zainou.com/rill/latest/rill-package-key.asc
-sudo pacman-key --add rill-package-key.asc
-sudo pacman-key --lsign-key D76CDCA5FA787BB7F49402995969E5AC13789B67
-printf '[rill]\nServer = https://downloads.zainou.com/rill/latest\n' | sudo tee /etc/pacman.d/rill.conf
-echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf
+curl -fsSLO https://downloads.zainou.com/rill/latest/rill-package-key.asc &&
+sudo pacman-key --add rill-package-key.asc &&
+sudo pacman-key --lsign-key D76CDCA5FA787BB7F49402995969E5AC13789B67 &&
+printf '[rill]\nSigLevel = Required\nServer = https://downloads.zainou.com/rill/latest\n' |
+    sudo tee /etc/pacman.d/rill.conf &&
+{ grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
+    echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf; } &&
 sudo pacman -Sy rill-reader
 ```
 
 Omarchy writes a new `pacman.conf` when you change its channel. This hook adds the repository again:
 
 ```bash
+mkdir -p ~/.config/omarchy/hooks/pre-refresh-pacman.d
 cat > ~/.config/omarchy/hooks/pre-refresh-pacman.d/rill <<'END'
 grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
     echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf >/dev/null
@@ -44,7 +47,8 @@ END
 
 On Omarchy, open Rill from the menu (`Super+Space`, then type Rill), or run `rill` in a terminal.
 `sudo pacman -R rill-reader` removes the package and keeps your library. To remove the repository too, delete its
-`Include` line from `/etc/pacman.conf`, `/etc/pacman.d/rill.conf` and the hook.
+`Include` line from `/etc/pacman.conf`, `/etc/pacman.d/rill.conf` and the hook. To stop trusting its key, run
+`sudo pacman-key --delete D76CDCA5FA787BB7F49402995969E5AC13789B67`.
 
 To build the package from the newest source instead:
 

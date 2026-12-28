@@ -35,4 +35,4 @@ for database in rill.db rill.files; do
     sign "$work/$database"
     cp "$work/$database" "$work/$database.sig" "$out/"
 done
-cp "$public" "$out/rill-package-key.asc"
+gpg --batch --armor --export "$id" > "$out/rill-package-key.asc"
