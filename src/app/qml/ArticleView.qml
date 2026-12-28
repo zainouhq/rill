@@ -70,6 +70,14 @@ Rectangle {
         console.warn("web renderer stopped (status " + status + ", exit " + exitCode + ")")
         return true
     }
+    // Qt's threaded renderer on Wayland drops the picture of a web view while its window is not shown, as on
+    // another workspace, and a page that has not changed sends no new one: its place stays black. A color
+    // that differs by one step behind the page, set and taken back at once, makes Chromium draw it again.
+    // Unlike hiding the view for a moment, that leaves the page itself alone.
+    property bool redrawing: false
+    function redraw() { redrawing = true; redrawing = false }
+    function canvas(c) { return redrawing ? Qt.rgba(c.r, c.g, c.b > 0.5 ? c.b - 1 / 255 : c.b + 1 / 255, c.a) : c }
+    WindowReturn { window: pane.Window.window; onReturned: pane.redraw() }
     readonly property string browserUrl: browserOpen && isWebUrl(info.url) ? info.url : ""
     readonly property var browser: browserLoader.item
     function isWebUrl(u) { return /^https?:\/\//i.test(String(u || "")) }
@@ -776,7 +784,7 @@ Rectangle {
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.
             activeFocusOnPress: true
-            backgroundColor: Theme.background
+            backgroundColor: pane.canvas(Theme.background)
             // Spec §10: JavaScript stays on so embedded players (their own origin, in iframes) work; the
             // article document's `script-src 'none'` CSP keeps feed HTML's scripts and on* handlers inert.
             settings.javascriptEnabled: true
@@ -878,8 +886,9 @@ Rectangle {
                 // iframes, where most cookie-consent popups live. Rill's window shortcuts still win
                 // over the focused page, so single keys, arrows and Space keep acting on Rill; the
                 // cost (spec non-goal) is that a page form or search box can't be typed into.
-                // Leave the browser canvas at its default. Pages with no CSS
-                // background can otherwise paint black text on a dark theme.
+                // White is the default of a browser. Pages with no CSS background
+                // can otherwise paint black text on a dark theme.
+                backgroundColor: pane.canvas(Qt.color("white"))
                 activeFocusOnPress: true
                 profile: pane.browserProfile
                 // As for the article view: a live site's console output names its URLs and resources.

@@ -6,7 +6,7 @@ qt_add_qml_module(rillqml
     STATIC
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
     DEPENDENCIES QtWebEngine
-    SOURCES StoryThumbnail.cpp StoryThumbnail.h ArticleImagePolicy.h ButtonKeys.h MacTitleBar.h SvgIcon.h
+    SOURCES StoryThumbnail.cpp StoryThumbnail.h ArticleImagePolicy.h ButtonKeys.h MacTitleBar.h SvgIcon.h WindowReturn.h
     RESOURCES
         icons/star.svg icons/star-outline.svg icons/refresh.svg icons/folder.svg
         icons/folder-open.svg icons/chevron-right.svg icons/chevron-down.svg icons/rss.svg
