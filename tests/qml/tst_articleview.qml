@@ -2423,6 +2423,38 @@ Item {
             wait(300)
             compare(browserJs("document.URL"), second)
         }
+        // Off screen, on another workspace, Qt loses the picture of a page. Back on screen the page has to be
+        // asked for a new one, or its place stays black. The article and a web page both, and nothing else changes.
+        function test_pagesAreDrawnAgainWhenTheWindowIsBackOnScreen() {
+            const colors = []
+            const note = function() { colors.push(String(this.backgroundColor)) }
+            const window = root.Window.window
+            const away = function(shown) {
+                colors.length = 0
+                window.visible = false
+                wait(50)
+                compare(colors, [])
+                window.visible = true
+                tryVerify(() => colors.length === 2, 2000)
+                verify(colors[0] !== shown)
+                compare(colors[1], shown)
+            }
+            open(fixture("Away", paragraphs(), "https://example.test/away"))
+            const article = web(), noteArticle = note.bind(article)
+            article.backgroundColorChanged.connect(noteArticle)
+            const generation = view.renderGeneration
+            try {
+                away(String(Theme.background))
+                compare(view.renderGeneration, generation)      // drawn again, not loaded again
+            } finally {
+                article.backgroundColorChanged.disconnect(noteArticle)
+            }
+            openPage(TestSeed.servePage("<title>live</title><p>live</p>"))
+            waitLoaded()
+            const page = view.browser, notePage = note.bind(page)
+            page.backgroundColorChanged.connect(notePage)
+            try { away("#ffffff") } finally { page.backgroundColorChanged.disconnect(notePage) }
+        }
         // Chromium kills a renderer when one of its internal checks fails; the pane then says so and
         // a click reloads, instead of sitting blank.
         function test_rendererCrashShowsAMessageAndReloads() {
