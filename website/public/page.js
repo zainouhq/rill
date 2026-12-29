@@ -283,7 +283,24 @@ for (const button of page.querySelectorAll('[data-do]')) {
 for (const link of page.querySelectorAll('[data-install]')) link.onclick = event => {
   if (event.ctrlKey || event.metaKey || event.shiftKey) return
   event.preventDefault()
+  $('.copied').textContent = ''
   $('.install').showModal()
+}
+
+for (const button of page.querySelectorAll('[data-copy]')) {
+  button.hidden = !navigator.clipboard
+  button.onclick = async () => {
+    const text = $('#' + button.dataset.copy)
+    const said = $('.copied')
+    said.textContent = ''
+    try {
+      await navigator.clipboard.writeText(text.textContent)
+      said.textContent = 'Copied.'
+    } catch {
+      getSelection().selectAllChildren(text)
+      said.textContent = 'The browser did not allow copying. The commands are selected, so copy them yourself.'
+    }
+  }
 }
 
 document.addEventListener('keydown', event => {

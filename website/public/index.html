@@ -52,7 +52,7 @@
       <a class="pill" data-install href="https://downloads.zainou.com/rill/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</a>
       <div class="controls"><button data-do="j"><kbd>J</kbd> Downstream</button><button data-do="k"><kbd>K</kbd> Back</button></div>
     </div>
-    <p class="hint">Version 0.1.4. Free and open source.</p>
+    <p class="hint">Version 0.1.5. Free and open source.</p>
   </section>
   <div class="band small" aria-hidden="true"><svg viewBox="655 20 700 740"><use href="#old"/><use href="#river"/><use href="#headlines"/></svg><svg class="current" viewBox="655 20 700 740"><use href="#headlines"/></svg></div>
   <section class="app">
@@ -125,7 +125,7 @@
     <p class="unkept">That’s the end of the stream. The stories you star or save will be here when you want them again.</p>
     <a class="pill" data-install href="https://downloads.zainou.com/rill/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2V16M5 9L12 16L19 9M3 16V21H21V16"/></svg> Get Rill</a>
     <nav class="links" aria-label="More about Rill">
-      <a href="https://downloads.zainou.com/rill/v0.1.4/#notes">What’s in 0.1.4</a>
+      <a href="https://downloads.zainou.com/rill/v0.1.5/#notes">What’s in 0.1.5</a>
       <a href="https://git.zainou.com/peter/rill/src/branch/master/docs/using-rill.md">Guide</a>
       <a href="https://git.zainou.com/peter/rill">Source</a>
       <a href="https://github.com/zainouhq/rill/issues">Report a problem</a>
@@ -142,17 +142,32 @@
   </dialog>
 <dialog class="install" aria-label="Get Rill">
     <form method="dialog"><button aria-label="Close">×</button></form>
-    <h2>Get Rill 0.1.4</h2>
+    <h2>Get Rill 0.1.5</h2>
     <section>
-      <h3>Linux</h3>
-      <a class="pill" href="https://downloads.zainou.com/rill/v0.1.4/Rill-0.1.4-x86_64.AppImage">AppImage <small>152 MB</small></a>
-      <p>For Omarchy and other x86-64 systems with glibc 2.39 or newer, as in Ubuntu 24.04. Make the file executable and open it. It updates itself.</p>
+      <h3>Omarchy and Arch Linux</h3>
+      <button class="pill" data-copy="arch" hidden>Copy commands</button>
+      <p>Update the system first, then run this. It adds Rill’s package repository and the key that signs it. Rill then updates with the system.</p>
+      <pre id="arch" tabindex="0" aria-label="Commands for Omarchy and Arch Linux"><code>curl -fsSLO https://downloads.zainou.com/rill/latest/rill-package-key.asc &amp;&amp;
+sudo pacman-key --add rill-package-key.asc &amp;&amp;
+sudo pacman-key --lsign-key D76CDCA5FA787BB7F49402995969E5AC13789B67 &amp;&amp;
+printf '[rill]\nSigLevel = Required\nServer = https://downloads.zainou.com/rill/latest\n' |
+    sudo tee /etc/pacman.d/rill.conf &amp;&amp;
+{ grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
+    echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf; } &amp;&amp;
+sudo pacman -Sy rill-reader</code></pre>
+      <p role="status" class="copied"></p>
+      <p>If only the last command fails, the repository is already added and system updates fail with it too. Try again later or <a href="https://git.zainou.com/peter/rill/src/branch/master/README.md#omarchy-and-arch-linux">remove it</a>. The same guide shows how to keep it when you change Omarchy’s channel.</p>
+    </section>
+    <section>
+      <h3>Other Linux</h3>
+      <a class="pill" href="https://downloads.zainou.com/rill/v0.1.5/Rill-0.1.5-x86_64.AppImage">AppImage <small>152 MB</small></a>
+      <p>For x86-64 systems with glibc 2.39 or newer, as in Ubuntu 24.04. Make the file executable and open it. It updates itself.</p>
     </section>
     <section data-system="mac">
       <h3>macOS</h3>
       <div class="pills">
-        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.4/Rill-0.1.4-macos-arm64.dmg">Apple silicon <small>87 MB</small></a>
-        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.4/Rill-0.1.4-macos-x86_64.dmg">Intel <small>113 MB</small></a>
+        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.5/Rill-0.1.5-macos-arm64.dmg">Apple silicon <small>86 MB</small></a>
+        <a class="pill" href="https://downloads.zainou.com/rill/v0.1.5/Rill-0.1.5-macos-x86_64.dmg">Intel <small>111 MB</small></a>
       </div>
       <p>For macOS 14.4 or newer. A chip named M1 or later is Apple silicon. Drag Rill into Applications. It updates itself.</p>
     </section>
