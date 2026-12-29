@@ -1825,7 +1825,23 @@ TestCase {
             mouseClick(toggle)
             tryVerify(() => bar.sidebarShown === shown)
             compare(win.visibility, Window.Windowed)
+            // The window grows while the second press is still down. The hand stays where it is on the screen, give or
+            // take a point. If that moves the window, AppKit takes the large frame for the one to shrink to.
+            win.x += 40
+            win.y += 40
+            const hand = Qt.point(win.x + 300, win.y + 6)
+            let held = false, shift = 0
+            const slip = () => {
+                const x = hand.x + 1 - win.x, y = hand.y - win.y
+                shift = Math.max(Math.abs(x - 300), Math.abs(y - 6))
+                mouseMove(header, x, y, -1, Qt.LeftButton)
+                held = drag.pressed
+            }
+            drag.doubleClicked.connect(slip)
             mouseDoubleClickSequence(header, 300, 6)
+            drag.doubleClicked.disconnect(slip)
+            verify(shift >= Application.styleHints.startDragDistance, "The window must have grown under the pointer")
+            verify(held, "A double-click must not move the window it has just enlarged")
             tryCompare(win, "visibility", Window.Maximized)
             for (action of ["None", "Unknown"]) {
                 mouseDoubleClickSequence(header, 300, 6)
