@@ -2465,7 +2465,8 @@ Item {
         function test_websiteBackgroundIsRead(data) {
             openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><p>Short</p>"))
             waitLoaded()
-            // On a Mac the view asks by itself.
+            // On a Mac the view asks by itself, while Rill is the active application.
+            if (Style.desktop.macOS) readers.activate(root.Window.window)
             const reads = color => { if (!Style.desktop.macOS) view.browser.readBackground(); return Qt.colorEqual(view.browser.background, color) }
             tryVerify(() => reads(data.color), 5000)
             browserJs("console.log('rill background 1 2 3 255'); console.log('rill 1 2 3 255'); document.documentElement.style.background = '#345678'; document.body.style.background = 'none'; 1")
