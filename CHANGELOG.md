@@ -1,5 +1,15 @@
 # Changes in Rill
 
+## 0.1.6
+
+- **Rill for Windows.** There is now an installer for Windows 11 on x64. It needs no administrator, and Rill then updates itself.
+
+On Linux and macOS, Rill works as in 0.1.5.
+
+### Good to know
+
+- **The installer isn't signed yet, so Windows warns about it.** Choose **More info**, then **Run anyway**. If Smart App Control is on, Windows blocks the installer and Rill can't be installed for now.
+
 ## 0.1.5
 
 - **A stop between feeds.** After the last article of a feed, `J` stops at the next feed and shows how many unread articles wait there. Nothing is marked read until you press `J` again. Folders now lead on to the next folder in the same way.
