@@ -931,7 +931,7 @@ Rectangle {
                 onLoadProgressChanged: if (Style.desktop.macOS) readBackground()
                 // A page can change its colors at any time, and once the window grows it is too late to ask.
                 Timer {
-                    interval: 1000; repeat: true
+                    interval: 1000; repeat: true; triggeredOnStart: true
                     running: Style.desktop.macOS && page.loadProgress > 0 && !pane.pageStopped && Qt.application.state === Qt.ApplicationActive
                     onTriggered: page.readBackground()
                 }
