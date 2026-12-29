@@ -288,6 +288,17 @@ public:
                            && hit(x, outer.bottom - 1) == HTBOTTOM}};
     }
 #endif
+    // How many pixels of `area` do not have `color` in one picture of the window, taken without waiting for Chromium.
+    Q_INVOKABLE int otherPixels(QQuickWindow* window, const QRectF& area, const QColor& color) const {
+        const QImage image = window->grabWindow();
+        const qreal ratio = image.devicePixelRatio();
+        const QRect part = QRectF(area.topLeft() * ratio, area.size() * ratio).toRect().intersected(image.rect());
+        if (part.isEmpty()) return -1;
+        int count = 0;
+        for (int y = part.top(); y <= part.bottom(); ++y)
+            for (int x = part.left(); x <= part.right(); ++x) count += image.pixelColor(x, y).rgb() != color.rgb();
+        return count;
+    }
     // Sample the composited window, including overlapping panes, at a logical position.
     Q_INVOKABLE QColor windowPixel(QQuickWindow* window, const QPointF& point) const {
         const QImage image = window->grabWindow();

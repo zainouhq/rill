@@ -993,6 +993,34 @@ Item {
             } finally { root.width = width }
         }
 
+        // The window can grow before Chromium draws again, as in the zoom animation on a Mac. A picture of the
+        // window does not wait for it either. The new part has to look like the pane, without black or stretched text.
+        function test_grownWebViewShowsThePane_data() {
+            return [{ tag: "just opened", scroll: false }, { tag: "scrolled later", scroll: true }]
+        }
+        function test_grownWebViewShowsThePane(data) {
+            if (Qt.platform.os !== "osx") skip("Only AppKit resizes a window without Chromium drawing")
+            Style.reduceMotion = true
+            try {
+                view.anchors.bottomMargin = 300                // the window itself follows root a little later
+                // A site of its own gets a new renderer, and with it unused memory to draw in.
+                open(fixture("Grown", "<p>" + "Wide words in many lines. ".repeat(400) + "</p>", "https://" + data.tag.replace(" ", "-") + ".example/"))
+                tryVerify(() => view.column !== null && Math.abs(appJs("innerHeight") - web().height) <= 1)
+                wait(300)
+                if (data.scroll) {
+                    wait(1200)                                 // from then on Chromium's buffer is as large as the view
+                    for (let i = 0; i < 6; ++i) { appJs("scrollBy(0, 7)"); wait(60) }
+                }
+                const drawn = web().height
+                view.anchors.bottomMargin = 0
+                const left = Math.max(0, web().x), right = Math.min(view.width, web().x + web().width)
+                const top = web().y + drawn + 2                // the header moves it in a high pane
+                const added = view.mapToItem(null, left, top, right - left, view.height - top)
+                compare(TestSeed.otherPixels(root.Window.window, added, Theme.background), 0)
+                tryVerify(() => TestSeed.otherPixels(root.Window.window, added, Theme.background) > 0)   // Chromium's own text
+            } finally { view.anchors.bottomMargin = 0 }
+        }
+
         // Deletion while open says so, drops the content and leaves no action behind.
         function test_removedArticleState() {
             App.settings.remoteImages = false
@@ -2405,10 +2433,160 @@ Item {
                 compare(browserJs("document.URL"), url)
                 view.closeBrowser()
                 tryVerify(() => web().visible)
-                compare(web().backgroundColor, Theme.background)
+                compare(web().backgroundColor, Style.desktop.macOS ? Qt.rgba(0, 0, 0, 0) : Theme.background)
             } finally {
                 TestSeed.setTheme(dark, 12)
             }
+        }
+        // A reply from the page can arrive after its view is gone, which crashed Rill.
+        function test_websiteClosesWhileItLoads() {
+            open(fixture("Closing", "", TestSeed.servePage("<p>Text</p>".repeat(50))))
+            for (let i = 0; i < 40; ++i) {
+                verify(view.openBrowser())
+                tryVerify(() => view.browser !== null)
+                wait(i * 3)
+                view.closeBrowser()
+            }
+            wait(200)
+            compare(view.browser, null)
+        }
+        function websiteStyles() {
+            return [
+                { tag: "none", style: "", color: "#ffffff" },
+                { tag: "html", style: "html{background:#10202c}", color: "#10202c" },
+                { tag: "body", style: "body{background:rgb(16 32 44)}", color: "#10202c" },
+                { tag: "scheme", style: ":root{color-scheme:dark}", color: "#121212" },
+                { tag: "shortbody", style: "html{background:#fff}body{background:#000}", color: "#ffffff" },
+                { tag: "highbody", style: "html{background:#fff}body{background:#10202c;margin:0;min-height:100vh}", color: "#10202c" },
+                { tag: "whitebody", style: "html{background:#000}body{background:#fff;margin:0;min-height:100vh}", color: "#ffffff" }
+            ]
+        }
+        // The page's own background, as it is now and whatever the site itself writes to the console.
+        function test_websiteBackgroundIsRead_data() { return websiteStyles() }
+        function test_websiteBackgroundIsRead(data) {
+            const reads = view.readsBackground
+            view.readsBackground = true
+            try {
+                // It is read while Rill is the active application.
+                readers.activate(root.Window.window)
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><p>Short</p>"))
+                waitLoaded()
+                const page = view.browser
+                tryVerify(() => Qt.colorEqual(page.background, data.color))
+                const colors = [], note = () => colors.push(String(page.background))
+                page.backgroundChanged.connect(note)
+                browserJs("console.log('rill background 1 2 3 255'); console.log('rill 1 2 3 255'); 1")
+                wait(100)
+                compare(colors, [])
+                browserJs("document.documentElement.style.background = '#345678'; document.body.style.background = 'none'; 1")
+                tryCompare(colors, "length", 1)
+                compare(colors, ["#345678"])
+            } finally { view.readsBackground = reads }
+        }
+        // The color read in a small view is the one the page then draws in the new part of a larger view.
+        function test_websiteBackgroundIsThatOfTheNewPart_data() {
+            const column = "html{background:#fff}body{background:#000;margin:auto;min-height:100vh;"
+            const inverse = "html{background:#000}body{background:#fff;margin:0;min-height:100vh;"
+            return websiteStyles().concat([
+                { tag: "column", style: column + "max-width:300px}", color: "#ffffff" },
+                { tag: "column that still fills the view", style: column + "max-width:640px}", color: "#ffffff" },
+                { tag: "column a little narrower than the view", style: column + "max-width:498px}", color: "#ffffff" },
+                { tag: "column a little wider than the view", style: column + "max-width:501px}", color: "#ffffff" },
+                { tag: "column of a set width", style: column + "width:501px}", color: "#ffffff" },
+                { tag: "column in percent", style: column + "max-width:80%}", color: "#ffffff" },
+                { tag: "as wide as the view", style: inverse + "max-width:100vw}", color: "#ffffff" },
+                { tag: "100 percent wide", style: inverse + "max-width:100%}", color: "#ffffff" },
+                { tag: "very wide limit", style: inverse + "max-width:9999px}", color: "#ffffff" },
+                { tag: "usual margin", style: "html{background:#000}body{background:#fff;min-height:100vh}", color: "#ffffff" },
+                { tag: "more than the view", style: inverse + "}", color: "#ffffff", content: 450 },
+                { tag: "in percent, more than the view", style: "html{background:#000;height:100%}body{background:#fff;margin:0;min-height:100%}", color: "#ffffff", content: 450 },
+                { tag: "long", style: "html{background:#000}body{background:#fff;margin:0;height:9000px}", color: "#ffffff" },
+                { tag: "ends soon", style: "html{background:#fff}body{background:#000;margin:0;height:calc(100vh + 60px)}", color: "#ffffff", fixed: true }
+            ])
+        }
+        function test_websiteBackgroundIsThatOfTheNewPart(data) {
+            const reads = view.readsBackground, width = root.width
+            view.readsBackground = true
+            try {
+                readers.activate(root.Window.window)
+                root.width = 500
+                view.anchors.bottomMargin = 300
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><div style='height:" + (data.content || 0) + "px'></div>"))
+                waitLoaded()
+                const page = view.browser
+                const fits = () => Math.abs(browserJs("innerHeight") - page.height) <= 1 && Math.abs(browserJs("innerWidth") - page.width) <= 1
+                tryVerify(fits)
+                // A body of a set height keeps it when the view grows, so it covers only the part beside it.
+                if (data.fixed) browserJs("document.body.style.height = document.body.offsetHeight + 'px'; 1")
+                tryVerify(() => Qt.colorEqual(page.background, data.color))
+                const read = page.background, before = page.height
+                root.width = 1000
+                view.anchors.bottomMargin = 0
+                tryVerify(fits)
+                const inset = 24                               // off a scroll bar and the usual margin
+                const right = page.mapToItem(null, page.width - inset, before / 2), bottom = page.mapToItem(null, inset, page.height - inset)
+                if (!data.fixed) tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(root.Window.window, right), read), 3000, "right " + TestSeed.windowPixel(root.Window.window, right))
+                tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(root.Window.window, bottom), read), 3000, "bottom " + TestSeed.windowPixel(root.Window.window, bottom))
+            } finally { view.readsBackground = reads; view.anchors.bottomMargin = 0; root.width = width }
+        }
+        // By the time a page runs its first script, the page before it no longer counts.
+        function test_websiteBackgroundIsNotThePreviousPages_data() {
+            return [{ tag: "link", host: "127.0.0.1", link: true }, { tag: "link to another site", host: "other.localhost", link: true },
+                    { tag: "next article", host: "127.0.0.1" }, { tag: "next article from another site", host: "other.localhost" }]
+        }
+        function test_websiteBackgroundIsNotThePreviousPages(data) {
+            const reads = view.readsBackground
+            view.readsBackground = true
+            try {
+                // The page is long enough for some time between its start and the first color of its own.
+                const next = TestSeed.servePage("<!doctype html><script>console.log('started')</script><title>Next</title><style>html{background:#654321}</style>"
+                                                + "<p>Text</p>".repeat(20000)).replace("127.0.0.1", data.host)
+                openPage(TestSeed.servePage("<!doctype html><title>First</title><style>html{background:#102030}</style><a href='" + next + "'>Next</a>"))
+                waitLoaded()
+                const page = view.browser
+                tryVerify(() => Qt.colorEqual(page.background, "#102030"))
+                const colors = [], key = page.backgroundKey
+                let atStart = ""
+                page.backgroundChanged.connect(() => colors.push(String(page.background)))
+                page.javaScriptConsoleMessage.connect((level, message) => { if (message === "started") atStart = String(page.background) })
+                pageStatuses = []
+                if (data.link) browserJs("document.querySelector('a').click(); 1")
+                else view.articleId = fixture("Next", "", next)
+                verify(view.browser === page)
+                tryCompare(page, "title", "Next")
+                compare(atStart, "#ffffff")
+                waitLoaded()
+                tryVerify(() => Qt.colorEqual(page.background, "#654321"))
+                // An answer of the old process that comes only now.
+                if (data.host !== "127.0.0.1") page.javaScriptConsoleMessage(WebEngineView.InfoMessageLevel, key + " 16 32 48 255", 1, "")
+                wait(1200)                                     // with one more reading
+                compare(colors, ["#ffffff", "#654321"])
+            } finally { view.readsBackground = reads }
+        }
+        // As test_grownWebViewShowsThePane, but in the background of a page Rill does not style.
+        function test_grownWebsiteShowsItsBackground_data() { return websiteStyles() }
+        function test_grownWebsiteShowsItsBackground(data) {
+            if (Qt.platform.os !== "osx") skip("Only AppKit resizes a window without Chromium drawing")
+            try {
+                view.anchors.bottomMargin = 300
+                // The mark at the bottom of the view shows when Chromium has drawn the new part.
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "i{position:fixed;bottom:0;left:0;width:40px;height:40px;background:#f0f}</style><p>Short</p>")
+                                 .replace("127.0.0.1", data.tag + ".localhost"))
+                waitLoaded()
+                tryVerify(() => Math.abs(browserJs("innerHeight") - view.browser.height) <= 1)
+                tryVerify(() => Qt.colorEqual(view.browser.background, data.color))
+                wait(300)
+                browserJs("addEventListener('resize', () => document.body.append(document.createElement('i'))); 1")
+                const top = view.browser.mapToItem(view, 0, view.browser.height).y + 2
+                view.anchors.bottomMargin = 0
+                const added = view.mapToItem(null, 0, top, view.width, view.height - top)
+                const others = () => TestSeed.otherPixels(root.Window.window, added, data.color)
+                compare(others(), 0)
+                tryVerify(() => others() > 0)
+                // and it has drawn the same background
+                const beside = view.mapToItem(null, 60, top, view.width - 60, view.height - top)
+                compare(TestSeed.otherPixels(root.Window.window, beside, data.color), 0)
+            } finally { view.anchors.bottomMargin = 0 }
         }
         function test_browserLoadsTheArticlePageAndScrolls() {
             Style.reduceMotion = true
@@ -2472,7 +2650,7 @@ Item {
                 compare(state(), "same page at 700")
             }
             open(fixture("Away", paragraphs(), "https://example.test/away"))
-            away(web(), appJs, String(Theme.background))
+            away(web(), appJs, String(Style.desktop.macOS ? Qt.rgba(0, 0, 0, 0) : Theme.background))
             openPage(TestSeed.servePage("<title>live</title>" + paragraphs()))
             waitLoaded()
             away(view.browser, browserJs, "#ffffff")

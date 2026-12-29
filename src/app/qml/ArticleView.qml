@@ -461,6 +461,27 @@ Rectangle {
         const content = articleId > 0 ? App.articleContent(articleId, reader) : null
         displayedContent = content && content.body !== undefined ? content : null
     }
+    // Chromium does not draw while AppKit animates the zoom of a window, and Qt fills the new part of the web view from
+    // beyond Chromium's last picture: from memory not drawn in yet, which is black on an opaque page, or by repeating
+    // the last row of pixels. So on a Mac the page is a trace short of opaque, for the pane to show there, and ends in
+    // a row of plain background.
+    readonly property string growingPage: Style.desktop.macOS
+        ? "<style>html{background:" + Theme.background + "fe!important}html::after{content:'';position:fixed;inset:auto 0 0;"
+          + "height:1px;background:" + Theme.background + ";z-index:2147483647;pointer-events:none}</style>" : ""
+    // A website is not ours to style, so its whole view is that trace short of opaque instead, and an item behind it
+    // has the background the page has now, read without a trace in it. That takes away the black, but not the last
+    // row, nor what an earlier, larger picture left there, which growingPage does for an article.
+    // That is the canvas of CSS: html's background, or body's if html has none. A body on top of html's background
+    // counts if it will cover the new part too: its style lets it grow with the view, or it is as large as the screen.
+    property bool readsBackground: Style.desktop.macOS      // tests turn it on elsewhere
+    readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d',{willReadFrequently:true}),root=document.documentElement,body=document.body,"
+        + "html=root?getComputedStyle(root):{backgroundColor:'transparent'},s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
+        + "if(body){const style=body.computedStyleMap(),box=body.getBoundingClientRect(),grows=(name,view,most)=>{const v=String(style.get(name)),px=/px$/.test(v)?parseFloat(v):NaN;"
+        + "return v==='auto'&&name==='width'||v==='none'||v==='100%'||Math.abs(px-view)<1||px>=most},wide=name=>grows(name,innerWidth,screen.width),high=name=>grows(name,innerHeight,screen.height);"
+        + "if(!pixel()[3]||box.width>root.clientWidth-20&&wide('width')&&wide('max-width')&&box.height>root.clientHeight-20&&(high('height')||high('min-height')||box.height>=screen.height))"
+        + "fill(getComputedStyle(body).backgroundColor)}"
+        + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
+        + "console.log(key,...pixel())})"
     function render(once = false, position = null) {
         if (!profileReady) return
         ++renderGeneration
@@ -481,7 +502,7 @@ Rectangle {
         if (!displayedContent) { web.loadHtml("", ""); return }
         // The rill-document mark tells settle which render's document is shown: until Chromium has
         // replaced it, the previous one still is.
-        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
+        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">' + growingPage),
                      displayedContent.baseUrl)
     }
 
@@ -793,7 +814,7 @@ Rectangle {
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.
             activeFocusOnPress: true
-            backgroundColor: pane.canvas(Theme.background)
+            backgroundColor: pane.canvas(Style.desktop.macOS ? Qt.color("transparent") : Theme.background)   // see growingPage
             // Spec §10: JavaScript stays on so embedded players (their own origin, in iframes) work; the
             // article document's `script-src 'none'` CSP keeps feed HTML's scripts and on* handlers inert.
             settings.javascriptEnabled: true
@@ -885,9 +906,11 @@ Rectangle {
 
         // ---- browser view ----------------------------------------------------------------
         // Created only while the page is shown: closing it destroys the page (audio and video stop).
+        Rectangle { anchors.fill: browserLoader; color: pane.browser && !pane.pageStopped ? pane.browser.background : "transparent" }   // see pageBackground
         Loader {
             id: browserLoader
             anchors { left: parent.left; right: parent.right; top: toolbarSpace.bottom; bottom: parent.bottom }
+            opacity: Style.desktop.macOS ? 0.998 : 1   // see pageBackground; Qt takes more than 0.999 for opaque
             active: pane.browserOpen && pane.browserUrl !== ""
             sourceComponent: WebEngineView {
                 id: page
@@ -901,7 +924,28 @@ Rectangle {
                 activeFocusOnPress: true
                 profile: pane.browserProfile
                 // As for the article view: a live site's console output names its URLs and resources.
-                onJavaScriptConsoleMessage: function(level, message, line, source) {}
+                onJavaScriptConsoleMessage: function(level, message, line, source) {
+                    const [key, r, g, b] = message.split(" ", 4)
+                    if (key === backgroundKey) background = Qt.rgba(r / 255, g / 255, b / 255, 1)
+                }
+                // The script logs its answer: Qt crashes when the reply to a callback finds the page closed.
+                // The site cannot see the key, so it cannot answer for the script.
+                property string backgroundKey: "rill" + Math.random()
+                property color background: "transparent"
+                readonly property string readBackground: pane.pageBackground + "('" + backgroundKey + "')"
+                // First as a document starts, still empty and white, so that it never has the color of the page before it.
+                userScripts.collection: pane.readsBackground ? [{ name: "background", sourceCode: readBackground,
+                    injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld }] : []
+                // Qt does not run that script in the first document of a new process, as another site gets one. With a new
+                // key, a late answer from the old process does not count either.
+                onRenderProcessPidChanged: if (pane.readsBackground) { background = "white"; backgroundKey = "rill" + Math.random() }
+                onLoadProgressChanged: if (pane.readsBackground) runJavaScript(readBackground, WebEngineScript.ApplicationWorld)
+                // A page can change its colors at any time, and once the window grows it is too late to ask.
+                Timer {
+                    interval: 1000; repeat: true; triggeredOnStart: true
+                    running: pane.readsBackground && page.loadProgress > 0 && !pane.pageStopped && Qt.application.state === Qt.ApplicationActive
+                    onTriggered: page.runJavaScript(page.readBackground, WebEngineScript.ApplicationWorld)
+                }
                 settings.javascriptEnabled: true
                 settings.localStorageEnabled: true
                 settings.javascriptCanOpenWindows: false

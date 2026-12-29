@@ -1839,13 +1839,49 @@ TestCase {
             action = "Minimize"
             mouseDoubleClickSequence(header, 300, 6)
             tryCompare(win, "visibility", Window.Minimized)
-            win.showNormal()
+            // AppKit drops this while the window is still on its way into the Dock, so ask until it stays.
+            let since = 0, frames = 0
+            win.frameSwapped.connect(() => ++frames)
+            tryVerify(() => {
+                if (win.visibility === Window.Minimized) { win.showNormal(); since = Date.now(); frames = 0 }
+                win.update()
+                return Date.now() - since > 700 && frames > 0
+            })
             activate(win)
+
             action = "Fill"
-            mouseDoubleClickSequence(header, 300, 6)
-            tryVerify(() => win.width > size.width || win.height > size.height)
-            mouseDoubleClickSequence(header, 300, 6)
-            tryVerify(() => win.width === size.width && win.height === size.height)
+            // Whether a second Fill brings the old size back is up to macOS: with some versions and settings even a
+            // window with a native title bar stays filled. The toolbar has to do the same as macOS with this window.
+            const reset = () => {
+                win.showNormal()
+                win.width = size.width
+                win.height = size.height
+                tryVerify(() => win.width === size.width && win.height === size.height)
+            }
+            const settledSize = () => {
+                let last = "", since = 0
+                tryVerify(() => {
+                    const now = win.width + "x" + win.height
+                    if (now !== last) { last = now; since = Date.now() }
+                    return Date.now() - since > 700
+                })
+                return last
+            }
+            const fillTwice = fill => {
+                fill()
+                tryVerify(() => win.width > size.width || win.height > size.height)
+                const once = settledSize()
+                fill()
+                return [once, settledSize()]
+            }
+            const clicked = fillTwice(() => mouseDoubleClickSequence(header, 300, 6))
+            reset()
+            if (MacTitleBar.fill(win)) {
+                settledSize()
+                reset()
+                compare(clicked, fillTwice(() => MacTitleBar.fill(win)))
+                reset()
+            } else compare(clicked[1], size.width + "x" + size.height)      // Zoom instead of Fill, which does go back
 
             mouseClick(findChild(header, "openSearch"))
             tryVerify(() => win.typing)
