@@ -14,13 +14,45 @@ what is new.
 
 | System | How to install | Good to know |
 | --- | --- | --- |
-| Omarchy, Arch Linux | Download the package and run `sudo pacman -U ./rill-reader-*.pkg.tar.zst` in its folder | Update the system first, because the package uses its Qt. Rill is not in the AUR or the Arch repositories, so to update it, download and install the next package |
+| Omarchy, Arch Linux | [Add Rill's repository](#omarchy-and-arch-linux) | Rill then updates with the system |
 | Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
 | macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon, `x86_64` for Intel and `universal` for both. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
 | Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64), or [make the installer](docs/building.md#windows-download) | There is no download yet |
 
+### Omarchy and Arch Linux
+
+Update the system first, on Omarchy with `omarchy update`. Then trust the key that signs Rill's packages, add the
+repository and install Rill. Copy all of it at once: it stops at the first command that fails.
+
+```bash
+curl -fsSLO https://downloads.zainou.com/rill/latest/rill-package-key.asc &&
+sudo pacman-key --add rill-package-key.asc &&
+sudo pacman-key --lsign-key D76CDCA5FA787BB7F49402995969E5AC13789B67 &&
+printf '[rill]\nSigLevel = Required\nServer = https://downloads.zainou.com/rill/latest\n' |
+    sudo tee /etc/pacman.d/rill.conf &&
+{ grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
+    echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf; } &&
+sudo pacman -Sy rill-reader
+```
+
+If only the last command fails, the repository is already added, and system updates fail with it too. Try again later, or
+remove the repository as described below.
+
+Omarchy writes a new `pacman.conf` when you change its channel. Once Rill is installed, this hook adds the repository
+again:
+
+```bash
+mkdir -p ~/.config/omarchy/hooks/pre-refresh-pacman.d
+cat > ~/.config/omarchy/hooks/pre-refresh-pacman.d/rill <<'END'
+grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
+    echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf >/dev/null
+END
+```
+
 On Omarchy, open Rill from the menu (`Super+Space`, then type Rill), or run `rill` in a terminal.
-`sudo pacman -R rill-reader` removes the package and keeps your library.
+`sudo pacman -R rill-reader` removes the package and keeps your library. To remove the repository too, delete its
+`Include` line from `/etc/pacman.conf`, `/etc/pacman.d/rill.conf` and the hook. To stop trusting its key, run
+`sudo pacman-key --delete D76CDCA5FA787BB7F49402995969E5AC13789B67`.
 
 To build the package from the newest source instead:
 

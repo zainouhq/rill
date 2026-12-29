@@ -23,6 +23,15 @@ openssl genpkey -algorithm ed25519 -out key.pem 2>/dev/null
 openssl genpkey -algorithm ed25519 -out other.pem 2>/dev/null
 openssl pkey -in key.pem -pubout -out public.pem
 export RILL_UPDATE_KEY_FILE=$work/public.pem RILL_UPDATE_SIGNING_KEY=$work/key.pem
+# tests/packaging/tst_pacman_repo.sh checks the real pacman repository, which only Arch can make.
+cp -r "$source/scripts" scripts
+cat > scripts/pacman-repo.sh <<'END'
+#!/usr/bin/env bash
+[[ $RILL_PACKAGE_SIGNING_KEY == /* && -f $RILL_PACKAGE_SIGNING_KEY && -f $1 && $# == 2 ]] || exit 1
+touch "$2/${1##*/}.sig" "$2"/{rill.db,rill.db.sig,rill.files,rill.files.sig,rill-package-key.asc}
+END
+touch package.key
+export RILL_PACKAGE_SIGNING_KEY=package.key
 sets() {       # sets LINUX_VERSION MACOS_VERSION [WINDOWS_VERSION]
     rm -rf linux macos windows release
     mkdir linux macos windows
@@ -41,19 +50,20 @@ sums() {
     (cd macos && sha256sum -- * > ../sums && mv ../sums SHA256SUMS-macos)
     (cd windows && sha256sum -- * > ../sums && mv ../sums SHA256SUMS-windows)
 }
-assemble=("$source/scripts/assemble-release.sh" linux macos windows release)
+assemble=("$work/scripts/assemble-release.sh" linux macos windows release)
 sets 0.1.0 0.1.0
 expect 0 "Release 0.1.0" "${assemble[@]}"
-[[ $(find release -type f | wc -l) == 17 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
+[[ $(find release -type f | wc -l) == 23 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
 (cd release && sha256sum --quiet --strict -c SHA256SUMS)
-[[ $(wc -l < release/SHA256SUMS) == 15 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
+[[ $(wc -l < release/SHA256SUMS) == 21 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
 expect 1 "release exists" "${assemble[@]}"
 rm -r release
 # A release may come without Windows.
-expect 0 "Release 0.1.0" "$source/scripts/assemble-release.sh" linux macos release
-[[ $(find release -type f | wc -l) == 16 && $(wc -l < release/SHA256SUMS) == 14 && ! -e release/Rill-0.1.0-windows-x64.exe ]]
-expect 1 "release exists" "$source/scripts/assemble-release.sh" linux macos release
+expect 0 "Release 0.1.0" "$work/scripts/assemble-release.sh" linux macos release
+[[ $(find release -type f | wc -l) == 22 && $(wc -l < release/SHA256SUMS) == 20 && ! -e release/Rill-0.1.0-windows-x64.exe ]]
+expect 1 "release exists" "$work/scripts/assemble-release.sh" linux macos release
 rm -r release
+expect 1 "name the file with the private package key" env -u RILL_PACKAGE_SIGNING_KEY "${assemble[@]}"
 expect 1 "not the key that Rill knows" env RILL_UPDATE_SIGNING_KEY="$work/other.pem" "${assemble[@]}"
 sets 0.1.0 0.1.1
 expect 1 "lack Rill-0.1.0-macos-arm64.dmg" "${assemble[@]}"

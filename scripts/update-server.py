@@ -15,7 +15,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=folder)
 
     def do_GET(self):
-        latest = re.fullmatch(r'/(\w+)/latest/(\w+)', self.path)
+        latest = re.fullmatch(r'/(\w+)/latest/([\w.+-]+)', self.path)
         if not latest or not os.path.isdir(f'{folder}/{latest[1]}'):
             return super().do_GET()
         self.send_response(302)
