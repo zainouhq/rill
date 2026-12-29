@@ -1271,6 +1271,7 @@ TestCase {
             const rows = pane.children.find(child => child.model === (data.sidebar ? App.sidebar : App.articles))
             const inset = pane.children.find(child => child instanceof FocusInset)
             tryVerify(() => rows.currentItem && rows.currentItem.focused)
+            win.update()            // the frame after the key may already be there, see ReaderWindows.activate()
             verify(waitForRendering(rows))
             compare(inset.opacity, 0)
             const index = rows.currentIndex
