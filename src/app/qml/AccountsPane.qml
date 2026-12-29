@@ -9,7 +9,13 @@ Rectangle {
     property alias currentRow: list.currentIndex
     function next() { if (list.currentIndex + 1 < list.count) { list.currentIndex++; select() } }
     function previous() { if (list.currentIndex > 0) { list.currentIndex--; select() } }
-    function select() { App.accountFilter = App.accounts.data(App.accounts.index(list.currentIndex, 0), Qt.UserRole + 1) }
+    signal accountSelected()                 // another one than before
+    function select() {
+        const id = App.accounts.data(App.accounts.index(list.currentIndex, 0), Qt.UserRole + 1)
+        if (id === App.accountFilter) return
+        App.accountFilter = id
+        accountSelected()
+    }
     // Taps and J/K assign currentIndex (dropping its binding), so resync it from the filter whenever either side moves.
     function sync() { list.currentIndex = Math.max(0, App.accounts.rowForAccount(App.accountFilter)) }
     Connections { target: App; function onAccountFilterChanged() { Qt.callLater(pane.sync) } }

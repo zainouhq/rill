@@ -21,6 +21,8 @@ Rectangle {
     property bool showPrompt: true
     // Between two feeds or folders (see ArticleList.stepView): the pane names the one just opened.
     readonly property bool atStop: articleId <= 0 && App.articles.stop !== 0
+    // With no article open the pane names the open view. Its count doesn't follow a search, so a search has the prompt.
+    readonly property bool namesView: atStop || (articleId <= 0 && showPrompt && App.articles.searchQuery === "" && App.sidebar.heldTitle !== "")
     // A search, say, ends the stop with no article to go on with, so a web page kept open for it closes.
     onAtStopChanged: if (!atStop) Qt.callLater(() => { if (articleId <= 0 && !App.articles.stop) closeBrowser() })
     readonly property color messageColor: Style.readable(Theme.darkForeground, color)
@@ -1036,7 +1038,7 @@ Rectangle {
         Text {
             objectName: "articlePrompt"
             anchors.centerIn: parent
-            visible: pane.articleId <= 0 && pane.showPrompt && !pane.atStop
+            visible: pane.articleId <= 0 && pane.showPrompt && !pane.namesView
             text: "Select an article"
             color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
         }
@@ -1044,7 +1046,7 @@ Rectangle {
             objectName: "viewStop"
             anchors.centerIn: parent
             width: Math.min(420, parent.width - 48)
-            visible: pane.atStop
+            visible: pane.namesView
             spacing: 4
             Text {
                 objectName: "viewStopTitle"

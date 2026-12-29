@@ -958,9 +958,9 @@ Item {
                 const palette = 'background = "#fffcf0"\nforeground = "#100f0f"\ndark_foreground = "#878580"\n'
                 verify(TestSeed.writeTempFile("colors.toml", palette).length > 0)
                 verify(TestSeed.setTheme(false, 20))
-                verify(findChild(view, "articlePrompt").visible)
+                verify(findChild(view, "viewStop").visible)
                 const bg = Style.luminance(view.color)
-                for (const name of ["articlePrompt", "articleRemoved", "rendererStopped", "pageStopped"]) {
+                for (const name of ["articlePrompt", "viewStopTitle", "viewStopCount", "articleRemoved", "rendererStopped", "pageStopped"]) {
                     const fg = Style.luminance(findChild(view, name).color)
                     const ratio = (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05)
                     verify(ratio >= 4.5, name + " contrast " + ratio)
@@ -973,7 +973,7 @@ Item {
         // An empty page is not worth a web view: on a Mac it can show black while the window grows.
         function test_webViewNeedsAnArticle() {
             view.articleId = 0
-            verify(!web().visible && findChild(view, "articlePrompt").visible)
+            verify(!web().visible && findChild(view, "viewStop").visible)
             const id = fixture("Shown", "<p>Text</p>", "https://fixture.example/shown")
             open(id)
             verify(web().visible)

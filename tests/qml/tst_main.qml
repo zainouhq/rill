@@ -114,10 +114,68 @@ TestCase {
         compare(findChild(view, "viewStopTitle").text, App.sidebar.heldTitle)
         compare(findChild(view, "viewStopCount").text, count)
     }
+    // Another feed, folder or account chosen by hand closes the article, and the pane names what was chosen.
+    function test_choosingAnotherViewClosesTheArticle_data() {
+        return [
+            {tag: "N", width: 1400, pane: 3, key: Qt.Key_N},
+            {tag: "J in the sidebar", width: 1400, pane: 1, key: Qt.Key_J},
+            {tag: "J in the overlay", width: 900, pane: 1, key: Qt.Key_J},
+            {tag: "J in the stack", width: 500, pane: 1, key: Qt.Key_J},
+            {tag: "click", width: 1400, pane: 2, key: 0},
+            {tag: "account", width: 1400, pane: 0, key: Qt.Key_J},
+        ]
+    }
+    function test_choosingAnotherViewClosesTheArticle(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const { list, sidebar, view } = win.parts
+        try {
+            list.activate(0)
+            verify(win.currentArticleId > 0 && view.info.id)
+            const before = [App.viewKind, App.viewId, App.accountFilter].join()
+            if (data.pane === 0) win.toggleAccounts(); else win.ensureFocusVisible(data.pane)
+            compare(win.focusedPane, data.pane)
+            if (data.key) keyClick(data.key)
+            else {
+                const rows = sidebar.children.find(c => c.model === App.sidebar)
+                const row = rows.itemAtIndex(App.sidebar.nextSelectableRow(rows.currentIndex, 1))
+                mouseClick(row, row.width / 2, row.height / 2)
+            }
+            verify([App.viewKind, App.viewId, App.accountFilter].join() !== before)
+            compare(win.currentArticleId, 0)
+            verify(!view.info.id)
+            compare(list.currentIndex, -1)
+            const name = findChild(view, "viewStop")
+            compare(findChild(view, "viewStopTitle").text, App.sidebar.heldTitle)
+            verify(App.sidebar.heldTitle !== "")
+            if (App.articles.count) {
+                verify(name.visible && !findChild(view, "articlePrompt").visible)
+                // Down goes on from the article pane too, which has nothing to scroll now.
+                if (data.pane === 3) {
+                    compare(win.focusedPane, 3)
+                    keyClick(Qt.Key_Down)
+                    compare(win.currentArticleId, App.articles.articleIdAt(0))
+                    verify(!name.visible)
+                }
+            } else verify(!name.visible)                        // the list says why it is empty
+        } finally {
+            App.accountFilter = 0
+        }
+    }
+    // The account that is already open: its articles stay, and so does the open one.
+    function test_choosingTheOpenAccountKeepsTheArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        win.parts.list.activate(0)
+        const open = win.currentArticleId
+        win.parts.accounts.select()
+        compare(win.currentArticleId, open)
+        compare(win.parts.list.currentArticleId, open)
+    }
     function test_spaceWithoutAnArticle() {
         const win = makeWin(1400, true)
         activate(win)
-        verify(findChild(win.parts.view, "articlePrompt").visible)
+        verify(findChild(win.parts.view, "viewStop").visible)
         keyClick(Qt.Key_Space)
         compare(win.currentArticleId, App.articles.articleIdAt(0))
     }
@@ -169,9 +227,9 @@ TestCase {
                 App.selectView(4, games)
                 list.activate(App.articles.count - 1)
                 list.next()
-                verify(findChild(view, "viewStop").visible)
+                verify(view.atStop)
                 leave()
-                verify(!findChild(view, "viewStop").visible)
+                verify(!view.atStop)
                 list.closeSearch()
             }
         } finally {
@@ -357,7 +415,7 @@ TestCase {
             list.next()
             list.previous()
             App.selectView(5, feed)
-            verify(!findChild(view, "viewStop").visible)
+            verify(!view.atStop)
             list.next()
             wait(550)
             compare(win.currentArticleId, single)
@@ -577,6 +635,7 @@ TestCase {
                 const clearSearch = findChild(list, "clearSearch")
                 verify(clearSearch.visible)
                 verify(!findChild(win.parts.view, "articlePrompt").visible)
+                verify(!findChild(win.parts.view, "viewStop").visible)
                 keyClick(Qt.Key_Tab) // Close search
                 keyClick(Qt.Key_Tab)
                 verify(clearSearch.activeFocus)
@@ -586,7 +645,7 @@ TestCase {
                 compare(App.accountFilter, account)
                 compare(App.viewMode, 1)
                 verify(list.activeFocus && win.keysEnabled)
-                verify(findChild(win.parts.view, "articlePrompt").visible)
+                verify(findChild(win.parts.view, "viewStop").visible)
             }
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, App.articles.articleIdAt(0))

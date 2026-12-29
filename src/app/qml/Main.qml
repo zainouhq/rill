@@ -241,8 +241,8 @@ ApplicationWindow {
         else if (d > 0) articleList.next(); else articleList.previous()
     }
     // Down/Up: as J/K, except that the focused article pane scrolls the article a line instead.
-    // At a stop there is nothing to scroll.
-    function arrowStep(d) { if (focusedPane === 3 && !articleView.atStop) articleView.scrollLines(d); else step(d) }
+    // With no article open there is nothing to scroll.
+    function arrowStep(d) { if (focusedPane === 3 && currentArticleId > 0) articleView.scrollLines(d); else step(d) }
     function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
     function restoreFocus() {
         if (dialogs.dialogOpen) return
@@ -342,6 +342,7 @@ ApplicationWindow {
             opacity: panes.paneOpacity(0); clip: true
             paneFocused: win.focusedPane === 0
             showLine: win.paneLine
+            onAccountSelected: win.currentArticleId = 0
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         Sidebar {
@@ -353,8 +354,9 @@ ApplicationWindow {
             paneFocused: win.focusedPane === 1
             showLine: win.paneLine
             // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
-            // move the selection, so subscriptions can be browsed; Enter then opens the list.
-            onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
+            // move the selection, so subscriptions can be browsed; Enter then opens the list. All of them close the
+            // article, which belongs to what was open before.
+            onViewSelected: function(kind, id) { win.currentArticleId = 0; if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
             onReorderStarted: win.focusPane(1)
             onSubscribeRequested: addFeed.show()
             onRefreshRequested: App.refresh()
