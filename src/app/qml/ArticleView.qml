@@ -471,12 +471,14 @@ Rectangle {
     // A website is not ours to style, so its whole view is that trace short of opaque instead, and an item behind it
     // has the background the page has now, read without a trace in it. That takes away the black, but not the last
     // row, nor what an earlier, larger picture left there, which growingPage does for an article.
-    // That is the canvas of CSS: html's background, or body's if html has none. A body with a color of its own on top
-    // of html's does not count, for it is not known how far it reaches once the page is larger.
+    // That is the canvas of CSS: html's background, or body's if html has none. A body on top of html's background
+    // counts if it will cover the new part too: it is as large as the view and nothing limits it, or as large as the screen.
     property bool readsBackground: Style.desktop.macOS      // tests turn it on elsewhere
     readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d',{willReadFrequently:true}),root=document.documentElement,body=document.body,"
         + "html=root?getComputedStyle(root):{backgroundColor:'transparent'},s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
-        + "if(body&&!pixel()[3])fill(getComputedStyle(body).backgroundColor);"
+        + "if(body){const own=getComputedStyle(body),box=body.getBoundingClientRect(),covers=(size,view,most)=>Math.abs(size-view)<20||size>=most,"
+        + "wide=size=>covers(size,root.clientWidth,screen.width);if(!pixel()[3]||covers(box.height,root.clientHeight,screen.height)&&wide(box.width)"
+        + "&&wide(/px$/.test(own.maxWidth)?parseFloat(own.maxWidth):Infinity))fill(own.backgroundColor)}"
         + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
         + "console.log(key,...pixel())})"
     function render(once = false, position = null) {
@@ -933,6 +935,8 @@ Rectangle {
                 // First as a document starts, still empty and white, so that it never has the color of the page before it.
                 userScripts.collection: pane.readsBackground ? [{ name: "background", sourceCode: readBackground,
                     injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld }] : []
+                // Qt does not run that script in the first document of a new process, as another site gets one.
+                onRenderProcessPidChanged: if (pane.readsBackground) background = "white"
                 onLoadProgressChanged: if (pane.readsBackground) runJavaScript(readBackground, WebEngineScript.ApplicationWorld)
                 // A page can change its colors at any time, and once the window grows it is too late to ask.
                 Timer {

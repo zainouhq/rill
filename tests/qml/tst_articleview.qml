@@ -2456,15 +2456,13 @@ Item {
                 { tag: "html", style: "html{background:#10202c}", color: "#10202c" },
                 { tag: "body", style: "body{background:rgb(16 32 44)}", color: "#10202c" },
                 { tag: "scheme", style: ":root{color-scheme:dark}", color: "#121212" },
-                { tag: "shortbody", style: "html{background:#fff}body{background:#000}", color: "#ffffff" }
+                { tag: "shortbody", style: "html{background:#fff}body{background:#000}", color: "#ffffff" },
+                { tag: "highbody", style: "html{background:#fff}body{background:#10202c;margin:0;min-height:100vh}", color: "#10202c" },
+                { tag: "whitebody", style: "html{background:#000}body{background:#fff;margin:0;min-height:100vh}", color: "#ffffff" }
             ]
         }
         // The page's own background, as it is now and whatever the site itself writes to the console.
-        function test_websiteBackgroundIsRead_data() {
-            const column = "html{background:#fff}body{background:#000;margin:auto;min-height:100vh;max-width:"
-            return websiteStyles().concat([{ tag: "narrowbody", style: column + "300px}", color: "#ffffff" },
-                                           { tag: "bodyfillsfornow", style: column + "3000px}", color: "#ffffff" }])
-        }
+        function test_websiteBackgroundIsRead_data() { return websiteStyles() }
         function test_websiteBackgroundIsRead(data) {
             const reads = view.readsBackground
             view.readsBackground = true
@@ -2485,25 +2483,74 @@ Item {
                 compare(colors, ["#345678"])
             } finally { view.readsBackground = reads }
         }
+        // The color read in a small view is the one the page then draws in the new part of a larger view.
+        function test_websiteBackgroundIsThatOfTheNewPart_data() {
+            const column = "html{background:#fff}body{background:#000;margin:auto;min-height:100vh;"
+            const inverse = "html{background:#000}body{background:#fff;margin:0;min-height:100vh;"
+            return websiteStyles().concat([
+                { tag: "column", style: column + "max-width:300px}", color: "#ffffff" },
+                { tag: "column that still fills the view", style: column + "max-width:640px}", color: "#ffffff" },
+                { tag: "column in percent", style: column + "max-width:80%}", color: "#ffffff" },
+                { tag: "as wide as the view", style: inverse + "max-width:100vw}", color: "#ffffff" },
+                { tag: "100 percent wide", style: inverse + "max-width:100%}", color: "#ffffff" },
+                { tag: "very wide limit", style: inverse + "max-width:9999px}", color: "#ffffff" },
+                { tag: "usual margin", style: "html{background:#000}body{background:#fff;min-height:100vh}", color: "#ffffff" },
+                { tag: "long", style: "html{background:#000}body{background:#fff;margin:0;height:9000px}", color: "#ffffff" },
+                { tag: "ends soon", style: "html{background:#fff}body{background:#000;margin:0;height:calc(100vh + 60px)}", color: "#ffffff", fixed: true }
+            ])
+        }
+        function test_websiteBackgroundIsThatOfTheNewPart(data) {
+            const reads = view.readsBackground, width = root.width
+            view.readsBackground = true
+            try {
+                readers.activate(root.Window.window)
+                root.width = 500
+                view.anchors.bottomMargin = 300
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style>"))
+                waitLoaded()
+                const page = view.browser
+                const fits = () => Math.abs(browserJs("innerHeight") - page.height) <= 1 && Math.abs(browserJs("innerWidth") - page.width) <= 1
+                tryVerify(fits)
+                // A body of a set height keeps it when the view grows, so it covers only the part beside it.
+                if (data.fixed) browserJs("document.body.style.height = document.body.offsetHeight + 'px'; 1")
+                tryVerify(() => Qt.colorEqual(page.background, data.color))
+                const read = page.background, before = page.height
+                root.width = 1000
+                view.anchors.bottomMargin = 0
+                tryVerify(fits)
+                const inset = 24                               // off a scroll bar and the usual margin
+                const right = page.mapToItem(null, page.width - inset, before / 2), bottom = page.mapToItem(null, inset, page.height - inset)
+                if (!data.fixed) tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(root.Window.window, right), read), 3000, "right " + TestSeed.windowPixel(root.Window.window, right))
+                tryVerify(() => Qt.colorEqual(TestSeed.windowPixel(root.Window.window, bottom), read), 3000, "bottom " + TestSeed.windowPixel(root.Window.window, bottom))
+            } finally { view.readsBackground = reads; view.anchors.bottomMargin = 0; root.width = width }
+        }
         // By the time a page runs its first script, the page before it no longer counts.
-        function test_websiteBackgroundIsNotThePreviousPages() {
+        function test_websiteBackgroundIsNotThePreviousPages_data() {
+            return [{ tag: "link", host: "127.0.0.1", link: true }, { tag: "link to another site", host: "other.localhost", link: true },
+                    { tag: "next article", host: "127.0.0.1" }, { tag: "next article from another site", host: "other.localhost" }]
+        }
+        function test_websiteBackgroundIsNotThePreviousPages(data) {
             const reads = view.readsBackground
             view.readsBackground = true
             try {
-                const next = TestSeed.servePage("<!doctype html><script>console.log('started')</script><p>Next</p>" + "<p>Text</p>".repeat(5000))
-                openPage(TestSeed.servePage("<!doctype html><style>html{background:#102030}</style><a href='" + next + "'>Next</a>"))
+                // The page is long enough for some time between its start and the first color of its own.
+                const next = TestSeed.servePage("<!doctype html><title>Next</title><style>html{background:#654321}</style>"
+                                                + "<p>Text</p>".repeat(20000)).replace("127.0.0.1", data.host)
+                openPage(TestSeed.servePage("<!doctype html><title>First</title><style>html{background:#102030}</style><a href='" + next + "'>Next</a>"))
                 waitLoaded()
                 const page = view.browser
                 tryVerify(() => Qt.colorEqual(page.background, "#102030"))
                 const colors = []
-                let started = false
-                page.javaScriptConsoleMessage.connect((level, message) => { if (message === "started") { started = true; colors.push(String(page.background)) } })
-                page.backgroundChanged.connect(() => { if (started) colors.push(String(page.background)) })
-                browserJs("document.querySelector('a').click(); 1")
-                tryVerify(() => started)
-                tryVerify(() => !page.loading)
-                wait(100)
-                compare(colors, ["#ffffff"])
+                page.backgroundChanged.connect(() => colors.push(String(page.background)))
+                pageStatuses = []
+                if (data.link) browserJs("document.querySelector('a').click(); 1")
+                else page.url = next
+                tryCompare(page, "title", "Next")
+                verify(!Qt.colorEqual(page.background, "#102030"), "the color of the page before")
+                waitLoaded()
+                tryVerify(() => Qt.colorEqual(page.background, "#654321"))
+                wait(1200)                                     // with one more reading
+                compare(colors, ["#ffffff", "#654321"])
             } finally { view.readsBackground = reads }
         }
         // As test_grownWebViewShowsThePane, but in the background of a page Rill does not style.
