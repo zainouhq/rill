@@ -468,6 +468,13 @@ Rectangle {
     readonly property string growingPage: Style.desktop.macOS
         ? "<style>html{background:" + Theme.background + "fe!important}html::after{content:'';position:fixed;inset:auto 0 0;"
           + "height:1px;background:" + Theme.background + ";z-index:2147483647;pointer-events:none}</style>" : ""
+    // A website is not ours to style, so its whole view is that trace short of opaque instead, and an item behind it
+    // has the background the page has now, read without a trace in it. That takes away the black, but not the last
+    // row, nor what an earlier, larger picture left there, which growingPage does for an article.
+    readonly property string pageBackground: "(()=>{const c=new OffscreenCanvas(1,1).getContext('2d'),r=getComputedStyle(document.documentElement),s=r.colorScheme;"
+        + "for(const color of [/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white',"
+        + "r.backgroundColor,document.body?getComputedStyle(document.body).backgroundColor:'transparent'])"
+        + "{c.fillStyle=color;c.fillRect(0,0,1,1)}console.log('rill background',...c.getImageData(0,0,1,1).data)})()"
     function render(once = false, position = null) {
         if (!profileReady) return
         ++renderGeneration
@@ -892,9 +899,11 @@ Rectangle {
 
         // ---- browser view ----------------------------------------------------------------
         // Created only while the page is shown: closing it destroys the page (audio and video stop).
+        Rectangle { anchors.fill: browserLoader; color: pane.browser && !pane.pageStopped ? pane.browser.background : "transparent" }   // see pageBackground
         Loader {
             id: browserLoader
             anchors { left: parent.left; right: parent.right; top: toolbarSpace.bottom; bottom: parent.bottom }
+            opacity: Style.desktop.macOS ? 0.998 : 1   // see pageBackground; Qt takes more than 0.999 for opaque
             active: pane.browserOpen && pane.browserUrl !== ""
             sourceComponent: WebEngineView {
                 id: page
@@ -908,7 +917,13 @@ Rectangle {
                 activeFocusOnPress: true
                 profile: pane.browserProfile
                 // As for the article view: a live site's console output names its URLs and resources.
-                onJavaScriptConsoleMessage: function(level, message, line, source) {}
+                onJavaScriptConsoleMessage: function(level, message, line, source) {
+                    const rgb = message.match(/^rill background (\d+) (\d+) (\d+) 255$/)
+                    if (rgb) background = Qt.rgba(rgb[1] / 255, rgb[2] / 255, rgb[3] / 255, 1)
+                }
+                // The script logs its answer: Qt crashes when the reply to a callback finds the page closed.
+                property color background: "transparent"
+                onLoadProgressChanged: if (Style.desktop.macOS) runJavaScript(pane.pageBackground, WebEngineScript.ApplicationWorld)
                 settings.javascriptEnabled: true
                 settings.localStorageEnabled: true
                 settings.javascriptCanOpenWindows: false

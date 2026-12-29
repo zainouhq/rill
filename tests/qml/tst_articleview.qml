@@ -2438,6 +2438,43 @@ Item {
                 TestSeed.setTheme(dark, 12)
             }
         }
+        // A reply from the page can arrive after its view is gone, which crashed Rill.
+        function test_websiteClosesWhileItLoads() {
+            open(fixture("Closing", "", TestSeed.servePage("<p>Text</p>".repeat(50))))
+            for (let i = 0; i < 40; ++i) {
+                verify(view.openBrowser())
+                tryVerify(() => view.browser !== null)
+                wait(i * 3)
+                view.closeBrowser()
+            }
+            wait(200)
+            compare(view.browser, null)
+        }
+        // As test_grownWebViewShowsThePane, but in the background of a page Rill does not style.
+        function test_grownWebsiteShowsItsBackground_data() {
+            return [
+                { tag: "none", style: "", color: "#ffffff" },
+                { tag: "html", style: "html{background:#10202c}", color: "#10202c" },
+                { tag: "body", style: "body{background:rgb(16 32 44)}", color: "#10202c" },
+                { tag: "scheme", style: ":root{color-scheme:dark}", color: "#121212" }
+            ]
+        }
+        function test_grownWebsiteShowsItsBackground(data) {
+            if (Qt.platform.os !== "osx") skip("Only AppKit resizes a window without Chromium drawing")
+            try {
+                view.anchors.bottomMargin = 300
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><p>Short</p>").replace("127.0.0.1", data.tag + ".localhost"))
+                waitLoaded()
+                tryVerify(() => Math.abs(browserJs("innerHeight") - view.browser.height) <= 1)
+                wait(300)
+                const top = view.browser.mapToItem(view, 0, view.browser.height).y + 2
+                view.anchors.bottomMargin = 0
+                const added = view.mapToItem(null, 0, top, view.width, view.height - top)
+                compare(TestSeed.otherPixels(root.Window.window, added, data.color), 0)
+                wait(300)
+                compare(TestSeed.otherPixels(root.Window.window, added, data.color), 0)      // and once it is drawn
+            } finally { view.anchors.bottomMargin = 0 }
+        }
         function test_browserLoadsTheArticlePageAndScrolls() {
             Style.reduceMotion = true
             const second = TestSeed.servePage("<title>two</title><p>two</p>")
