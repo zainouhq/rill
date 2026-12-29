@@ -2450,29 +2450,53 @@ Item {
             wait(200)
             compare(view.browser, null)
         }
-        // As test_grownWebViewShowsThePane, but in the background of a page Rill does not style.
-        function test_grownWebsiteShowsItsBackground_data() {
+        function websiteStyles() {
             return [
                 { tag: "none", style: "", color: "#ffffff" },
                 { tag: "html", style: "html{background:#10202c}", color: "#10202c" },
                 { tag: "body", style: "body{background:rgb(16 32 44)}", color: "#10202c" },
-                { tag: "scheme", style: ":root{color-scheme:dark}", color: "#121212" }
+                { tag: "scheme", style: ":root{color-scheme:dark}", color: "#121212" },
+                { tag: "shortbody", style: "html{background:#fff}body{background:#000}", color: "#ffffff" },
+                { tag: "highbody", style: "html{background:#fff}body{background:#10202c;margin:0;min-height:100vh}", color: "#10202c" }
             ]
         }
+        // The page's own background, as it is now and whatever the site itself writes to the console.
+        function test_websiteBackgroundIsRead_data() { return websiteStyles() }
+        function test_websiteBackgroundIsRead(data) {
+            openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><p>Short</p>"))
+            waitLoaded()
+            // On a Mac the view asks by itself.
+            const reads = color => { if (!Style.desktop.macOS) view.browser.readBackground(); return Qt.colorEqual(view.browser.background, color) }
+            tryVerify(() => reads(data.color), 5000)
+            browserJs("console.log('rill background 1 2 3 255'); console.log('rill 1 2 3 255'); document.documentElement.style.background = '#345678'; document.body.style.background = 'none'; 1")
+            tryVerify(() => reads("#345678"), 5000)
+            // The next page in the same view does not keep it.
+            view.browser.url = TestSeed.servePage("<!doctype html><style>html{background:#654321}</style><p>Next</p>")
+            tryVerify(() => reads("#654321"), 10000)
+        }
+        // As test_grownWebViewShowsThePane, but in the background of a page Rill does not style.
+        function test_grownWebsiteShowsItsBackground_data() { return websiteStyles() }
         function test_grownWebsiteShowsItsBackground(data) {
             if (Qt.platform.os !== "osx") skip("Only AppKit resizes a window without Chromium drawing")
             try {
                 view.anchors.bottomMargin = 300
-                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><p>Short</p>").replace("127.0.0.1", data.tag + ".localhost"))
+                // The mark at the bottom of the view shows when Chromium has drawn the new part.
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "i{position:fixed;bottom:0;left:0;width:40px;height:40px;background:#f0f}</style><p>Short</p>")
+                                 .replace("127.0.0.1", data.tag + ".localhost"))
                 waitLoaded()
                 tryVerify(() => Math.abs(browserJs("innerHeight") - view.browser.height) <= 1)
+                tryVerify(() => Qt.colorEqual(view.browser.background, data.color))
                 wait(300)
+                browserJs("addEventListener('resize', () => document.body.append(document.createElement('i'))); 1")
                 const top = view.browser.mapToItem(view, 0, view.browser.height).y + 2
                 view.anchors.bottomMargin = 0
                 const added = view.mapToItem(null, 0, top, view.width, view.height - top)
-                compare(TestSeed.otherPixels(root.Window.window, added, data.color), 0)
-                wait(300)
-                compare(TestSeed.otherPixels(root.Window.window, added, data.color), 0)      // and once it is drawn
+                const others = () => TestSeed.otherPixels(root.Window.window, added, data.color)
+                compare(others(), 0)
+                tryVerify(() => others() > 0)
+                // and it has drawn the same background
+                const beside = view.mapToItem(null, 60, top, view.width - 60, view.height - top)
+                compare(TestSeed.otherPixels(root.Window.window, beside, data.color), 0)
             } finally { view.anchors.bottomMargin = 0 }
         }
         function test_browserLoadsTheArticlePageAndScrolls() {
@@ -2537,7 +2561,7 @@ Item {
                 compare(state(), "same page at 700")
             }
             open(fixture("Away", paragraphs(), "https://example.test/away"))
-            away(web(), appJs, String(web().backgroundColor))
+            away(web(), appJs, String(Style.desktop.macOS ? Qt.rgba(0, 0, 0, 0) : Theme.background))
             openPage(TestSeed.servePage("<title>live</title>" + paragraphs()))
             waitLoaded()
             away(view.browser, browserJs, "#ffffff")

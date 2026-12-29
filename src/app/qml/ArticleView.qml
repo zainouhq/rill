@@ -471,10 +471,12 @@ Rectangle {
     // A website is not ours to style, so its whole view is that trace short of opaque instead, and an item behind it
     // has the background the page has now, read without a trace in it. That takes away the black, but not the last
     // row, nor what an earlier, larger picture left there, which growingPage does for an article.
-    readonly property string pageBackground: "(()=>{const c=new OffscreenCanvas(1,1).getContext('2d'),r=getComputedStyle(document.documentElement),s=r.colorScheme;"
-        + "for(const color of [/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white',"
-        + "r.backgroundColor,document.body?getComputedStyle(document.body).backgroundColor:'transparent'])"
-        + "{c.fillStyle=color;c.fillRect(0,0,1,1)}console.log('rill background',...c.getImageData(0,0,1,1).data)})()"
+    // As CSS has it, body's background is behind the whole page if html has none. Otherwise it is where body reaches.
+    readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d'),body=document.body,html=getComputedStyle(document.documentElement),"
+        + "s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
+        + "if(body&&(!pixel()[3]||body.getBoundingClientRect().bottom>innerHeight-1))fill(getComputedStyle(body).backgroundColor);"
+        + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
+        + "console.log(key,...pixel())})"
     function render(once = false, position = null) {
         if (!profileReady) return
         ++renderGeneration
@@ -918,12 +920,21 @@ Rectangle {
                 profile: pane.browserProfile
                 // As for the article view: a live site's console output names its URLs and resources.
                 onJavaScriptConsoleMessage: function(level, message, line, source) {
-                    const rgb = message.match(/^rill background (\d+) (\d+) (\d+) 255$/)
-                    if (rgb) background = Qt.rgba(rgb[1] / 255, rgb[2] / 255, rgb[3] / 255, 1)
+                    const [key, r, g, b] = message.split(" ", 4)
+                    if (key === backgroundKey) background = Qt.rgba(r / 255, g / 255, b / 255, 1)
                 }
                 // The script logs its answer: Qt crashes when the reply to a callback finds the page closed.
+                // The site cannot see the key, so it cannot answer for the script.
+                readonly property string backgroundKey: "rill" + Math.random()
                 property color background: "transparent"
-                onLoadProgressChanged: if (Style.desktop.macOS) runJavaScript(pane.pageBackground, WebEngineScript.ApplicationWorld)
+                function readBackground() { runJavaScript(pane.pageBackground + "('" + backgroundKey + "')", WebEngineScript.ApplicationWorld) }
+                onLoadProgressChanged: if (Style.desktop.macOS) readBackground()
+                // A page can change its colors at any time, and once the window grows it is too late to ask.
+                Timer {
+                    interval: 1000; repeat: true
+                    running: Style.desktop.macOS && page.loadProgress > 0 && !pane.pageStopped && Qt.application.state === Qt.ApplicationActive
+                    onTriggered: page.readBackground()
+                }
                 settings.javascriptEnabled: true
                 settings.localStorageEnabled: true
                 settings.javascriptCanOpenWindows: false
