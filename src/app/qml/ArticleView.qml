@@ -471,12 +471,12 @@ Rectangle {
     // A website is not ours to style, so its whole view is that trace short of opaque instead, and an item behind it
     // has the background the page has now, read without a trace in it. That takes away the black, but not the last
     // row, nor what an earlier, larger picture left there, which growingPage does for an article.
-    // As CSS has it, body's background is behind the whole page if html has none. Otherwise it is where body reaches,
-    // which counts if that is the page's full width and height.
+    // That is the canvas of CSS: html's background, or body's if html has none. A body with a color of its own on top
+    // of html's does not count, for it is not known how far it reaches once the page is larger.
     property bool readsBackground: Style.desktop.macOS      // tests turn it on elsewhere
     readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d',{willReadFrequently:true}),root=document.documentElement,body=document.body,"
         + "html=root?getComputedStyle(root):{backgroundColor:'transparent'},s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
-        + "const box=body&&body.getBoundingClientRect();if(box&&(!pixel()[3]||box.bottom>innerHeight-1&&box.width>innerWidth*.9))fill(getComputedStyle(body).backgroundColor);"
+        + "if(body&&!pixel()[3])fill(getComputedStyle(body).backgroundColor);"
         + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
         + "console.log(key,...pixel())})"
     function render(once = false, position = null) {

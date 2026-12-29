@@ -2456,14 +2456,14 @@ Item {
                 { tag: "html", style: "html{background:#10202c}", color: "#10202c" },
                 { tag: "body", style: "body{background:rgb(16 32 44)}", color: "#10202c" },
                 { tag: "scheme", style: ":root{color-scheme:dark}", color: "#121212" },
-                { tag: "shortbody", style: "html{background:#fff}body{background:#000}", color: "#ffffff" },
-                { tag: "highbody", style: "html{background:#fff}body{background:#10202c;margin:0;min-height:100vh}", color: "#10202c" }
+                { tag: "shortbody", style: "html{background:#fff}body{background:#000}", color: "#ffffff" }
             ]
         }
         // The page's own background, as it is now and whatever the site itself writes to the console.
         function test_websiteBackgroundIsRead_data() {
-            return websiteStyles().concat([{ tag: "narrowbody", color: "#ffffff",
-                style: "html{background:#fff}body{background:#000;max-width:300px;margin:auto;min-height:100vh}" }])
+            const column = "html{background:#fff}body{background:#000;margin:auto;min-height:100vh;max-width:"
+            return websiteStyles().concat([{ tag: "narrowbody", style: column + "300px}", color: "#ffffff" },
+                                           { tag: "bodyfillsfornow", style: column + "3000px}", color: "#ffffff" }])
         }
         function test_websiteBackgroundIsRead(data) {
             const reads = view.readsBackground
