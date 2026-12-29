@@ -354,9 +354,12 @@ ApplicationWindow {
             paneFocused: win.focusedPane === 1
             showLine: win.paneLine
             // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
-            // move the selection, so subscriptions can be browsed; Enter then opens the list. All of them close the
-            // article, which belongs to what was open before.
-            onViewSelected: function(kind, id) { win.currentArticleId = 0; if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
+            // move the selection, so subscriptions can be browsed; Enter then opens the list. Another
+            // view closes the article, which belongs to what was open before.
+            onViewSelected: function(kind, id, another) {
+                if (another) win.currentArticleId = 0
+                if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2)
+            }
             onReorderStarted: win.focusPane(1)
             onSubscribeRequested: addFeed.show()
             onRefreshRequested: App.refresh()

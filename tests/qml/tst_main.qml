@@ -123,15 +123,19 @@ TestCase {
             {tag: "J in the stack", width: 500, pane: 1, key: Qt.Key_J},
             {tag: "click", width: 1400, pane: 2, key: 0},
             {tag: "account", width: 1400, pane: 0, key: Qt.Key_J},
+            {tag: "empty view", width: 1400, pane: 3, key: Qt.Key_N, empty: true},
         ]
     }
     function test_choosingAnotherViewClosesTheArticle(data) {
         const win = makeWin(data.width, true)
         activate(win)
         const { list, sidebar, view } = win.parts
+        const feed = TestSeed.localFeedId("https://alpha.example/feed"), other = TestSeed.localFeedId("https://beta.example/feed")
         try {
+            if (data.pane && !data.empty) App.selectView(5, feed)
             list.activate(0)
             verify(win.currentArticleId > 0 && view.info.id)
+            const unread = App.unreadCountInView(3, 0)
             const before = [App.viewKind, App.viewId, App.accountFilter].join()
             if (data.pane === 0) win.toggleAccounts(); else win.ensureFocusVisible(data.pane)
             compare(win.focusedPane, data.pane)
@@ -145,32 +149,50 @@ TestCase {
             compare(win.currentArticleId, 0)
             verify(!view.info.id)
             compare(list.currentIndex, -1)
+            compare(App.unreadCountInView(3, 0), unread)
             const name = findChild(view, "viewStop")
-            compare(findChild(view, "viewStopTitle").text, App.sidebar.heldTitle)
-            verify(App.sidebar.heldTitle !== "")
-            if (App.articles.count) {
-                verify(name.visible && !findChild(view, "articlePrompt").visible)
-                // Down goes on from the article pane too, which has nothing to scroll now.
-                if (data.pane === 3) {
-                    compare(win.focusedPane, 3)
-                    keyClick(Qt.Key_Down)
-                    compare(win.currentArticleId, App.articles.articleIdAt(0))
-                    verify(!name.visible)
-                }
-            } else verify(!name.visible)                        // the list says why it is empty
+            verify(!findChild(view, "articlePrompt").visible)
+            if (data.empty) {
+                compare(App.articles.count, 0)
+                verify(!name.visible)                           // the list says that it is empty
+                return
+            }
+            if (data.pane) compare([App.viewKind, App.viewId], [5, other])
+            verify(name.visible)
+            compare(findChild(view, "viewStopTitle").text, data.pane ? "Beta" : "All Articles")
+            compare(findChild(view, "viewStopCount").text, App.unreadCountInView(App.viewKind, App.viewId) + " unread articles")
+            // Down goes on from the article pane too, which has nothing to scroll now.
+            if (data.pane === 3) {
+                compare(win.focusedPane, 3)
+                keyClick(Qt.Key_Down)
+                compare(win.currentArticleId, App.articles.articleIdAt(0))
+                verify(!name.visible)
+            }
         } finally {
             App.accountFilter = 0
         }
     }
-    // The account that is already open: its articles stay, and so does the open one.
-    function test_choosingTheOpenAccountKeepsTheArticle() {
+    // The feed or account that is already open is no other one, so the article stays.
+    function test_choosingTheOpenViewKeepsTheArticle() {
         const win = makeWin(1400, true)
         activate(win)
-        win.parts.list.activate(0)
+        const { accounts, list, sidebar, view } = win.parts
+        App.selectView(5, TestSeed.localFeedId("https://alpha.example/feed"))
+        list.activate(0)
         const open = win.currentArticleId
-        win.parts.accounts.select()
+        accounts.select()
         compare(win.currentArticleId, open)
-        compare(win.parts.list.currentArticleId, open)
+        compare(list.currentArticleId, open)
+        const rows = sidebar.children.find(c => c.model === App.sidebar)
+        for (const kind of [5, 3]) {                            // the feed, then All Articles
+            if (kind === 3) { App.selectView(3, 0); list.activate(0) }
+            const shown = win.currentArticleId
+            const row = rows.itemAtIndex(rows.currentIndex)
+            mouseClick(row, row.width / 2, row.height / 2)
+            compare(App.viewKind, kind)
+            compare(win.currentArticleId, shown)
+            verify(view.info.id)
+        }
     }
     function test_spaceWithoutAnArticle() {
         const win = makeWin(1400, true)

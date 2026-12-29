@@ -13,7 +13,7 @@ Rectangle {
     signal subscribeRequested()
     signal settingsRequested()
     readonly property bool menuOpen: feedMenu.opened             // the context menu keeps the arrow keys
-    signal viewSelected(int viewKind, var itemId)
+    signal viewSelected(int viewKind, var itemId, bool another)   // another: than was open
     signal manageRequested(int kind, var itemId, bool removing, var parentId)
     signal tagManageRequested(var tagId, bool removing)
 
@@ -154,8 +154,9 @@ Rectangle {
         list.currentIndex = row
         const kind = roleAt(row, Qt.UserRole + 6), id = roleAt(row, Qt.UserRole + 5)
         if (kind < 0) return
+        const another = kind !== App.viewKind || String(id) !== String(App.viewId)
         App.selectView(kind, id)
-        viewSelected(kind, id)
+        viewSelected(kind, id, another)
     }
     // N continues after the collapsed ancestor hiding a feed or folder. P lands on it.
     function hiddenParentRow() {
