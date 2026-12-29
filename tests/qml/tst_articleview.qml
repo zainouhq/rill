@@ -2416,6 +2416,14 @@ Item {
             compare(b.settings.unknownUrlSchemePolicy, WebEngineSettings.DisallowUnknownUrlSchemes)
             compare(String(b.url), "")                         // the seam: nothing loaded
         }
+        function test_browserAgent_data() {
+            const engine = " AppleWebKit/537.36 (KHTML, like Gecko) QtWebEngine/6.12.1 Chrome/140.0.0.0 Safari/537.36"
+            const sent = " AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+            return [{ tag: "macOS", system: "Macintosh; Intel Mac OS X 10_15_7", sends: "Macintosh; Intel Mac OS X 14_4" },
+                    { tag: "Linux", system: "X11; Linux x86_64" }, { tag: "Windows", system: "Windows NT 10.0; Win64; x64" }]
+                .map(d => ({ tag: d.tag, ua: "Mozilla/5.0 (" + d.system + ")" + engine, sent: "Mozilla/5.0 (" + (d.sends || d.system) + ")" + sent }))
+        }
+        function test_browserAgent(data) { compare(view.browserAgent(data.ua), data.sent) }
         function test_websiteCanvasInDarkTheme() {
             Style.reduceMotion = true
             const dark = Theme.dark
@@ -2604,6 +2612,8 @@ Item {
             verify(ua.length > 0)
             const sent = ua[ua.length - 1]
             verify(sent.indexOf("Rill") < 0 && sent.indexOf("QtWebEngine") < 0 && sent.indexOf("Chrome/") > 0, sent)
+            verify(sent.indexOf("10_15_7") < 0, sent)
+            compare(browserJs("navigator.userAgent"), sent)
             view.scrollLines(1)
             tryVerify(() => browserJs("document.scrollingElement.scrollTop") === view.lineStep, 3000)
             view.pageDown()

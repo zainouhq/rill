@@ -593,8 +593,11 @@ Rectangle {
         imagePolicy.install(web.profile, App.offlineImages)
         profileReady = true
         if (articleId > 0) render()
-        browserProfile.httpUserAgent = browserProfile.httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
+        browserProfile.httpUserAgent = browserAgent(browserProfile.httpUserAgent)
     }
+    // On a Mac, Chromium always names macOS 10.15.7. Some sites (zive.cz) answer that with an error if the Chrome version
+    // is not a recent one, which Qt's never is. The oldest macOS that Rill runs on passes, and is the same for everyone.
+    function browserAgent(ua) { return ua.replace(/\s*QtWebEngine\/\S+/, "").replace("Mac OS X 10_15_7", "Mac OS X 14_4") }
     Connections {
         target: pane.browserProfile
         function onDownloadRequested(download) { download.cancel() }
