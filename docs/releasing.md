@@ -11,10 +11,21 @@ directly on GitHub.
 
 The Forgejo workflow **Publish GitHub mirror** is the sole publisher. A push
 to `master` publishes that branch. To approve a release, review the exact
-annotated tag, its message, author and target in Forgejo, then manually run
-the workflow on `master` with that single tag name in `release_tag`. Leaving
-the input blank retries just the branch. Creating a tag alone publishes
-nothing to GitHub. Downloads and release notes are separate.
+annotated tag, its message, author and target in Forgejo and publish the
+release there. Then manually run the workflow on `master` with that single
+tag name in `release_tag`. Leaving the input blank retries just the branch.
+Creating a tag alone publishes nothing to GitHub.
+
+With a tag, the workflow also makes [the release on GitHub](https://github.com/zainouhq/rill/releases) with the notes
+and the files people download themselves: the AppImage, the DMGs, the Windows installer, the licenses and the signed
+`SHA256SUMS`. Rill updates itself from downloads.zainou.com only, so the patches and the repository for Arch are not
+there. `scripts/github-release.mjs` checks the files against the signature and publishes the release once GitHub has
+all of them. If it fails, run the workflow again with the same tag. `node --test tests/scripts/tst_github_release.mjs`
+rehearses it offline.
+
+This needs the Actions secret `RILL_GITHUB_RELEASE_TOKEN`: a
+[fine-grained token](https://github.com/settings/personal-access-tokens/new) with `zainouhq` as its owner, for the
+repository `rill` alone, with **Contents: Read and write**. Replace it before it expires.
 
 The Forgejo workflow **Linux downloads** builds the files a release offers. A run on
 the tag refuses a tag that does not name the version in `CMakeLists.txt`. It uploads the
