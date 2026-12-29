@@ -1,5 +1,15 @@
 # Changes in Rill
 
+## 0.1.5
+
+- **A stop between feeds.** After the last article of a feed, `J` stops at the next feed and shows how many unread articles wait there. Nothing is marked read until you press `J` again. Folders now lead on to the next folder in the same way.
+- **Fewer stops for Tab.** `Tab` goes from pane to pane and stops once at each row of buttons, where `←` and `→` choose one. `Esc` returns to the pane.
+- **A quieter window.** The line that marks the pane in use appears only when you move there with the keys.
+- **Updates with the system on Omarchy and Arch Linux.** Add [Rill's own repository](README.md#omarchy-and-arch-linux) once, and `omarchy update` or `pacman -Syu` brings new versions.
+- **No black article on Omarchy.** The article no longer turns black when you come back from another workspace.
+- **Steadier window on the Mac.** The panes follow the window while you resize it, and an article or web page no longer shows a black box when the window first grows. A slow double-click on the toolbar no longer keeps the window from shrinking again.
+- **Two sites open again on the Mac.** Zive.cz and Mobilmania.cz, which answered with error 520, load again.
+
 ## 0.1.4
 
 Version 0.1.3 was tagged but never offered for download. Its changes are here.
