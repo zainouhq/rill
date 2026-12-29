@@ -37,8 +37,8 @@ const server = createServer(async (request, response) => {
   log.push(line + url.search)
   const secret = request.headers.authorization
   if (url.pathname.startsWith('/github') !== (secret === 'Bearer sesame')) return answer(401, `unexpected authorization for ${line}`)
-  const status = broken(line, url)
-  if (status && !(status === 'starter')) return answer(status, 'broken')
+  const status = broken(line, url)     // 'late': only after doing it
+  if (status && status !== 'late') return answer(status, 'broken')
   let match
   if (line === 'GET /forgejo/releases/tags/v1.2.3')
     return answer(200, { ...forgejo.release, assets: [...forgejo.files.keys()].map(name => ({ name, browser_download_url: `${base}/files/${name}` })) })
@@ -62,8 +62,11 @@ const server = createServer(async (request, response) => {
     response.writeHead(204)
     return response.end()
   }
-  if ((match = line.match(/^PATCH \/github\/releases\/(\d+)$/)))
-    return answer(200, Object.assign(github.releases.find(release => release.id === Number(match[1])), JSON.parse(body)))
+  if ((match = line.match(/^(GET|PATCH) \/github\/releases\/(\d+)$/))) {
+    const release = github.releases.find(release => release.id === Number(match[2]))
+    if (match[1] === 'PATCH') Object.assign(release, JSON.parse(body))
+    return status ? answer(502, 'done, but the answer got lost') : answer(200, release)
+  }
   answer(404, `no ${line}`)
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -109,7 +112,7 @@ test('offers the files for people, and only checks them the next time', async ()
   assert.ok(log.every(line => line.startsWith('GET ')), log.join('\n'))
 })
 test('goes on after a broken upload', async () => {
-  broken = (line, url) => /POST .*assets/.test(line) && url.searchParams.get('name').endsWith('.exe') ? 'starter' : 0
+  broken = (line, url) => /POST .*assets/.test(line) && url.searchParams.get('name').endsWith('.exe') ? 'late' : 0
   await refuses(/uploading Rill-1\.2\.3-windows-x64\.exe: 502/)
   const uploaded = github.releases[0].assets.filter(asset => asset.state === 'uploaded').length
   assert.ok(uploaded > 0)
@@ -126,6 +129,34 @@ test('asks again when a server is down for a moment', async () => {
   const { status, output } = await run()
   assert.equal(status, 0, output)
   complete()
+})
+test('publishes once when the answer gets lost', async () => {
+  let lost = 1
+  broken = line => line.startsWith('PATCH ') && lost-- > 0 ? 'late' : 0
+  const { status, output } = await run()
+  assert.equal(status, 0, output)
+  complete()
+})
+test('does not publish a draft that someone changed meanwhile', async () => {
+  broken = line => {
+    if (line === 'GET /github/releases/1') github.releases[0].assets.shift()
+    return 0
+  }
+  await refuses(/differs\. Wrong: none\. Missing: SHA256SUMS$/m)
+})
+test('needs every installer but the one for Windows', async () => {
+  const without = name => {
+    forgejo.files.delete(name)
+    forgejo.files.set('SHA256SUMS', Buffer.from(forgejo.files.get('SHA256SUMS').toString().split('\n').filter(line => !line.endsWith(name)).join('\n')))
+    forgejo.files.set('SHA256SUMS.sig', sign(null, forgejo.files.get('SHA256SUMS'), privateKey))
+  }
+  without('Rill-1.2.3-windows-x64.exe')
+  const { status, output } = await run()
+  assert.equal(status, 0, output)
+  assert.match(output, /public with 7 files/)
+  github.releases = []
+  without('Rill-1.2.3-macos-universal.dmg')
+  await refuses(/SHA256SUMS lacks Rill-1\.2\.3-macos-universal\.dmg/)
 })
 test('refuses files that the key did not sign', async () => {
   forgejo.files.set('Rill-1.2.3-windows-x64.exe', Buffer.from('other'))

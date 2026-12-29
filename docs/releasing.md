@@ -165,7 +165,9 @@ git ls-remote --symref https://github.com/zainouhq/rill.git HEAD refs/heads/mast
 ```
 
 To pause, set `RILL_MIRROR_ENABLED` to `false` and cancel pending and active
-runs. For immediate revocation, remove the GitHub deploy key. If GitHub
+runs. For immediate revocation, remove the GitHub deploy key and revoke the
+token of `RILL_GITHUB_RELEASE_TOKEN` in [GitHub's settings](https://github.com/settings/personal-access-tokens),
+and replace both secrets before resuming. If GitHub
 diverges, preserve its tip, inspect the difference and reconcile any intended
 work through Forgejo before resuming. Never force a retry. To undo a faulty
 change, revert it on Forgejo master, verify the fix, then re-enable and run
