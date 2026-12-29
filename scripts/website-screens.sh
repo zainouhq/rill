@@ -38,7 +38,7 @@ take() (
     set -euo pipefail
     case $1 in   # library, size of the window, keys to press, size of the picture
         t) sample=reader window=1320x800 keys="J" size=1980x1200 ;;
-        s) sample=reader window=480x800 keys="J Return" size=720x1200 ;;
+        s) sample=reader window=480x800 keys="Left" size=720x1200 ;;
         r) sample=later window=900x620 keys="Left J J Right J" size=1440x992 ;;
         q) sample=later window=480x640 keys="Left J J Right J Return" size=720x960 ;;
         empty) sample="" window=480x640 keys="" ;;
