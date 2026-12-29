@@ -11,10 +11,21 @@ directly on GitHub.
 
 The Forgejo workflow **Publish GitHub mirror** is the sole publisher. A push
 to `master` publishes that branch. To approve a release, review the exact
-annotated tag, its message, author and target in Forgejo, then manually run
-the workflow on `master` with that single tag name in `release_tag`. Leaving
-the input blank retries just the branch. Creating a tag alone publishes
-nothing to GitHub. Downloads and release notes are separate.
+annotated tag, its message, author and target in Forgejo and publish the
+release there. Then manually run the workflow on `master` with that single
+tag name in `release_tag`. Leaving the input blank retries just the branch.
+Creating a tag alone publishes nothing to GitHub.
+
+With a tag, the workflow also makes [the release on GitHub](https://github.com/zainouhq/rill/releases) with the notes
+and the files people download themselves: the AppImage, the DMGs, the Windows installer, the licenses and the signed
+`SHA256SUMS`. Rill updates itself from downloads.zainou.com only, so the patches and the repository for Arch are not
+there. `scripts/github-release.mjs` checks the files against the signature and publishes the release once GitHub has
+all of them. If it fails, run the workflow again with the same tag. `node --test tests/scripts/tst_github_release.mjs`
+rehearses it offline.
+
+This needs the Actions secret `RILL_GITHUB_RELEASE_TOKEN`: a
+[fine-grained token](https://github.com/settings/personal-access-tokens/new) with `zainouhq` as its owner, for the
+repository `rill` alone, with **Contents: Read and write**. Replace it before it expires.
 
 The Forgejo workflow **Linux downloads** builds the files a release offers. A run on
 the tag refuses a tag that does not name the version in `CMakeLists.txt`. It uploads the
@@ -154,7 +165,9 @@ git ls-remote --symref https://github.com/zainouhq/rill.git HEAD refs/heads/mast
 ```
 
 To pause, set `RILL_MIRROR_ENABLED` to `false` and cancel pending and active
-runs. For immediate revocation, remove the GitHub deploy key. If GitHub
+runs. For immediate revocation, remove the GitHub deploy key and revoke the
+token of `RILL_GITHUB_RELEASE_TOKEN` in [GitHub's settings](https://github.com/settings/personal-access-tokens),
+and replace both secrets before resuming. If GitHub
 diverges, preserve its tip, inspect the difference and reconcile any intended
 work through Forgejo before resuming. Never force a retry. To undo a faulty
 change, revert it on Forgejo master, verify the fix, then re-enable and run
