@@ -2490,11 +2490,16 @@ Item {
             return websiteStyles().concat([
                 { tag: "column", style: column + "max-width:300px}", color: "#ffffff" },
                 { tag: "column that still fills the view", style: column + "max-width:640px}", color: "#ffffff" },
+                { tag: "column a little narrower than the view", style: column + "max-width:498px}", color: "#ffffff" },
+                { tag: "column a little wider than the view", style: column + "max-width:501px}", color: "#ffffff" },
+                { tag: "column of a set width", style: column + "width:501px}", color: "#ffffff" },
                 { tag: "column in percent", style: column + "max-width:80%}", color: "#ffffff" },
                 { tag: "as wide as the view", style: inverse + "max-width:100vw}", color: "#ffffff" },
                 { tag: "100 percent wide", style: inverse + "max-width:100%}", color: "#ffffff" },
                 { tag: "very wide limit", style: inverse + "max-width:9999px}", color: "#ffffff" },
                 { tag: "usual margin", style: "html{background:#000}body{background:#fff;min-height:100vh}", color: "#ffffff" },
+                { tag: "more than the view", style: inverse + "}", color: "#ffffff", content: 450 },
+                { tag: "in percent, more than the view", style: "html{background:#000;height:100%}body{background:#fff;margin:0;min-height:100%}", color: "#ffffff", content: 450 },
                 { tag: "long", style: "html{background:#000}body{background:#fff;margin:0;height:9000px}", color: "#ffffff" },
                 { tag: "ends soon", style: "html{background:#fff}body{background:#000;margin:0;height:calc(100vh + 60px)}", color: "#ffffff", fixed: true }
             ])
@@ -2506,7 +2511,7 @@ Item {
                 readers.activate(root.Window.window)
                 root.width = 500
                 view.anchors.bottomMargin = 300
-                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style>"))
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><div style='height:" + (data.content || 0) + "px'></div>"))
                 waitLoaded()
                 const page = view.browser
                 const fits = () => Math.abs(browserJs("innerHeight") - page.height) <= 1 && Math.abs(browserJs("innerWidth") - page.width) <= 1
@@ -2534,21 +2539,26 @@ Item {
             view.readsBackground = true
             try {
                 // The page is long enough for some time between its start and the first color of its own.
-                const next = TestSeed.servePage("<!doctype html><title>Next</title><style>html{background:#654321}</style>"
+                const next = TestSeed.servePage("<!doctype html><script>console.log('started')</script><title>Next</title><style>html{background:#654321}</style>"
                                                 + "<p>Text</p>".repeat(20000)).replace("127.0.0.1", data.host)
                 openPage(TestSeed.servePage("<!doctype html><title>First</title><style>html{background:#102030}</style><a href='" + next + "'>Next</a>"))
                 waitLoaded()
                 const page = view.browser
                 tryVerify(() => Qt.colorEqual(page.background, "#102030"))
-                const colors = []
+                const colors = [], key = page.backgroundKey
+                let atStart = ""
                 page.backgroundChanged.connect(() => colors.push(String(page.background)))
+                page.javaScriptConsoleMessage.connect((level, message) => { if (message === "started") atStart = String(page.background) })
                 pageStatuses = []
                 if (data.link) browserJs("document.querySelector('a').click(); 1")
-                else page.url = next
+                else view.articleId = fixture("Next", "", next)
+                verify(view.browser === page)
                 tryCompare(page, "title", "Next")
-                verify(!Qt.colorEqual(page.background, "#102030"), "the color of the page before")
+                compare(atStart, "#ffffff")
                 waitLoaded()
                 tryVerify(() => Qt.colorEqual(page.background, "#654321"))
+                // An answer of the old process that comes only now.
+                if (data.host !== "127.0.0.1") page.javaScriptConsoleMessage(WebEngineView.InfoMessageLevel, key + " 16 32 48 255", 1, "")
                 wait(1200)                                     // with one more reading
                 compare(colors, ["#ffffff", "#654321"])
             } finally { view.readsBackground = reads }

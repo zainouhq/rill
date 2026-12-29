@@ -472,13 +472,14 @@ Rectangle {
     // has the background the page has now, read without a trace in it. That takes away the black, but not the last
     // row, nor what an earlier, larger picture left there, which growingPage does for an article.
     // That is the canvas of CSS: html's background, or body's if html has none. A body on top of html's background
-    // counts if it will cover the new part too: it is as large as the view and nothing limits it, or as large as the screen.
+    // counts if it will cover the new part too: its style lets it grow with the view, or it is as large as the screen.
     property bool readsBackground: Style.desktop.macOS      // tests turn it on elsewhere
     readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d',{willReadFrequently:true}),root=document.documentElement,body=document.body,"
         + "html=root?getComputedStyle(root):{backgroundColor:'transparent'},s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
-        + "if(body){const own=getComputedStyle(body),box=body.getBoundingClientRect(),covers=(size,view,most)=>Math.abs(size-view)<20||size>=most,"
-        + "wide=size=>covers(size,root.clientWidth,screen.width);if(!pixel()[3]||covers(box.height,root.clientHeight,screen.height)&&wide(box.width)"
-        + "&&wide(/px$/.test(own.maxWidth)?parseFloat(own.maxWidth):Infinity))fill(own.backgroundColor)}"
+        + "if(body){const style=body.computedStyleMap(),box=body.getBoundingClientRect(),grows=(name,view,most)=>{const v=String(style.get(name)),px=/px$/.test(v)?parseFloat(v):NaN;"
+        + "return v==='auto'&&name==='width'||v==='none'||v==='100%'||Math.abs(px-view)<1||px>=most},wide=name=>grows(name,innerWidth,screen.width),high=name=>grows(name,innerHeight,screen.height);"
+        + "if(!pixel()[3]||box.width>root.clientWidth-20&&wide('width')&&wide('max-width')&&box.height>root.clientHeight-20&&(high('height')||high('min-height')||box.height>=screen.height))"
+        + "fill(getComputedStyle(body).backgroundColor)}"
         + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
         + "console.log(key,...pixel())})"
     function render(once = false, position = null) {
@@ -929,14 +930,15 @@ Rectangle {
                 }
                 // The script logs its answer: Qt crashes when the reply to a callback finds the page closed.
                 // The site cannot see the key, so it cannot answer for the script.
-                readonly property string backgroundKey: "rill" + Math.random()
+                property string backgroundKey: "rill" + Math.random()
                 property color background: "transparent"
                 readonly property string readBackground: pane.pageBackground + "('" + backgroundKey + "')"
                 // First as a document starts, still empty and white, so that it never has the color of the page before it.
                 userScripts.collection: pane.readsBackground ? [{ name: "background", sourceCode: readBackground,
                     injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld }] : []
-                // Qt does not run that script in the first document of a new process, as another site gets one.
-                onRenderProcessPidChanged: if (pane.readsBackground) background = "white"
+                // Qt does not run that script in the first document of a new process, as another site gets one. With a new
+                // key, a late answer from the old process does not count either.
+                onRenderProcessPidChanged: if (pane.readsBackground) { background = "white"; backgroundKey = "rill" + Math.random() }
                 onLoadProgressChanged: if (pane.readsBackground) runJavaScript(readBackground, WebEngineScript.ApplicationWorld)
                 // A page can change its colors at any time, and once the window grows it is too late to ask.
                 Timer {
