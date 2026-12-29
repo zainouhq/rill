@@ -1,8 +1,8 @@
 # Rill
 
-[Rill](https://rill.zainou.com/) is an RSS reader for Linux and macOS that you use from the keyboard. It fetches feeds
-itself, syncs with FreshRSS and Miniflux, which are feed servers you can run yourself, and saves pages to read later.
-On [Omarchy](https://omarchy.org) it follows your colors, fonts and text size, and on macOS the light or dark
+[Rill](https://rill.zainou.com/) is an RSS reader for Linux, macOS and Windows that you use from the keyboard. It
+fetches feeds itself, syncs with FreshRSS and Miniflux, which are feed servers you can run yourself, and saves pages to
+read later. On [Omarchy](https://omarchy.org) it follows your colors, fonts and text size, and on macOS the light or dark
 appearance.
 
 ![Rill in a dark theme: accounts and feeds on the left, the article list in the middle and an open article on the right.](docs/media/dark.webp)
@@ -17,7 +17,7 @@ what is new.
 | Omarchy, Arch Linux | [Add Rill's repository](#omarchy-and-arch-linux) | Rill then updates with the system |
 | Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
 | macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon, `x86_64` for Intel and `universal` for both. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
-| Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64), or [make the installer](docs/building.md#windows-download) | There is no download yet |
+| Windows 11, x64 | Download the installer and open it. It needs no administrator | The installer isn't signed yet, so [Windows warns about it](#windows). It [updates itself](docs/settings-and-data.md#updates) |
 
 ### Omarchy and Arch Linux
 
@@ -67,6 +67,15 @@ into `PKGBUILD`.
 ```bash
 git restore PKGBUILD && git pull && makepkg -si
 ```
+
+### Windows
+
+The installer isn't signed yet, so Windows warns about it when you open it. Choose **More info**, then
+**Run anyway**. To check the download first, compare it with its
+[checksum](https://downloads.zainou.com/rill/latest/SHA256SUMS).
+
+If Smart App Control is on, Windows blocks the installer and offers no way past it, so Rill can't be installed for now.
+**Windows Security → App & browser control** shows whether it is on.
 
 ## First steps
 
