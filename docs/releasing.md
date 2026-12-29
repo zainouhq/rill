@@ -83,7 +83,27 @@ The only refspecs passed to an atomic push are
 
 The push disables automatic tag following. It never forces, prunes or deletes
 refs. Work branches, review refs and local checkpoints stay out of the
-mirror. Do not configure a second push mirror or use a blanket mirror push.
+mirror. Do not configure a second push mirror for `peter/rill` or use a blanket mirror push.
+
+## The Omarchy bar plugin
+
+`omarchy plugin add` installs a whole repository, so the same workflow publishes `integrations/omarchy-bar` with its
+history to `peter/rill-bar` on Forgejo whenever master changes, and a push mirror in that repository's settings copies it
+to the public `zainouhq/rill-bar` on GitHub, which people install from. Never commit to either directly: a commit on
+Forgejo stops the publishing, and the mirror overwrites one on GitHub. Raise `version` in the plugin's `manifest.json`
+with each change people should get. `tests/scripts/tst_mirror_bar.sh` rehearses the publishing offline.
+
+The workflow fails when GitHub does not have the new version after about three minutes. The push mirror's settings show its last
+error and can synchronize it again. Then run the workflow again.
+
+To set it up:
+
+1. Create both repositories, public and empty.
+2. In the Forgejo one, add a push mirror to `git@github.com:zainouhq/rill-bar.git` with SSH authentication, on every push.
+   Add the key it shows to the GitHub repository as a write-enabled deploy key.
+3. Add another, write-enabled deploy key to the Forgejo repository. Save its private key in `peter/rill` as the Actions
+   secret `RILL_BAR_MIRROR_KEY` and set the variable `RILL_BAR_MIRROR_ENABLED` to `true`.
+4. If the first run fails because of the default branch, set it to `master` on GitHub and run the workflow again.
 
 ## Initial setup
 

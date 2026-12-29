@@ -71,7 +71,7 @@ Rectangle {
     function navigationRow(forward) {
         const previousIndex = list.currentIndex
         const row = App.articles.navigationRow(previousIndex, forward !== false)
-        if (row >= 0 && row !== previousIndex) holdPosition(currentArticleId, 0)
+        if (row >= 0 && row < list.count && row !== previousIndex) holdPosition(currentArticleId, 0)
         return row
     }
     function activate(row) {
@@ -85,27 +85,30 @@ Rectangle {
         App.setRead(id, true)
         articleActivated(id)
     }
-    property bool steppingFeed: false
-    function stepFeed(forward) {
+    // Past either end of a feed or folder comes the next one, first with no article open (App.articles.stop), so
+    // nothing in it is read by accident. The next step opens its first or last article.
+    property bool steppingView: false
+    signal stopped()
+    function stepView(forward) {
         if (search.open) return
-        steppingFeed = true
-        const row = App.adjacentFeedArticle(forward)
-        steppingFeed = false
-        if (row < 0) return
+        steppingView = true
+        const opened = App.openAdjacentView(forward)
+        steppingView = false
+        if (!opened) return
         // Jump directly to the tail before read-on-scroll records a viewport.
-        if (row > 0) holdPosition(App.articles.articleIdAt(row), 0)
-        activate(row)
+        if (!forward) holdPosition(App.articles.articleIdAt(list.count - 1), 0)
+        stopped()
     }
     function next() {
         const row = navigationRow() + 1
         App.articles.ensureRow(row)
-        if (row === list.count) stepFeed(true)
+        if (row >= list.count) stepView(true)
         else activate(row)
     }
     function previous() {
         const row = navigationRow(false)
         const target = row === 0 ? App.articles.fetchNewer() - 1 : row - 1
-        if (row === 0 && target < 0) stepFeed(false)
+        if (target < 0) stepView(false)
         else activate(target)
     }
     // Select an article chosen outside the list (rill open), in the view that already shows it. An article on a

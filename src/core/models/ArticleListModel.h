@@ -14,6 +14,7 @@ class ArticleListModel : public QAbstractListModel {
     Q_PROPERTY(bool exactSearch READ exactSearch WRITE setExactSearch NOTIFY exactSearchChanged)
     Q_PROPERTY(bool loadFailed READ loadFailed NOTIFY countChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(int stop READ stop NOTIFY stopChanged)
 public:
     enum Roles { ArticleIdRole = Qt::UserRole + 1, TitleRole, FeedTitleRole, AuthorRole, PublishedAtRole,
                  SummaryRole, IsReadRole, IsStarredRole, UrlRole, FeedIdRole, AccountIdRole, HighlightedTitleRole,
@@ -26,13 +27,18 @@ public:
     void fetchMore(const QModelIndex& parent = {}) override;
     Q_INVOKABLE void ensureRow(int row);
     Q_INVOKABLE int fetchNewer();
-    bool atFeedEdge(bool forward) const;
+    // Whether J (forward) or K leaves this view: from its last or first article, or from the stop there.
+    bool atViewEdge(bool forward) const;
     enum class EdgeResult { Opened, Empty, Failed };
-    EdgeResult openFeedEdge(const ViewSelector& view, bool forward);
+    // Opens a view stepped into and stops there with no article open.
+    EdgeResult openViewEdge(const ViewSelector& view, bool forward);
+    // The pause between two views: 1 before the first article, -1 after the last one, 0 when not at it.
+    int stop() const { return m_stop; }
     // The open article's row for J (forward) or K. When the article left the
-    // list, the row before (J) or after (K) the place it had.
+    // list, the row before (J) or after (K) the place it had. At a stop, -1 or count(), and going on
+    // from it loads the view again.
     Q_INVOKABLE int navigationRow(int currentIndex, bool forward = true);
-    Q_INVOKABLE void setCurrentArticle(const QVariant& id) { m_current = id.toLongLong(); }
+    Q_INVOKABLE void setCurrentArticle(const QVariant& id) { m_current = id.toLongLong(); if (m_current) setStop(0); }
     Q_INVOKABLE void setScrollAnchor(int row) { m_anchor = articleIdAt(row); }
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
@@ -85,6 +91,7 @@ signals:
     void searchQueryChanged();
     void exactSearchChanged();
     void countChanged();
+    void stopChanged();
 
 private:
     struct PageMembership { QSet<qint64> hidden, sticky; };
@@ -93,10 +100,11 @@ private:
     void holdStoredRow(const ArticleRecord& row, QSet<qint64>& sticky) const;
     bool updateFlags(const QSet<qint64>& flags);
     void changeView(const ViewSelector& view, qint64 keep);
+    void setStop(int stop);
     void resetPages(bool restore = false);
     void finishReset(ArticlePage page, bool restore);
     int showPageAt(const ArticleRecord& target);
-    enum class Load { First, Restore, Refresh };
+    enum class Load { First, Last, Restore, Refresh };
     struct Window {
         SearchQuery query;
         QSet<qint64> hidden, sticky;
@@ -116,6 +124,7 @@ private:
     std::optional<ArticleCursor> m_next, m_start;
     qint64 m_current = 0;
     qint64 m_anchor = 0;
+    int m_stop = 0;
     bool m_changing = false;
     bool m_loadFailed = false;
     bool m_retryRestore = false;

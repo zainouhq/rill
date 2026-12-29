@@ -92,7 +92,9 @@ public:
     bool hasSubscriptions() const { return m_sidebar.hasSubscriptions(); }
     bool hasSavedItems() const;
 
-    Q_INVOKABLE int adjacentFeedArticle(bool forward);
+    // J (forward) or K past the end of the open feed or folder: opens the next one with something to show, in
+    // sidebar order, and stops before its first (J) or after its last (K) article. False when there is none.
+    Q_INVOKABLE bool openAdjacentView(bool forward);
     Q_INVOKABLE void selectView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void refreshFeed(qint64 feedId);

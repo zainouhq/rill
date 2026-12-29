@@ -6,7 +6,7 @@ qt_add_qml_module(rillqml
     STATIC
     OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/qml/Rill
     DEPENDENCIES QtWebEngine
-    SOURCES StoryThumbnail.cpp StoryThumbnail.h ArticleImagePolicy.h ButtonKeys.h MacTitleBar.h SvgIcon.h
+    SOURCES StoryThumbnail.cpp StoryThumbnail.h ArticleImagePolicy.h ButtonKeys.h MacTitleBar.h SvgIcon.h WindowReturn.h
     RESOURCES
         icons/star.svg icons/star-outline.svg icons/refresh.svg icons/folder.svg
         icons/folder-open.svg icons/chevron-right.svg icons/chevron-down.svg icons/rss.svg
@@ -18,7 +18,7 @@ qt_add_qml_module(rillqml
         icons/pencil.svg icons/eye-slash.svg icons/tag.svg icons/highlight.svg icons/sidebar.svg
     QML_FILES
         Main.qml LibraryErrorWindow.qml Welcome.qml MacToolbar.qml Style.qml DesktopStyle.qml Icons.qml Icon.qml FeedIcon.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
-        FocusInset.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
+        FocusInset.qml PanePlace.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
         ArticleRow.qml MenuEntry.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml
         Dialog.qml AddFeedDialog.qml AddUrlDialog.qml ConfirmDialog.qml TextField.qml EditSubscriptionDialog.qml

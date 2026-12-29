@@ -381,6 +381,13 @@ public:
         return m_store.moveFolder(child, id) ? id : 0;
     }
     Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
+    Q_INVOKABLE qint64 putInFolder(qint64 feedId, const QString& title) {
+        auto feed = *m_store.feed(feedId);
+        rill::FolderRecord folder; folder.accountId = feed.accountId; folder.title = title;
+        feed.folderId = m_store.upsertFolder(folder);
+        m_store.upsertFeed(feed);
+        return *feed.folderId;
+    }
     // Writes `content` to a file in the test's temporary directory and returns its path.
     Q_INVOKABLE QString writeTempFile(const QString& name, const QString& content) {
         QFile file(QDir(m_themeDir).filePath(name));
