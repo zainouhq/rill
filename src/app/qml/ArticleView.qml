@@ -447,6 +447,13 @@ Rectangle {
         const content = articleId > 0 ? App.articleContent(articleId, reader) : null
         displayedContent = content && content.body !== undefined ? content : null
     }
+    // Chromium does not draw while AppKit animates the zoom of a window, and Qt fills the new part of the web view from
+    // beyond Chromium's last picture: from memory not drawn in yet, which is black on an opaque page, or by repeating
+    // the last row of pixels. So on a Mac the page is a trace short of opaque, for the pane to show there, and ends in
+    // a row of plain background.
+    readonly property string growingPage: Style.desktop.macOS
+        ? "<style>html{background:" + Theme.background + "fe!important}html::after{content:'';position:fixed;inset:auto 0 0;"
+          + "height:1px;background:" + Theme.background + ";z-index:2147483647;pointer-events:none}</style>" : ""
     function render(once = false, position = null) {
         if (!profileReady) return
         ++renderGeneration
@@ -467,7 +474,7 @@ Rectangle {
         if (!displayedContent) { web.loadHtml("", ""); return }
         // The rill-document mark tells settle which render's document is shown: until Chromium has
         // replaced it, the previous one still is.
-        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
+        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">' + growingPage),
                      displayedContent.baseUrl)
     }
 
@@ -778,7 +785,7 @@ Rectangle {
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.
             activeFocusOnPress: true
-            backgroundColor: Theme.background
+            backgroundColor: Style.desktop.macOS ? "transparent" : Theme.background   // see growingPage
             // Spec §10: JavaScript stays on so embedded players (their own origin, in iframes) work; the
             // article document's `script-src 'none'` CSP keeps feed HTML's scripts and on* handlers inert.
             settings.javascriptEnabled: true

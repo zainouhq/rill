@@ -993,6 +993,34 @@ Item {
             } finally { root.width = width }
         }
 
+        // The window can grow before Chromium draws again, as in the zoom animation on a Mac. A picture of the
+        // window does not wait for it either. The new part has to look like the pane, without black or stretched text.
+        function test_grownWebViewShowsThePane_data() {
+            return [{ tag: "just opened", scroll: false }, { tag: "scrolled later", scroll: true }]
+        }
+        function test_grownWebViewShowsThePane(data) {
+            if (Qt.platform.os !== "osx") skip("Only AppKit resizes a window without Chromium drawing")
+            Style.reduceMotion = true
+            try {
+                view.anchors.bottomMargin = 300                // the window itself follows root a little later
+                // A site of its own gets a new renderer, and with it unused memory to draw in.
+                open(fixture("Grown", "<p>" + "Wide words in many lines. ".repeat(400) + "</p>", "https://" + data.tag.replace(" ", "-") + ".example/"))
+                tryVerify(() => view.column !== null && Math.abs(appJs("innerHeight") - web().height) <= 1)
+                wait(300)
+                if (data.scroll) {
+                    wait(1200)                                 // from then on Chromium's buffer is as large as the view
+                    for (let i = 0; i < 6; ++i) { appJs("scrollBy(0, 7)"); wait(60) }
+                }
+                const drawn = web().height
+                view.anchors.bottomMargin = 0
+                const left = Math.max(0, web().x), right = Math.min(view.width, web().x + web().width)
+                const top = web().y + drawn + 2                // the header moves it in a high pane
+                const added = view.mapToItem(null, left, top, right - left, view.height - top)
+                compare(TestSeed.otherPixels(root.Window.window, added, Theme.background), 0)
+                tryVerify(() => TestSeed.otherPixels(root.Window.window, added, Theme.background) > 0)   // Chromium's own text
+            } finally { view.anchors.bottomMargin = 0 }
+        }
+
         // Deletion while open says so, drops the content and leaves no action behind.
         function test_removedArticleState() {
             App.settings.remoteImages = false
@@ -2405,7 +2433,7 @@ Item {
                 compare(browserJs("document.URL"), url)
                 view.closeBrowser()
                 tryVerify(() => web().visible)
-                compare(web().backgroundColor, Theme.background)
+                compare(web().backgroundColor, Style.desktop.macOS ? Qt.rgba(0, 0, 0, 0) : Theme.background)
             } finally {
                 TestSeed.setTheme(dark, 12)
             }
