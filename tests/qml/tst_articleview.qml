@@ -2461,19 +2461,50 @@ Item {
             ]
         }
         // The page's own background, as it is now and whatever the site itself writes to the console.
-        function test_websiteBackgroundIsRead_data() { return websiteStyles() }
+        function test_websiteBackgroundIsRead_data() {
+            return websiteStyles().concat([{ tag: "narrowbody", color: "#ffffff",
+                style: "html{background:#fff}body{background:#000;max-width:300px;margin:auto;min-height:100vh}" }])
+        }
         function test_websiteBackgroundIsRead(data) {
-            openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><p>Short</p>"))
-            waitLoaded()
-            // On a Mac the view asks by itself, while Rill is the active application.
-            if (Style.desktop.macOS) readers.activate(root.Window.window)
-            const reads = color => { if (!Style.desktop.macOS) view.browser.readBackground(); return Qt.colorEqual(view.browser.background, color) }
-            tryVerify(() => reads(data.color), 5000)
-            browserJs("console.log('rill background 1 2 3 255'); console.log('rill 1 2 3 255'); document.documentElement.style.background = '#345678'; document.body.style.background = 'none'; 1")
-            tryVerify(() => reads("#345678"), 5000)
-            // The next page in the same view does not keep it.
-            view.browser.url = TestSeed.servePage("<!doctype html><style>html{background:#654321}</style><p>Next</p>")
-            tryVerify(() => reads("#654321"), 10000)
+            const reads = view.readsBackground
+            view.readsBackground = true
+            try {
+                // It is read while Rill is the active application.
+                readers.activate(root.Window.window)
+                openPage(TestSeed.servePage("<!doctype html><style>" + data.style + "</style><p>Short</p>"))
+                waitLoaded()
+                const page = view.browser
+                tryVerify(() => Qt.colorEqual(page.background, data.color))
+                const colors = [], note = () => colors.push(String(page.background))
+                page.backgroundChanged.connect(note)
+                browserJs("console.log('rill background 1 2 3 255'); console.log('rill 1 2 3 255'); 1")
+                wait(100)
+                compare(colors, [])
+                browserJs("document.documentElement.style.background = '#345678'; document.body.style.background = 'none'; 1")
+                tryCompare(colors, "length", 1)
+                compare(colors, ["#345678"])
+            } finally { view.readsBackground = reads }
+        }
+        // By the time a page runs its first script, the page before it no longer counts.
+        function test_websiteBackgroundIsNotThePreviousPages() {
+            const reads = view.readsBackground
+            view.readsBackground = true
+            try {
+                const next = TestSeed.servePage("<!doctype html><script>console.log('started')</script><p>Next</p>" + "<p>Text</p>".repeat(5000))
+                openPage(TestSeed.servePage("<!doctype html><style>html{background:#102030}</style><a href='" + next + "'>Next</a>"))
+                waitLoaded()
+                const page = view.browser
+                tryVerify(() => Qt.colorEqual(page.background, "#102030"))
+                const colors = []
+                let started = false
+                page.javaScriptConsoleMessage.connect((level, message) => { if (message === "started") { started = true; colors.push(String(page.background)) } })
+                page.backgroundChanged.connect(() => { if (started) colors.push(String(page.background)) })
+                browserJs("document.querySelector('a').click(); 1")
+                tryVerify(() => started)
+                tryVerify(() => !page.loading)
+                wait(100)
+                compare(colors, ["#ffffff"])
+            } finally { view.readsBackground = reads }
         }
         // As test_grownWebViewShowsThePane, but in the background of a page Rill does not style.
         function test_grownWebsiteShowsItsBackground_data() { return websiteStyles() }

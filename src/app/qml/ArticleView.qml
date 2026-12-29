@@ -471,10 +471,12 @@ Rectangle {
     // A website is not ours to style, so its whole view is that trace short of opaque instead, and an item behind it
     // has the background the page has now, read without a trace in it. That takes away the black, but not the last
     // row, nor what an earlier, larger picture left there, which growingPage does for an article.
-    // As CSS has it, body's background is behind the whole page if html has none. Otherwise it is where body reaches.
-    readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d'),body=document.body,html=getComputedStyle(document.documentElement),"
-        + "s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
-        + "if(body&&(!pixel()[3]||body.getBoundingClientRect().bottom>innerHeight-1))fill(getComputedStyle(body).backgroundColor);"
+    // As CSS has it, body's background is behind the whole page if html has none. Otherwise it is where body reaches,
+    // which counts if that is the page's full width and height.
+    property bool readsBackground: Style.desktop.macOS      // tests turn it on elsewhere
+    readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d',{willReadFrequently:true}),root=document.documentElement,body=document.body,"
+        + "html=root?getComputedStyle(root):{backgroundColor:'transparent'},s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
+        + "const box=body&&body.getBoundingClientRect();if(box&&(!pixel()[3]||box.bottom>innerHeight-1&&box.width>innerWidth*.9))fill(getComputedStyle(body).backgroundColor);"
         + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
         + "console.log(key,...pixel())})"
     function render(once = false, position = null) {
@@ -927,13 +929,16 @@ Rectangle {
                 // The site cannot see the key, so it cannot answer for the script.
                 readonly property string backgroundKey: "rill" + Math.random()
                 property color background: "transparent"
-                function readBackground() { runJavaScript(pane.pageBackground + "('" + backgroundKey + "')", WebEngineScript.ApplicationWorld) }
-                onLoadProgressChanged: if (Style.desktop.macOS) readBackground()
+                readonly property string readBackground: pane.pageBackground + "('" + backgroundKey + "')"
+                // First as a document starts, still empty and white, so that it never has the color of the page before it.
+                userScripts.collection: pane.readsBackground ? [{ name: "background", sourceCode: readBackground,
+                    injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld }] : []
+                onLoadProgressChanged: if (pane.readsBackground) runJavaScript(readBackground, WebEngineScript.ApplicationWorld)
                 // A page can change its colors at any time, and once the window grows it is too late to ask.
                 Timer {
                     interval: 1000; repeat: true; triggeredOnStart: true
-                    running: Style.desktop.macOS && page.loadProgress > 0 && !pane.pageStopped && Qt.application.state === Qt.ApplicationActive
-                    onTriggered: page.readBackground()
+                    running: pane.readsBackground && page.loadProgress > 0 && !pane.pageStopped && Qt.application.state === Qt.ApplicationActive
+                    onTriggered: page.runJavaScript(page.readBackground, WebEngineScript.ApplicationWorld)
                 }
                 settings.javascriptEnabled: true
                 settings.localStorageEnabled: true
