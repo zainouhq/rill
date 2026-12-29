@@ -332,6 +332,7 @@ if (/^(Mac|iP)/.test(navigator.platform)) {
   for (const key of page.querySelectorAll('[data-mac]')) key.textContent = key.dataset.mac
   $('.install h2').after($('[data-system=mac]'))
 }
+if (navigator.platform.startsWith('Win')) $('.install h2').after($('[data-system=windows]'))
 $('.groups').innerHTML = shortcuts.map(([name, keys]) => `<section><h3>${name}</h3><dl>${keys.map(([key, job]) => `<div><dt>${key}</dt><dd>${job}</dd></div>`).join('')}</dl></section>`).join('')
 
 /* Highlights */
