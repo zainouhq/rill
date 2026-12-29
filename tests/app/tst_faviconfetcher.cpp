@@ -9,6 +9,7 @@
 #include <QtTest>
 #include <QTemporaryDir>
 #include <QNetworkAccessManager>
+#include <QNetworkReply>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <memory>
@@ -120,6 +121,9 @@ class tst_faviconfetcher : public QObject {
     };
 
 private slots:
+    // A download that a test leaves running must not finish in a later one, which counts its own.
+    void cleanup() { qDeleteAll(nam.findChildren<QNetworkReply*>()); }
+
     void iconDuringImport_data() {
         QTest::addColumn<bool>("commit");
         QTest::addColumn<bool>("changeSite");
