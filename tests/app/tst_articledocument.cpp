@@ -51,6 +51,83 @@ private slots:
         QCOMPARE(bionicHtml(u"nai\u0308ve"_s), u"<b class=\"rb\">na</b>i\u0308ve"_s);
         QCOMPARE(bionicHtml(u"ve\u0301ro"_s), u"<b class=\"rb\">ve\u0301</b>ro"_s);
     }
+    void youtubePlayer_data() {
+        QTest::addColumn<QString>("link");
+        QTest::addColumn<QString>("video");
+        QTest::addColumn<bool>("upright");
+        QTest::newRow("watch") << "https://www.youtube.com/watch?app=desktop&v=a-b_c1234XY&t=5s" << "a-b_c1234XY" << false;
+        QTest::newRow("mobile") << "http://m.youtube.com/watch?v=a-b_c1234XY" << "a-b_c1234XY" << false;
+        QTest::newRow("short link") << "https://youtu.be/a-b_c1234XY?si=x" << "a-b_c1234XY" << false;
+        QTest::newRow("short") << "https://www.youtube.com/shorts/a-b_c1234XY" << "a-b_c1234XY" << true;
+        QTest::newRow("live") << "https://youtube.com/live/a-b_c1234XY?feature=share" << "a-b_c1234XY" << false;
+        QTest::newRow("channel") << "https://www.youtube.com/@name/videos" << "" << false;
+        QTest::newRow("playlist") << "https://www.youtube.com/playlist?list=PLa-b_c1234XY" << "" << false;
+        QTest::newRow("too long") << "https://youtu.be/a-b_c1234XYZ" << "" << false;
+        QTest::newRow("markup") << "https://www.youtube.com/watch?v=\"><script>1" << "" << false;
+        QTest::newRow("other site") << "https://example.com/watch?v=a-b_c1234XY" << "" << false;
+        QTest::newRow("lookalike") << "https://www.youtube.com.example.com/watch?v=a-b_c1234XY" << "" << false;
+        QTest::newRow("scheme") << "file://youtu.be/a-b_c1234XY" << "" << false;
+    }
+    void youtubePlayer() {
+        QFETCH(QString, link);
+        QFETCH(QString, video);
+        QFETCH(bool, upright);
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        theme.setFontResolver([](const QString&) { return "TestSans"; });
+        const QUrl url(link);
+        const QString html = articleDocument("<p>Text</p>", url, theme, {});
+        const QString player = "<iframe class=\"rill-player" + QString(upright ? " rill-upright" : "") + "\" title=\"YouTube\" "
+            "src=\"https://www.youtube-nocookie.com/embed/" + video + "\" allow=\"fullscreen\"></iframe>";
+        QVERIFY(html.contains("<div class=\"rill-body\">" + (video.isEmpty() ? QString() : player) + "<p>Text</p></div>"));
+        QCOMPARE(documentUrl(url), video.isEmpty() ? url : QUrl("https://org.rill.rill/"));
+        if (link.startsWith("http")) QVERIFY(html.contains("<base href=\"" + url.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">"));
+    }
+    void youtubePlayerAppearsOnce() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        theme.setFontResolver([](const QString&) { return "TestSans"; });
+        const QUrl url("https://www.youtube.com/watch?v=aaaaaaaaaaa");
+        // No frame of the feed stays beside Rill's player: one could show the video again, or start it by itself.
+        for (const char* frame : {"<iframe allow=\"autoplay\" src=\"https://www.youtube.com/embed/aaaaaaaaaaa?autoplay=1&amp;mute=1\">x</iframe>",
+                                  "<IFRAME src=\"//example.com/map\">x</IFRAME>", "<iframe srcdoc=\"&lt;iframe>\"></iframe>", "<svg><iframe></iframe></svg>",
+                                  "<<iframe></iframe>iframe src=\"https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?autoplay=1\">",
+                                  "<svg><<iframe>iframe src=\"//example.com/\"></svg>", "<<noscript></noscript>iframe src=\"//example.com/\">"}) {
+            const QString html = articleDocument("<p>Before</p>" + QString(frame) + "<p>After</p>", url, theme, {});
+            QCOMPARE(html.count("<iframe", Qt::CaseInsensitive), 1);
+            QVERIFY(html.contains("<iframe class=\"rill-player\"") && html.contains("<p>Before</p>") && html.contains("<p>After</p>"));
+        }
+        QVERIFY(articleDocument("<iframe-wrapper>Text</iframe-wrapper>", url, theme, {}).contains("<iframe-wrapper>Text</iframe-wrapper>"));
+        QVERIFY(articleDocument({}, url, theme, {}).contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa; style-src 'unsafe-inline'\""));
+        QVERIFY(articleDocument({}, url, theme, {}).contains("object-src 'none'"));
+        QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("object-src"));
+        QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("frame-src"));
+        QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("style-src"));
+        // Other articles keep the players they came with.
+        QVERIFY(articleDocument("<iframe src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe>", QUrl("https://example.com/"), theme, {})
+                    .contains("<iframe src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe>"));
+
+        // The feed's picture of the video makes way for the player. Any other stays.
+        const QString picture = "<p><img src=\"https://i2.ytimg.com/vi/%1/hqdefault.jpg\"></p><p>Text</p>";
+        const auto shown = [&](const QString& id) { return articleDocument(picture.arg(id), url, theme, {}).contains("hqdefault"); };
+        QVERIFY(!shown("aaaaaaaaaaa"));
+        QVERIFY(shown("bbbbbbbbbbb"));
+    }
+    void youtubePlayerNeedsRemoteImages() {
+        QTemporaryDir dir;
+        ThemeProvider theme(dir.path());
+        theme.setFontResolver([](const QString&) { return "TestSans"; });
+        ArticleDocumentOptions opt;
+        opt.remoteImages = false;
+        const QUrl url("https://youtu.be/aaaaaaaaaaa");
+        const QString blocked = articleDocument("<p>Text</p>", url, theme, opt);
+        QVERIFY(!blocked.contains("<iframe") && !blocked.contains("frame-src"));
+        opt.loadImagesOnce = true;
+        const QString once = articleDocument("<p>Text</p>", url, theme, opt);
+        QVERIFY(once.contains("<iframe class=\"rill-player\""));
+        QVERIFY(once.contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa;"));
+        QVERIFY(!articleDocument("<p>Text</p>", QUrl("https://example.com/"), theme, opt).contains("frame-src"));
+    }
     void cssUsesThemeTokensAndOptions() {
         QTemporaryDir dir;
         ThemeProvider theme(dir.path());

@@ -24,17 +24,22 @@ public:
     }
 
     // `savedAccount`: the Read Later account of the page shown. `copies`: the local addresses its
-    // document names, the only stored copies it may load.
+    // document names, the only stored copies it may load. `video`: allowing images once also allows
+    // YouTube's player.
     Q_INVOKABLE void setImagePolicy(bool automatic, bool once, const QVariant& savedAccount = QVariant(),
-                                    const QStringList& copies = {}) {
-        m_guard->policy = automatic ? Automatic : once ? ImagesOnly : Blocked;
+                                    const QStringList& copies = {}, bool video = false) {
+        m_guard->policy = automatic ? Automatic : !once ? Blocked : video ? ImagesAndPlayer : ImagesOnly;
         m_guard->savedAccount = savedAccount.toLongLong();
         const QMutexLocker lock(&m_guard->mutex);
         m_guard->copies = QSet<QString>(copies.cbegin(), copies.cend());
     }
 
 private:
-    enum Policy { Blocked, ImagesOnly, Automatic };
+    enum Policy { Blocked, ImagesOnly, ImagesAndPlayer, Automatic };
+    // The player's page, and whatever that page loads.
+    static bool isPlayer(const QUrl& url) {
+        return url.scheme() == u"https" && url.host() == u"www.youtube-nocookie.com";
+    }
     struct Guard : QWebEngineUrlRequestInterceptor {
         using QWebEngineUrlRequestInterceptor::QWebEngineUrlRequestInterceptor;
         std::atomic<Policy> policy{Blocked};
@@ -62,7 +67,9 @@ private:
             }
             if (mode == Automatic) return;
             if (scheme == u"data" || scheme == u"about") return;
-            if (mode == ImagesOnly && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage
+            if (mode == ImagesAndPlayer && (isPlayer(request.initiator())
+                || (request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeSubFrame && isPlayer(url)))) return;
+            if (mode != Blocked && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage
                 && (scheme == u"http" || scheme == u"https")) return;
             request.block(true);
         }

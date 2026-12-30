@@ -1,8 +1,10 @@
 #include "ArticleDocument.h"
 #include "Url.h"
+#include "YouTube.h"
 #include "parse/HtmlText.h"
 #include <QCryptographicHash>
 #include <QHash>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStringList>
 #include <QVarLengthArray>
@@ -64,6 +66,8 @@ img, video { max-width: 100%; height: auto; }
 figure { max-width: 100%; margin: 1.5em 0; }
 iframe { max-width: 100%; border: 0; }
 iframe:not([width]):not([height]) { width: 100%; height: auto; aspect-ratio: 16 / 9; }
+iframe.rill-player { display: block; margin: 0 auto 1.5em; }
+iframe.rill-player.rill-upright { width: clamp(200px, 45vh, 100%); aspect-ratio: 9 / 16; }
 figcaption, .byline, small { color: %2; font-size: 0.9em; }
 pre, code { font-family: %8, monospace; background: %9; font-size: 0.9em; }
 pre { padding: 12px 14px; overflow-x: auto; }
@@ -537,6 +541,12 @@ private:
     }
 };
 
+struct Embeds {
+    bool drop = false;       // leave out every frame, and text that is never shown: for browsers without frames or
+                             // scripts, or in a template
+    QSet<QString> rules;     // the proportions of those kept, in CSS
+};
+
 // Qt 6.9 WebEngine cannot use typed CSS attr() values in aspect-ratio. Keep
 // author styles and percentage heights intact. Only digits can enter the CSS.
 void addEmbedRatio(const Attributes& attrs, QSet<QString>& rules) {
@@ -565,10 +575,10 @@ void removeRanges(QString& text, const QList<std::pair<qsizetype, qsizetype>>& r
 }
 
 QString transformHtml(const QString& html, bool bionic, bool blockLinks, const ImageSources* images = nullptr,
-                      QSet<QString>* embedRules = nullptr) {
+                      Embeds* embeds = nullptr) {
     if (images && !html.contains(u"<img"_s, Qt::CaseInsensitive)) images = nullptr;
-    if (embedRules && !html.contains(u"<iframe", Qt::CaseInsensitive)) embedRules = nullptr;
-    if (!bionic && !images && !embedRules && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
+    if (embeds && !embeds->drop && !html.contains(u"<iframe", Qt::CaseInsensitive)) embeds = nullptr;
+    if (!bionic && !images && !embeds && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
     QString out;
     out.reserve(html.size() + html.size() / 4);
     // Bionic leaves alone text that is not prose, or whose element would break with markup inside: SVG
@@ -600,7 +610,11 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             if (tag[1] == u'!' || tag[1] == u'?') { out += tag; continue; }
             const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
             if (closing && name == u"picture") picture = NoPicture;
-            if (embedRules && !closing && name == u"iframe") addEmbedRatio(attributes(tag, k), *embedRules);
+            if (embeds && embeds->drop && (name == u"iframe" || name == u"html" || name == u"body" || (opensText && (name.startsWith(u"no") || markup.inInertTemplate())))) {
+                if (opensText) i = textEnd;
+                continue;
+            }
+            if (embeds && !closing && name == u"iframe") addEmbedRatio(attributes(tag, k), embeds->rules);
             if (images && !closing && !markup.inInertTemplate()) {
                 if (name == u"img") {
                     const Attributes attrs = attributes(tag, k);
@@ -640,6 +654,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             }
             continue;
         }
+        if (embeds && embeds->drop && markup.inInertTemplate()) { ++i; continue; }
         if (!bionic || !skipping.isEmpty() || markup.inForeignSubtree()) { out += c; ++i; continue; }
         if (c == u'&') {                            // an entity is copied whole and ends a word
             qsizetype j = i + 1;
@@ -722,18 +737,60 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
     return out;
 }
 
+bool showsText(const QString& html) {
+    Embeds text{true, {}};
+    return !HtmlText::toPlainText(transformHtml(html, false, false, nullptr, &text)).isEmpty();
+}
+
+QUrl documentUrl(const QUrl& baseUrl) {
+    // The bundle identifier in lower case, the form YouTube asks applications to name themselves in.
+    return youtubeVideo(baseUrl) ? QUrl(u"https://org.rill.rill/"_s) : baseUrl;
+}
+
+namespace {
+
+QString playerHtml(const YouTubeVideo& video) {
+    return u"<iframe class=\"rill-player%1\" title=\"YouTube\" src=\"https://www.youtube-nocookie.com/embed/%2\" allow=\"fullscreen\"></iframe>"_s
+        .arg(video.upright ? u" rill-upright"_s : QString(), video.id);
+}
+
+// The picture FeedParser put before a video's description. The player shows it itself.
+QString withoutPicture(const QString& html, const YouTubeVideo& video) {
+    static const QRegularExpression picture(u"^<p><img src=\"https?://[a-z0-9]+\\.ytimg\\.com/vi/([^/\"]+)/[^\"]*\"></p>"_s);
+    const auto match = picture.match(html);
+    return match.hasMatch() && match.capturedView(1) == video.id ? html.sliced(match.capturedLength()) : html;
+}
+
+}
+
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const ImageSources local{baseUrl, opt.localImage, opt.shownCopies};
-    QSet<QString> embedRules;
-    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embedRules);
+    const YouTubeVideo video = opt.remoteImages || opt.loadImagesOnce ? youtubeVideo(baseUrl) : YouTubeVideo();
+    Embeds embeds{bool(video), {}};
+    QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embeds);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
+    if (video) {
+        // A frame that the scan took for text, or that came together where it removed something, must not load either.
+        // The feed's html and body tags would only give their attributes to the elements that hold the player.
+        static const QRegularExpression dropped(u"<(?=(?:iframe|html|body)[\\s/>])"_s, QRegularExpression::CaseInsensitiveOption);
+        body = withoutPicture(body, video).replace(dropped, u"&lt;"_s);
+        // Nor may the feed put the player in a shadow tree, whose styles could hide it in full screen. In a text the
+        // entity still reads as the letter, in the name of an attribute it does not.
+        static const QRegularExpression shadow(u"(shadowrootmod)e"_s, QRegularExpression::CaseInsensitiveOption);
+        body.replace(shadow, u"\\1&#101;"_s);
+        body.prepend(playerHtml(video));
+    }
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
     // WebEngineScript, which page-level CSP does not govern.
     QString css = articleCss(theme, opt);
-    for (const auto& rule : std::as_const(embedRules)) css += rule;
+    for (const auto& rule : std::as_const(embeds.rules)) css += rule;
     QString policy = u"script-src 'none'"_s;
+    // Nothing but the player, not even through a redirect or the older ways to put one in a page.
+    if (video) policy += u"; object-src 'none'; frame-src https://www.youtube-nocookie.com/embed/"_s + video.id;
+    // Styles from elsewhere could arrive while the player fills the screen, after the feed's were switched off.
+    if (video && opt.remoteImages) policy += u"; style-src 'unsafe-inline'"_s;
     QString hints;
     if (!opt.remoteImages) {
         // Anchors can otherwise resolve their hosts in advance. The article cannot turn this back on.

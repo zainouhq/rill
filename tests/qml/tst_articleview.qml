@@ -27,15 +27,18 @@ Item {
 
         property int fixtureFeed: 0
         property var statuses: []
+        // Also while the website covers it. It moves to another place for full screen.
         function web() {
-            for (let i = 0; i < view.children.length; ++i) {
-                const body = view.children[i]
-                for (let j = 0; j < body.children.length; ++j) if (typeof body.children[j].loadHtml === "function") return body.children[j]
+            const find = item => {
+                if (typeof item.loadHtml === "function" && item !== view.browser) return item
+                for (let i = 0; i < item.children.length; ++i) { const found = find(item.children[i]); if (found) return found }
+                return null
             }
-            return null
+            return find(view)
         }
+        function webX() { return web().mapToItem(view, 0, 0).x }
         function snapshot() {
-            const body = web().parent
+            const body = findChild(view, "articleHeadline").parent.parent.parent
             for (let j = 0; j < body.children.length; ++j) if (body.children[j].sourceSize !== undefined) return body.children[j]
             return null
         }
@@ -76,6 +79,8 @@ Item {
             view.articleId = 0
             while (TestSeed.releaseReader(false, "")) {}
             App.settings.remoteImages = true
+            view.playerOrigin = "https://www.youtube-nocookie.com"
+            view.fullScreenAllowed = true
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
             App.settings.resetReadingTypography()
@@ -1013,8 +1018,8 @@ Item {
                 }
                 const drawn = web().height
                 view.anchors.bottomMargin = 0
-                const left = Math.max(0, web().x), right = Math.min(view.width, web().x + web().width)
-                const top = web().y + drawn + 2                // the header moves it in a high pane
+                const left = Math.max(0, webX()), right = Math.min(view.width, webX() + web().width)
+                const top = web().mapToItem(view, 0, 0).y + drawn + 2                // the header moves it in a high pane
                 const added = view.mapToItem(null, left, top, right - left, view.height - top)
                 compare(TestSeed.otherPixels(root.Window.window, added, Theme.background), 0)
                 tryVerify(() => TestSeed.otherPixels(root.Window.window, added, Theme.background) > 0)   // Chromium's own text
@@ -1111,6 +1116,278 @@ Item {
             } finally {
                 App.settings.bionic = bionic
             }
+        }
+        function test_youtubePlayer() {
+            view.browserLoads = false
+            const link = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
+            const id = fixture("Video", '<p>Description</p><a href="/about">About</a>', link)
+            const requests = TestSeed.playerRequests()
+            open(id)
+            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa")
+            tryVerify(() => TestSeed.playerRequests() > requests, 5000)
+            // YouTube refuses to play in a page of its own site. Links still belong to it.
+            compare(appJs("document.URL"), "https://org.rill.rill/")
+            compare(appJs("document.links[0].href"), "https://www.youtube.com/about")
+            // The document stays behind the web page. Its player must be gone at once, not when a new one answers.
+            appJs("(() => { window.playing = document.querySelector('iframe').contentWindow })()")
+            compare(appJs("playing.closed"), false)
+            verify(view.openBrowser())
+            tryVerify(() => appJs("playing.closed") === true, 5000)
+            view.closeBrowser()
+            compare(appJs("document.querySelectorAll('iframe').length"), 1)
+            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa")
+
+            const story = fixture("Story", '<p>Text</p>', "https://example.test/story")
+            open(story)
+            compare(appJs("document.URL"), "https://example.test/story")
+            compare(appJs("document.querySelectorAll('iframe').length"), 0)
+
+            // So does a pane left without an article, as when another feed is chosen: its view is only hidden.
+            open(id)
+            compare(appJs("document.querySelectorAll('iframe').length"), 1)
+            expectLoad(() => { view.articleId = 0 })
+            verify(!web().visible)
+            compare(appJs("document.querySelectorAll('iframe').length"), 0)
+        }
+        // A feed's own frame could show the same video again, or start it by itself, however it leads there.
+        function test_youtubePlayerIsTheOnlyFrame_data() {
+            const player = "https://www.youtube-nocookie.com/embed/"
+            return [{ tag: "autoplay", html: '<iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>' },
+                    { tag: "entity", html: '<iframe src="' + player + 'a&UnderBar;aaaaaaaaa?fs=0"></iframe>' },
+                    { tag: "nested", html: '<iframe srcdoc="<iframe src=\'' + player + 'a_aaaaaaaaa?fs=0\'></iframe>"></iframe>' },
+                    { tag: "other page", html: '<iframe src="http://127.0.0.1:9/redirects"></iframe>' },
+                    { tag: "drawing", html: '<svg><foreignObject><iframe src="http://127.0.0.1:9/"></iframe></foreignObject></svg>' },
+                    { tag: "unclosed", html: '<div><IFRAME src="http://127.0.0.1:9/">' },
+                    { tag: "put together", html: '<<iframe></iframe>iframe src="' + player + 'a_aaaaaaaaa?autoplay=1">' },
+                    { tag: "put together from a link", html: '<<link>iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>' },
+                    { tag: "hidden in a script", html: '<script><!--<script></scr' + 'ipt><textarea></scr' + 'ipt><iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>' },
+                    { tag: "frameset", html: '<frameset><frame src="' + player + 'a_aaaaaaaaa?autoplay=1"></frameset>' },
+                    { tag: "object", html: '<object data="' + player + 'a_aaaaaaaaa"></object><embed src="' + player + 'a_aaaaaaaaa">' }]
+        }
+        function test_youtubePlayerIsTheOnlyFrame(data) {
+            view.browserLoads = false
+            const alone = () => {
+                compare(appJs("window.length"), 1)
+                compare(appJs("document.querySelector('iframe').src"), "https://www.youtube-nocookie.com/embed/a_aaaaaaaaa")
+                verify(appJs("document.querySelector('.rill-body').innerText").includes("Before"))
+            }
+            App.settings.remoteImages = false
+            open(fixture("Video", "<p>Before</p>" + data.html, "https://youtu.be/a_aaaaaaaaa"))
+            expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+            alone()
+            expectLoad(() => { App.settings.remoteImages = true })
+            alone()
+        }
+        // Playing on is only possible in the same document: a new one, or a moved frame, starts the player again.
+        function test_youtubePlayerSurvivesRestyle_data() {
+            return [{ tag: "images on", images: true }, { tag: "allowed once", images: false }]
+        }
+        function test_youtubePlayerSurvivesRestyle(data) {
+            const settled = () => tryVerify(() => view.renderedKey === view.renderKey && !view.settling && view.shownDocument === String(view.renderGeneration), 5000)
+            const css = (selector, name) => appJs("getComputedStyle(document.querySelector('" + selector + "'))." + name)
+            App.settings.remoteImages = data.images
+            root.macReader = true                                   // its column has a width of its own in the document
+            try {
+                verify(TestSeed.setTheme(true, 12))
+                open(fixture("Video", "<p>" + "Some text to read. ".repeat(40) + "</p>" + "<p>More text to read here.</p>".repeat(60), "https://youtu.be/aaaaaaaaaaa"))
+                if (!data.images) { expectLoad(() => mouseClick(findChild(view, "loadImagesOnce"))); settled() }
+                appJs("(() => { window.playing = document.querySelector('iframe').contentWindow; document.querySelectorAll('p')[20].scrollIntoView() })()")
+                const plays = () => appJs("window.playing !== undefined && !playing.closed && playing === document.querySelector('iframe').contentWindow")
+                const top = () => appJs("document.querySelectorAll('p')[20].getBoundingClientRect().top")
+                verify(plays())
+                const dark = css("html", "backgroundColor"), size = css("p", "fontSize"), requests = TestSeed.playerRequests()
+                verify(TestSeed.setTheme(false, 12))
+                settled()
+                verify(plays())
+                verify(css("html", "backgroundColor") !== dark)
+                compare(css("html", "colorScheme"), "light")
+                verify(Math.abs(top()) < 3, top())
+
+                App.settings.readingFontSize += 4
+                settled()
+                verify(css("p", "fontSize") !== size)
+                verify(Math.abs(top()) < 3, top())
+                App.settings.readingMeasure = 60
+                settled()
+                verify(css("body", "maxWidth") !== "none")
+                App.settings.readingMeasure = -1                    // as wide as the pane again
+                settled()
+                compare(css("body", "maxWidth"), "none")
+                verify(plays())
+                compare(TestSeed.playerRequests(), requests)
+                compare(view.imagesOnce, !data.images)
+
+                // Another text needs another document, and so does another article.
+                App.settings.bionic = !App.settings.bionic
+                settled()
+                verify(!plays())
+                compare(appJs("document.querySelectorAll('b.rb').length > 0"), App.settings.bionic)
+            } finally {
+                App.settings.bionic = false
+                view.articleId = 0
+                TestSeed.setTheme(true, 12)
+            }
+        }
+        // A saved video's image gets its stored copy at some point, which must not start the player again.
+        function test_youtubePlayerSurvivesNewImageCopy() {
+            const image = TestSeed.servePage("Image").replace(/\/page\d+$/, "/images/video/plain")
+            App.settings.offlineImages = true
+            const id = TestSeed.savePage("https://youtu.be/ccccccccccc", '<p>Saved text</p><img alt="Lake" src="' + image + '">')
+            try {
+                open(id)
+                compare(appJs("document.images[0].src"), image)
+                appJs("(() => { window.playing = document.querySelector('iframe').contentWindow })()")
+                tryVerify(() => TestSeed.offlineDownloads() === 0 && TestSeed.offlineImageUrl(image) !== "", 5000)
+                verify(TestSeed.setTheme(false, 12))
+                tryVerify(() => view.renderedKey === view.renderKey && !view.settling)
+                compare(appJs("window.playing !== undefined && playing === document.querySelector('iframe').contentWindow"), true)
+                compare(appJs("document.images[0].naturalWidth"), 1)
+                expectLoad(() => { App.settings.offlineImages = false })
+            } finally {
+                App.settings.offlineImages = false
+                view.articleId = 0
+                TestSeed.setTheme(true, 12)
+                TestSeed.removeArticle(id)
+            }
+        }
+        // Whatever the feed's styles do, the full screen shows the player.
+        function test_feedCannotHideFullScreenPlayer_data() {
+            const css = "iframe:fullscreen { opacity: 0 !important } iframe::backdrop { background: none !important } p { color: rgb(1, 2, 3) }"
+            return [{ tag: "style", html: "<style>" + css + "</style><p>Text</p>" },
+                    { tag: "late", html: "<style title='a'>p { color: rgb(1, 2, 3) }</style><style title='b'>p { color: red }</style>"
+                        + "<link title='a' rel='alternate stylesheet' href='HUNG'><style title='a'>@import url(HUNG); " + css + "</style><p>Text</p>" },
+                    { tag: "drawing", html: "<svg><style>" + css + "</style></svg><p>Text</p>" },
+                    { tag: "body", html: "<html style='background: red' hidden><body style='visibility: hidden; content-visibility: hidden'><style>" + css
+                        + "html, body { display: block !important; content-visibility: visible !important } iframe, p { visibility: visible }</style><p>Text</p></body></html>" },
+                    { tag: "shadow", html: "<template SHADOWROOTMODE='open'><style>::slotted(:fullscreen) { opacity: 0 !important }</style><slot></slot></template><p>About shadowrootmode</p>", shadow: true }]
+        }
+        function test_feedCannotHideFullScreenPlayer(data) {
+            view.playerOrigin = ""
+            // Styles from elsewhere could come too late to be switched off. The load would wait for these if it asked for them.
+            open(fixture("Video", data.html.replace(/HUNG/g, () => TestSeed.hungUrl()), "https://youtu.be/aaaaaaaaaaa"))
+            const color = () => appJs("getComputedStyle(document.querySelector('.rill-body p')).color"), before = color()
+            compare(before === "rgb(1, 2, 3)", !data.shadow)
+            mouseClick(web(), 5, web().height - 5)
+            tryVerify(() => appJs("navigator.userActivation.isActive"))
+            appJs("document.querySelector('iframe').requestFullscreen(); 1")
+            tryVerify(() => view.fullScreen && appJs("document.fullscreenElement !== null"))
+            compare(appJs("getComputedStyle(document.querySelector('iframe')).opacity"), "1")
+            verify(appJs("document.querySelector('iframe').checkVisibility({opacityProperty: true, visibilityProperty: true})"))
+            compare(appJs("[document.documentElement, document.body].flatMap(e => e.getAttributeNames()).join()"), "")
+            compare(appJs("getComputedStyle(document.querySelector('iframe'), '::backdrop').backgroundColor"), "rgb(0, 0, 0)")
+            view.leaveFullScreen()
+            tryVerify(() => color() === before)
+            if (data.shadow) compare(appJs("document.querySelector('.rill-body p').textContent"), "About shadowrootmode")
+        }
+        function test_youtubePlayerFullScreen() {
+            view.browserLoads = false
+            view.playerOrigin = ""             // the article's own page asks here, as no player answers
+            const id = fixture("Video", "<p>Some text.</p>".repeat(80), "https://youtu.be/aaaaaaaaaaa")
+            const enter = () => {
+                mouseClick(web(), 5, web().height - 5)              // Chromium wants a press first
+                tryVerify(() => appJs("navigator.userActivation.isActive"))
+                appJs("document.querySelector('iframe').requestFullscreen(); 1")
+                tryVerify(() => view.fullScreen)
+                tryVerify(() => web().width === root.width && web().height === root.height && web().mapToItem(root, 0, 0).y === 0)
+                tryVerify(() => appJs("document.fullscreenElement === document.querySelector('iframe') && Math.abs(innerHeight - " + root.height + ") <= 1"))
+                verify(web().activeFocus)
+            }
+            const left = () => {
+                tryVerify(() => !view.fullScreen)
+                tryVerify(() => appJs("document.fullscreenElement === null"))
+                verify(web().height < root.height)
+                verify(web().mapToItem(root, 0, 0).y > 0)
+            }
+            open(id)
+            appJs("(() => { window.playing = document.querySelector('iframe').contentWindow; scrollTo(0, 100) })()")
+            enter()
+            verify(TestSeed.setTheme(false, 12))                     // the video plays on in full screen too
+            tryVerify(() => !view.settling && view.renderedKey === view.renderKey)
+            verify(view.fullScreen)
+            verify(TestSeed.setTheme(true, 12))
+            tryVerify(() => !view.settling && view.renderedKey === view.renderKey)
+            view.leaveFullScreen()
+            left()
+            compare(appJs("playing === document.querySelector('iframe').contentWindow"), true)
+            tryVerify(() => Math.abs(appJs("scrollY") - 100) <= 1)   // Chromium goes to the top for full screen
+            enter()
+            appJs("document.exitFullscreen(); 1")                   // the player's own button
+            left()
+            // Put away before the page has filled the screen.
+            const hasty = () => { if (view.fullScreen) Qt.callLater(view.leaveFullScreen) }
+            view.fullScreenChanged.connect(hasty)
+            mouseClick(web(), 5, web().height - 5)
+            tryVerify(() => appJs("navigator.userActivation.isActive"))
+            appJs("document.querySelector('iframe').requestFullscreen(); 1")
+            wait(300)
+            view.fullScreenChanged.disconnect(hasty)
+            left()
+            tryVerify(() => Math.abs(appJs("scrollY") - 100) <= 1)
+            // Put away while a new theme settles.
+            enter()
+            const settling = () => { if (view.shownDocument === "") view.leaveFullScreen() }
+            view.settlingChanged.connect(settling)
+            verify(TestSeed.setTheme(false, 12))
+            left()
+            view.settlingChanged.disconnect(settling)
+            verify(TestSeed.setTheme(true, 12))
+            tryVerify(() => !view.settling && view.renderedKey === view.renderKey)
+            tryVerify(() => Math.abs(appJs("scrollY") - 100) <= 1)
+            compare(appJs("playing === document.querySelector('iframe').contentWindow"), true)
+
+            // Neither the feed's own video nor a pane that something covers fills the screen.
+            const refused = () => {
+                mouseClick(web(), 5, web().height - 5)
+                tryVerify(() => appJs("navigator.userActivation.isActive"))
+                appJs("document.querySelector('iframe').requestFullscreen(); 1")
+                wait(300)
+                verify(!view.fullScreen)
+                tryVerify(() => appJs("document.fullscreenElement === null"))
+                tryVerify(() => !view.settling && Math.abs(appJs("scrollY") - 100) <= 1)
+            }
+            const changes = []
+            const note = () => changes.push(view.fullScreen)
+            view.fullScreenChanged.connect(note)
+            view.fullScreenAllowed = false
+            refused()
+            view.fullScreenAllowed = true
+            view.playerOrigin = "https://www.youtube-nocookie.com"
+            refused()
+            compare(changes, [])
+            view.fullScreenChanged.disconnect(note)
+            view.playerOrigin = ""
+            enter()
+            verify(view.openBrowser())
+            view.closeBrowser()
+            left()
+            enter()
+            open(fixture("Story", "<p>Text</p>", "https://example.test/story"))
+            left()
+            // Only the player has something to show there.
+            compare(appJs("document.fullscreenEnabled"), false)
+        }
+        function test_youtubePlayerWaitsForPermission() {
+            App.settings.remoteImages = false
+            view.browserLoads = false
+            const requests = TestSeed.playerRequests()
+            open(fixture("Video", '<p>Description</p>', "https://youtu.be/aaaaaaaaaaa"))
+            compare(appJs("document.querySelectorAll('iframe').length"), 0)
+            // The profile refuses the player too, whatever the document says.
+            expectLoad(() => web().loadHtml('<iframe src="https://www.youtube-nocookie.com/embed/aaaaaaaaaaa"></iframe>', "https://org.rill.rill/"))
+            wait(300)
+            compare(TestSeed.playerRequests(), requests)
+
+            open(0)
+            open(fixture("Other video", '<p>Description</p>', "https://youtu.be/bbbbbbbbbbb"))
+            const once = findChild(view, "loadImagesOnce")
+            compare(once.glyph, "Load video and images once")
+            expectLoad(() => mouseClick(once))
+            tryVerify(() => TestSeed.playerRequests() > requests, 5000)
+            compare(appJs("document.querySelectorAll('iframe').length"), 1)
+            // The permission ends with the visit.
+            expectLoad(() => verify(view.openBrowser()))
+            view.closeBrowser()
+            compare(appJs("document.querySelectorAll('iframe').length"), 0)
         }
         function test_profileBlocksEvenWithoutDocumentPolicy() {
             const url = TestSeed.servePage("Article")
@@ -1241,6 +1518,7 @@ Item {
             open(fixture("Huge", "<p>" + "x".repeat(2200000) + "</p>", "https://example.test/huge"))
             tryVerify(() => view.loadFailed, 5000)
             verify(!web().visible)    // Chromium still holds the previous story underneath
+            tryVerify(() => appJs("document.body.childElementCount") === 0)       // emptied, so nothing in it plays on
             verify(!view.scrollTarget())
             verify(find(view, o => o.visible && typeof o.text === "string" && o.text.includes("too large to display")))
             open(valid)
@@ -1347,13 +1625,13 @@ Item {
                 for (const w of [1400, 960, 1180, 1420, 1024]) {
                     root.width = w
                     compare(web().width, fixed)
-                    verify(Math.abs(web().x * 2 + fixed - w) <= 1)
+                    verify(Math.abs(webX() * 2 + fixed - w) <= 1)
                 }
                 for (const w of [480, 540, 480]) {
                     root.width = w
                     compare(web().width, fixed)
                     tryVerify(() => Math.abs(view.column.width - (w - 48)) <= 2)
-                    verify(Math.abs(web().x + view.column.left - 24) <= 2)
+                    verify(Math.abs(webX() + view.column.left - 24) <= 2)
                 }
                 root.width = 1200
                 tryCompare(web(), "width", fixed)
@@ -1362,7 +1640,7 @@ Item {
                 compare(view.articleId, id)
                 compare(appJs("document.querySelectorAll('.rill-body img').length"), 1)
                 const title = findChild(view, "articleHeadline")
-                verify(Math.abs(title.mapToItem(view, 0, 0).x - web().x - view.column.left) < 1)
+                verify(Math.abs(title.mapToItem(view, 0, 0).x - webX() - view.column.left) < 1)
                 compare(title.font.pixelSize, 32)
                 compare(appJs("document.images[0].naturalWidth"), 120)
                 open(fixture("Next article", "<p>Next story</p>", "https://example.test/next"))
@@ -1770,7 +2048,7 @@ Item {
                 verify(appJs("!!document.querySelector('b.rb') && !document.images[0].complete"))
                 const title = findChild(view, "articleHeadline")
                 // On macOS the web view is only as wide as the column, centered in the pane.
-                const left = web().x + appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+                const left = webX() + appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
                 view.updateColumn(saved, old.document, old)  // late reply for the previous render of this story
                 verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
 
@@ -2261,7 +2539,6 @@ Item {
             appJs("document.getElementById('p30').scrollIntoView(); 1")
             tryVerify(() => topParagraph() === "p30", 3000)
             statuses = []
-            wait(1500)                                          // past the position timeout
             compare(statuses, [])
             compare(topParagraph(), "p30")
             compare(view.articleId, second)

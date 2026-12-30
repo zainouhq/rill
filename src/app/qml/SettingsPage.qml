@@ -630,7 +630,7 @@ FocusScope {
                     id: images
                     title: "Images & storage"
                     icon: Icons.folder
-                    entries: [[remoteRow, "privacy external content"], [offlineRow, "read later"], [offlineLimitRow, "cache limit"]]
+                    entries: [[remoteRow, "privacy external content youtube video player"], [offlineRow, "read later"], [offlineLimitRow, "cache limit"]]
                              .concat(Style.desktop.macOS ? [[thumbnailRow, "previews"]] : [])
                              .concat(cacheRow.cache ? [[cacheRow, "clear stored images"]] : [])
                     Heading { text: "External content" }
@@ -638,7 +638,7 @@ FocusScope {
                         SettingRow {
                             id: remoteRow
                             label: "Load remote images"
-                            hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. The original website is separate and always connects to the site."
+                            hint: "Applies to Feed and Reader. When off, remote audio, video, embedded players and other external resources stay blocked, even after Load images once. Only an article that links to a YouTube video can load its player once. The original website is separate and always connects to the site."
                             Toggle { label: "Load remote images"; objectName: "remoteImages"; checked: App.settings.remoteImages; onToggled: function(c) { App.settings.remoteImages = c } }
                         }
                         SettingRow {

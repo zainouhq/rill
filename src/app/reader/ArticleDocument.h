@@ -39,6 +39,15 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl);
 
 QString articleCss(const ThemeProvider& theme, const ArticleDocumentOptions& opt);
 QString bionicHtml(const QString& html);
+// Whether the HTML has text of its own. What it holds for browsers without frames or scripts is never shown.
+bool showsText(const QString& html);
+// The address to load an article's document under. It is the article's own, whose links the document's <base>
+// resolves in any case, except for a YouTube video: YouTube refuses to play one in a page of its own site, and
+// wants to be told which application shows it.
+QUrl documentUrl(const QUrl& baseUrl);
+// An article that links to a YouTube video starts with its player, in place of every frame the body has: one could
+// show the video again, or start it by itself. Without remote images it does so only once they are allowed for
+// this article.
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt);
 
 // ---- highlights ----------------------------------------------------------------------------

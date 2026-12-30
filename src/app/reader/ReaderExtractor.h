@@ -12,8 +12,13 @@ namespace rill {
 
 struct ExtractResult {
     bool ok = false;
-    QString title, byline, contentHtml, error;
+    QString title, byline, contentHtml, error;      // a page that only lacks a text still gives its title
 };
+
+// The text of a YouTube video's page, from plain text. The mark tells it from what earlier versions kept of such
+// a page, which could be YouTube's cookie notice.
+QString videoText(const QString& text);
+bool isVideoText(const QString& html);
 
 // Fetches an article page and runs Readability on it in a hidden WebEngine page. Requests queue
 // behind kMaxConcurrent running ones; `done` is always called later from the event loop, exactly

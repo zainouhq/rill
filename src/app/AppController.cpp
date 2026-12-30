@@ -10,6 +10,7 @@
 #include "sources/FreshRssClient.h"
 #include "sources/SubscriptionBatch.h"
 #include "Url.h"
+#include "YouTube.h"
 #include <algorithm>
 #include <utility>
 #include <QClipboard>
@@ -1900,12 +1901,13 @@ QUrl AppController::storyThumbnail(const QVariant& id) const {
 QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
     const auto a = m_store.article(id.toLongLong());
     if (!a) return {};
-    const QString body = (readerView && !a->readerHtml.isEmpty()) ? a->readerHtml : a->contentHtml;
-    const QUrl base(a->url);
+    const QUrl link(a->url), base = isWebUrl(link) ? link : QUrl();
     const auto feed = m_store.feed(a->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const bool saved = account && account->kind == "readlater";
-    return {{"id", itemKey(a->id)}, {"body", body}, {"baseUrl", isWebUrl(base) ? base : QUrl()},
+    const QString reader = readerView ? readerText(*a) : QString();
+    return {{"id", itemKey(a->id)}, {"body", reader.isEmpty() ? a->contentHtml : reader}, {"baseUrl", base},
+            {"documentUrl", documentUrl(base)}, {"video", bool(youtubeVideo(base))},
             {"savedAccount", saved ? itemKey(account->id) : QVariant(0)}};
 }
 
@@ -1932,16 +1934,34 @@ void AppController::cacheSavedPage(const QVariant& id) {
     if (account && account->kind == "readlater") m_offline->cachePage(a->id);
 }
 
+// A video's page has no text but the description its feed already gives, and may be a cookie notice instead.
+// A saved link has only what its page gave.
+QString AppController::readerText(const ArticleRecord& article) const {
+    if (!youtubeVideo(QUrl(article.url))) return article.readerHtml;
+    const auto feed = m_store.feed(article.feedId);
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    if (account && account->kind == "readlater") return article.readerHtml;
+    // A picture or a player alone is no text either: Rill's player replaces both.
+    if (showsText(article.contentHtml)) return article.contentHtml;
+    return isVideoText(article.readerHtml) ? article.readerHtml : QString();
+}
+
 bool AppController::hasReaderHtml(const QVariant& id) {
     const auto a = m_store.article(id.toLongLong());
-    return a && !a->readerHtml.isEmpty();
+    return a && !readerText(*a).isEmpty();
 }
 
 void AppController::requestReader(const QVariant& idValue, bool automatic) {
     const auto id = idValue.toLongLong();
     const auto a = m_store.article(id);
     if (!a) { emit readerFailed(itemKey(id), "unknown article"); return; }
-    if (!a->readerHtml.isEmpty()) { emit readerReady(itemKey(id)); return; }
+    if (!readerText(*a).isEmpty()) { emit readerReady(itemKey(id)); return; }
+    // The player is what the feed's default shows of a video. Only asking for Reader View asks YouTube.
+    const bool video = bool(youtubeVideo(QUrl(a->url)));
+    if (automatic && video) {
+        QTimer::singleShot(0, this, [this, id] { emit readerReady(itemKey(id)); });
+        return;
+    }
     if (m_readerPending.contains(id)) {
         if (!automatic) m_readerPending[id] = true;
         return;
@@ -1952,7 +1972,8 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
     // deadline. Go straight to the local extractor until a refresh succeeds again.
     const auto& last = account ? account->lastError : QString();
     const auto now = QDateTime::currentSecsSinceEpoch();
-    const bool server = account && !a->remoteId.isEmpty() && !last.startsWith("auth:") && !last.startsWith("network:")
+    // A server would keep what it finds on a video's page, even a cookie notice.
+    const bool server = account && !video && !a->remoteId.isEmpty() && !last.startsWith("auth:") && !last.startsWith("network:")
         && !last.startsWith("keyring:") && m_fullTextOfflineUntil.value(account->id) <= now
         && m_engine.capabilities(*account).fullText;
     const bool local = m_extractor && isWebUrl(QUrl(a->url));   // feed-supplied: never fetch file: or other schemes
@@ -2058,21 +2079,20 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
     if (id <= 0) { done(Result<SavedLink>::failure("Could not save the link")); return false; }
     if (!m_extractor) { done(Result<SavedLink>::success({id, false, false, "reader unavailable"})); return true; }
     m_extractor->extract(target, [this, id, done](ExtractResult r) {
-        if (r.ok) {
-            auto save = [this, id, done, r = std::move(r)] {
-                if (!m_store.article(id)) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
-                const auto before = savedPageImages(id);
-                m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
-                savedPageChanged(id, before);
-                done(Result<SavedLink>::success({id, true, false, {}}));
-            };
-            if (m_store.publishingImport()) m_importEdits.append(std::move(save));
-            else save();
-            return;
-        }
-        const auto saved = m_store.article(id);
-        if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
-        done(Result<SavedLink>::success({id, false, !saved->readerHtml.isEmpty(), r.error}));
+        auto save = [this, id, done, r = std::move(r)] {
+            const auto saved = m_store.article(id);
+            if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
+            if (!r.ok) {
+                if (!r.title.isEmpty()) m_store.setReadLaterContent(id, r.title, r.byline, {});
+                return done(Result<SavedLink>::success({id, false, !saved->readerHtml.isEmpty(), r.error}));
+            }
+            const auto before = savedPageImages(id);
+            m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+            savedPageChanged(id, before);
+            done(Result<SavedLink>::success({id, true, false, {}}));
+        };
+        if ((r.ok || !r.title.isEmpty()) && m_store.publishingImport()) m_importEdits.append(std::move(save));
+        else save();
     });
     return true;
 }

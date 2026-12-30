@@ -49,6 +49,120 @@ TestCase {
         App.viewMode = 0; App.selectView(3, 0); tryCompare(App.articles, "count", 5)
     }
 
+    // The player in full screen has the whole screen and the keys, whichever way it ends.
+    function test_videoFullScreen_data() {
+        return [{tag: "windowed", width: 1280, before: Window.Windowed}, {tag: "maximized", width: 1280, before: Window.Maximized},
+                {tag: "narrow", width: 500, before: Window.Windowed}, {tag: "already full screen", width: 1280, before: Window.FullScreen}]
+    }
+    function test_videoFullScreen(data) {
+        const id = TestSeed.addArticle("Video", "<p>Description</p>", "https://youtu.be/aaaaaaaaaaa")
+        const win = makeWin(data.width, true), view = win.parts.view
+        view.playerOrigin = ""                 // the article's own page asks here, as no player answers
+        const settle = () => { if (Qt.platform.pluginName === "cocoa") wait(1500) }     // the Mac's animation takes no requests
+        const setWindow = visibility => { win.visibility = visibility; settle() }
+        try {
+            activate(win)
+            setWindow(data.before)
+            win.showArticle(id)
+            readers.waitForDocument(view)
+            const web = view.scrollTarget(), focused = win.focusedPane, content = win.header.parent
+            const js = code => { let r; web.runJavaScript(code, WebEngineScript.ApplicationWorld, v => { r = v }); tryVerify(() => r !== undefined); return r }
+            const enter = () => {
+                mouseClick(web, 40, web.height - 5)                  // Chromium wants a press first
+                tryVerify(() => js("navigator.userActivation.isActive"))
+                js("document.querySelector('iframe').requestFullscreen(); 1")
+                tryVerify(() => view.fullScreen)
+                tryCompare(win, "visibility", Window.FullScreen)
+                tryVerify(() => web.width === win.width && web.height === content.height)
+                tryVerify(() => js("document.fullscreenElement !== null"))
+                settle()
+                compare(web.mapToItem(content, 0, 0), Qt.point(0, 0))
+                verify(web.activeFocus)
+            }
+            const left = visibility => {
+                settle()
+                tryVerify(() => !view.fullScreen)
+                tryCompare(win, "visibility", visibility)
+                tryVerify(() => js("document.fullscreenElement === null"))
+                tryVerify(() => web.height < content.height)
+                compare(win.currentArticleId, id)
+                readers.waitForDocument(view)
+            }
+            enter()
+            // They belong to the player: none may turn to another article or act behind it.
+            for (const key of [Qt.Key_J, Qt.Key_Space, Qt.Key_Left, Qt.Key_Right, Qt.Key_M, Qt.Key_S, Qt.Key_Question]) keyClick(key)
+            compare(win.currentArticleId, id)
+            compare(App.articleDetails(id).isStarred, false)
+            verify(!win.modal && view.fullScreen)
+            win.parts.list.forceActiveFocus()                       // as Tab does past the player's last button
+            tryVerify(() => web.activeFocus)
+            for (const key of [Qt.Key_Backtab, Qt.Key_Tab]) {
+                for (let i = 0; i < 3; ++i) { keyClick(key, key === Qt.Key_Backtab ? Qt.ShiftModifier : Qt.NoModifier); wait(50) }
+                tryVerify(() => web.activeFocus)
+                compare(win.focusedPane, focused)
+            }
+            keyClick(Qt.Key_Escape)
+            left(data.before)
+            compare(win.focusedPane, focused)
+            verify(win.keysEnabled)
+
+            enter()
+            js("document.exitFullscreen(); 1")                      // the player's own button
+            left(data.before)
+
+            enter()
+            keyClick(Qt.Key_N, Qt.ControlModifier)                  // a dialog has to be seen, and typed into
+            left(data.before)
+            verify(win.modal && win.typing)
+            keyClick(Qt.Key_Escape)
+            // The closing backdrop still takes clicks until its fade ends.
+            tryVerify(() => { mouseClick(web, 40, web.height - 5); return web.activeFocus })
+
+            // The page can ask just before the dialog shows.
+            mouseClick(web, 40, web.height - 5)
+            tryVerify(() => js("navigator.userActivation.isActive"))
+            web.runJavaScript("document.querySelector('iframe').requestFullscreen(); 1", WebEngineScript.ApplicationWorld)
+            keyClick(Qt.Key_N, Qt.ControlModifier)
+            wait(500)
+            verify(!view.fullScreen && win.modal && win.typing)
+            compare(win.visibility, data.before)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => { mouseClick(web, 40, web.height - 5); return web.activeFocus })
+
+            enter()
+            win.visibility = Window.Windowed                        // the desktop ends it
+            left(Window.Windowed)
+
+            // A Mac still on its way in reports full screen after it was asked to leave.
+            setWindow(data.before)
+            win.animatesFullScreen = true
+            enter()
+            view.leaveFullScreen()
+            win.visibility = Window.FullScreen
+            left(data.before)
+
+            // The person can change the window in the meantime.
+            const other = data.before === Window.Maximized ? Window.Windowed : Window.Maximized
+            enter()
+            view.leaveFullScreen()
+            left(data.before)
+            setWindow(other)
+            enter()
+            view.leaveFullScreen()
+            left(other)
+            if (data.before === Window.FullScreen) wait(2100)       // until then it counts as the Mac's late report
+            setWindow(data.before)
+
+            enter()
+            win.openArticle(App.articles.articleIdAt(0))
+            tryVerify(() => !view.fullScreen)
+            tryCompare(win, "visibility", data.before)
+        } finally {
+            win.currentArticleId = 0
+            TestSeed.removeFeed(App.articleDetails(id).feedId)
+        }
+    }
+
     // RILL-108: no key that acts on the open article moves the list, in any frame.
     function test_articleKeysKeepListStill_data() {
         return [{tag: "top", row: 0, y: 0}, {tag: "middle", row: 21, y: 20.3}, {tag: "top-page-first", row: 0, y: 0, pageFirst: true},

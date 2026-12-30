@@ -407,6 +407,7 @@ private:
     rill::OfflineImageCache* m_offline = nullptr;
     Updater* m_updater = nullptr;
     QStringList m_renderedCopies;
+    QString readerText(const rill::ArticleRecord& article) const;     // what Reader View shows, if it has it
     QNetworkAccessManager* m_nam = nullptr;
     quint64 m_addGeneration = 0, m_editGeneration = 0;
     rill::FeedDiscovery m_discovery, m_editDiscovery, m_opmlDiscovery;

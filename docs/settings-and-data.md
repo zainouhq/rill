@@ -83,7 +83,7 @@ back to the default.
 | `reading/lineHeight` | `160` | 120–200, percent of the font size (`160` is 1.6) |
 | `reading/storyThumbnails` | `false` | opt in to remote story previews in the Mac list |
 | `reading/measure` | `60` on macOS, otherwise `0` | `60`, `72` or `84` characters per line, `0` for the classic 680 px column, `-1` to fill the pane |
-| `reading/remoteImages` | `true` | load remote images in feed and Reader text |
+| `reading/remoteImages` | `true` | load remote images in feed and Reader text, and the player of YouTube videos |
 | `reading/offlineImages` | `false` | keep copies of Read Later pages' images for offline reading |
 | `reading/offlineImageLimit` | `250` | storage for those copies: `100`, `250`, `500` or `1000` MB; any other value reads as `250` |
 | `reading/bionic` | `false` | Bionic Reading |

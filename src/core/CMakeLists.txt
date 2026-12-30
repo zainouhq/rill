@@ -4,6 +4,7 @@ qt_add_library(rillcore STATIC
     FilePermissions.h FilePermissions.cpp
     Types.h
     Url.h Url.cpp
+    YouTube.h YouTube.cpp
     parse/HtmlText.h parse/HtmlText.cpp
     parse/FeedParser.h parse/FeedParser.cpp
     parse/Opml.h parse/Opml.cpp

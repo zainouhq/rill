@@ -3945,6 +3945,105 @@ private slots:
         QCOMPARE(d.value("accountId").toLongLong(), e.local());
         QVERIFY(d.value("hasReader").toBool());
     }
+    void readerViewKeepsVideoDescription() {
+        FakeEnv e;
+        e.extractor.result = ExtractResult{true, "T", "", videoText("From YouTube"), QString()};
+        const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
+        ArticleRecord a; a.feedId = feed; a.guid = "v"; a.url = "https://www.youtube.com/watch?v=aaaaaaaaaaa"; a.title = "v"; a.contentHtml = "<p>Description</p>";
+        const qint64 id = e.store.insertRemoteArticle(a);
+        // An earlier version may have stored YouTube's cookie notice as Reader View.
+        QVERIFY(e.store.setReaderHtml(id, a.url, "<p>Before you continue to YouTube</p>"));
+        QVERIFY(e.c.hasReaderHtml(id));
+        QCOMPARE(e.c.articleContent(id, true).value("body").toString(), a.contentHtml);
+        QVERIFY(e.c.articleContent(id, true).value("video").toBool());
+        QVERIFY(e.store.setReaderHtml(id, a.url, {}));
+        QSignalSpy ready(&e.c, &AppController::readerReady);
+        e.c.requestReader(id);
+        QTRY_COMPARE(ready.count(), 1);
+        QCOMPARE(e.extractor.calls, 0);
+
+        // With no description of its own, the page is asked for one.
+        a.guid = "bare"; a.url = "https://www.youtube.com/watch?v=bbbbbbbbbbb"; a.contentHtml.clear();
+        const qint64 bare = e.store.insertRemoteArticle(a);
+        QVERIFY(!e.c.hasReaderHtml(bare));
+        e.c.requestReader(bare, true);          // but not by a feed that opens in Reader View by itself
+        QTRY_COMPARE(ready.count(), 2);
+        QCOMPARE(e.extractor.calls, 0);
+        e.c.requestReader(bare);
+        QTRY_COMPARE(ready.count(), 3);
+        QCOMPARE(e.extractor.calls, 1);
+        // Nor is a picture or a player alone a description.
+        int calls = 1;
+        for (const char* only : {"<p><img src=\"https://i2.ytimg.com/vi/ccccccccccc/hqdefault.jpg\"></p>",
+                                 "<iframe src=\"https://www.youtube-nocookie.com/embed/ccccccccccc\"></iframe>",
+                                 "<iframe src=\"https://www.youtube.com/embed/ccccccccccc\">Your browser has no <b>frames</b>.</iframe>"
+                                 "<noscript><a href=\"https://youtu.be/ccccccccccc\">Watch on YouTube</a></noscript>",
+                                 "<template><p>Watch here</p><textarea>https://youtu.be/ccccccccccc</textarea></template>"}) {
+            a.guid = only; a.url = "https://www.youtube.com/watch?v=ccccccccccc"; a.contentHtml = only;
+            const qint64 video = e.store.insertRemoteArticle(a);
+            QVERIFY(!e.c.hasReaderHtml(video));
+            e.c.requestReader(video);
+            QTRY_COMPARE(ready.count(), 3 + calls);
+            QCOMPARE(e.extractor.calls, ++calls);
+            QCOMPARE(e.c.articleContent(video, true).value("body").toString(), e.extractor.result.contentHtml);
+        }
+        // Nor is what an earlier version kept of YouTube's page.
+        a.guid = "stale"; a.url = "https://www.youtube.com/watch?v=ddddddddddd"; a.contentHtml.clear();
+        const qint64 stale = e.store.insertRemoteArticle(a);
+        QVERIFY(e.store.setReaderHtml(stale, a.url, "<div id=\"readability-page-1\"><p>Before you continue to YouTube</p></div>"));
+        QVERIFY(!e.c.hasReaderHtml(stale));
+        QVERIFY(e.c.articleContent(stale, true).value("body").toString().isEmpty());
+        e.c.requestReader(stale);
+        ++calls;
+        QTRY_COMPARE(e.extractor.calls, calls);
+        QTRY_COMPARE(e.c.articleContent(stale, true).value("body").toString(), e.extractor.result.contentHtml);
+        // The command line asks for the same text.
+        QVERIFY(e.store.setReaderHtml(stale, a.url, "<p>Before you continue to YouTube</p>"));
+        for (int i = 0; i < 2; ++i) {          // once is enough
+            bool extracted = false;
+            e.c.extractArticle(stale, [&](Result<Unit> r) { extracted = r.ok; });
+            QTRY_VERIFY(extracted);
+        }
+        QCOMPARE(e.extractor.calls, ++calls);
+        QCOMPARE(e.store.article(stale)->readerHtml, e.extractor.result.contentHtml);
+        // A saved link has only what its page gave.
+        const qint64 saved = e.store.saveReadLater(e.store.feeds(e.store.accountByKind("readlater")->id)[0].id, a.url, 1);
+        QVERIFY(!e.c.hasReaderHtml(saved));
+        e.store.setReadLaterContent(saved, "Title", "", "<p>From the page</p>");
+        QCOMPARE(e.c.articleContent(saved, true).value("body").toString(), "<p>From the page</p>");
+    }
+    void videoWithoutDescriptionKeepsWhatIsThere() {
+        FakeEnv e;
+        const QString link = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+        const auto feed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        const ExtractResult quiet{false, "Quiet", "Channel", {}, "this video has no description"};
+        const ExtractResult described{true, "Described", "Channel", videoText("Description"), {}};
+        const auto save = [&](const ExtractResult& result, const QString& message) {
+            e.extractor.result = result;
+            QSignalSpy toast(&e.c, &AppController::toast);
+            QVERIFY(e.c.addReadLater(link));
+            QTRY_COMPARE(toast.count(), 1);
+            QCOMPARE(toast[0][0].toString(), message);
+            const auto rows = e.store.articles({ViewKind::Feed, feed});
+            QCOMPARE(rows.size(), 1);
+            QCOMPARE(rows[0].title, result.title);
+        };
+        const auto text = [&] { return e.store.article(e.store.articles({ViewKind::Feed, feed})[0].id)->readerHtml; };
+        save(quiet, "Saved link only: this video has no description");
+        QVERIFY(text().isEmpty());
+        save(described, "Saved to Read Later");
+        save(quiet, "Saved to Read Later (kept the earlier copy: this video has no description)");
+        QCOMPARE(text(), videoText("Description"));
+
+        // A request that began before the description arrived does not undo it.
+        const qint64 id = e.store.saveReadLater(feed, "https://youtu.be/bbbbbbbbbbb", 1);
+        e.extractor.result = quiet;
+        bool answered = false;
+        e.c.extractArticle(id, [&](Result<Unit> r) { answered = !r.ok; });
+        e.store.setReadLaterContent(id, "Described", {}, videoText("Description"));
+        QTRY_VERIFY(answered);
+        QCOMPARE(e.store.article(id)->readerHtml, videoText("Description"));
+    }
     void articleHtmlBaseUrlOnlyForWebLinks() {
         Env e;
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
@@ -6684,6 +6783,19 @@ private slots:
         });
         QCOMPARE(fetched, 1);
         QVERIFY(server.writes.isEmpty());
+        // Not for a video: the server would keep whatever its page says, even a cookie notice.
+        ArticleRecord video;
+        video.feedId = e.store.article(id)->feedId; video.remoteId = video.guid = "99"; video.title = "v"; video.url = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+        const auto videoId = e.store.insertRemoteArticle(video);
+        const auto sent = server.requests.size();
+        const int extracted = e.extractor.calls;
+        const auto usual = std::exchange(e.extractor.result.contentHtml, videoText("From YouTube"));
+        e.c.requestReader(itemKey(videoId));
+        QTRY_COMPARE(ready.size(), 2);
+        QCOMPARE(e.store.article(videoId)->readerHtml, videoText("From YouTube"));
+        e.extractor.result.contentHtml = usual;
+        QCOMPARE(e.extractor.calls, extracted + 1);
+        QCOMPARE(server.requests.size(), sent);
         // When both fail, the local extractor's reason is shown.
         const auto other = e.store.articleByRemoteId(a.id, "22")->id;
         server.fullTextStatus = 500;

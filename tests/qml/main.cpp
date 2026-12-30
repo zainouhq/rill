@@ -675,6 +675,17 @@ public:
         return QStringLiteral("http://127.0.0.1:%1").arg(m_hints.serverPort());
     }
     Q_INVOKABLE bool hintConnected() const { return m_hints.hasPendingConnections(); }
+    // Sends every request for YouTube's player here instead. Nothing answers, so none leaves this computer.
+    // Chromium reads the flags once, before the first page.
+    void catchPlayer() {
+        m_player.listen(QHostAddress::LocalHost, 0);
+        connect(&m_player, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket* s = m_player.nextPendingConnection()) { ++m_playerRequests; s->abort(); s->deleteLater(); }
+        });
+        const auto rule = "MAP www.youtube-nocookie.com 127.0.0.1:" + QByteArray::number(m_player.serverPort());
+        qputenv("QTWEBENGINE_CHROMIUM_FLAGS", qgetenv("QTWEBENGINE_CHROMIUM_FLAGS") + " \"--host-resolver-rules=" + rule + '"');
+    }
+    Q_INVOKABLE int playerRequests() const { return m_playerRequests; }
     Q_INVOKABLE QStringList imageRequests() const { return m_images; }
     // Image requests still count, but the connection drops without an answer: no network.
     Q_INVOKABLE void setImagesOffline(bool offline) { m_imagesOffline = offline; }
@@ -809,7 +820,8 @@ private:
     std::unique_ptr<FakeWebDav> m_dav;
     qint64 m_wall = 0;
     std::unique_ptr<rill::Peer> m_other;
-    QTcpServer m_server, m_hints;
+    QTcpServer m_server, m_hints, m_player;
+    int m_playerRequests = 0;
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
     QStringList m_agents, m_images;
@@ -869,6 +881,7 @@ int main(int argc, char** argv) {
     const qint64 localAccountId = store.accountByKind("local")->id;
     TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"), reader);
     testSeed.setController(&controller);
+    testSeed.catchPlayer();
     if (app.arguments().mid(1) == QStringList{"--serve-desktop-feed"}) {
         const auto feed = testSeed.desktopFeed().value("feed").toString();
         if (feed.isEmpty()) return 2;
