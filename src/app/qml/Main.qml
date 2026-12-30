@@ -397,6 +397,7 @@ ApplicationWindow {
             id: articleView
             toolbarHost: Style.desktop.macOS ? macToolbar.articleHost : null
             screenHost: win.header.parent
+            fullScreenAllowed: !win.modal && !win.menuOpen
             enabled: panes.exposed.includes(3)
             x: articlePlace.x; width: articlePlace.width
             height: parent.height - (footer.fullWidth ? 0 : footer.height)

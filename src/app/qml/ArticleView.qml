@@ -45,12 +45,22 @@ Rectangle {
     // place of the old one, which would play until the new page arrived if it were only told to load again.
     readonly property string stopVideo: "document.querySelectorAll('.rill-body > iframe.rill-player').forEach(f => f.replaceWith(f.cloneNode()))"
     // The player can fill the screen: the web view then covers the window, which Main.qml makes full screen.
+    // Nothing else in the article may, such as a video of the feed's own.
     property Item screenHost: null           // an item as large as the window
-    readonly property bool fullScreen: web.isFullScreen
+    property bool fullScreenAllowed: true
+    property string playerOrigin: "https://www.youtube-nocookie.com"     // writable only as a test seam
+    property bool refusesFullScreen: false
+    readonly property bool fullScreen: web.isFullScreen && !refusesFullScreen
     property var windowedPlace: null         // where the reader was: Chromium goes to the top for full screen
     onFullScreenChanged: {
         web.forceActiveFocus()               // moving the view there and back takes the focus from it
-        if (!fullScreen && windowedPlace && shownDocument !== "" && !rendererStopped) render(imagesOnce, windowedPlace, true)
+        returnToPlace()
+    }
+    function returnToPlace() {
+        if (fullScreen || !windowedPlace || !documentShown || rendererStopped) return
+        const place = windowedPlace
+        windowedPlace = null
+        render(imagesOnce, place, true)
     }
     function leaveFullScreen() { if (web.isFullScreen) web.fullScreenCancelled() }
     onAutomaticImagesChanged: if (displayedContent) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
@@ -229,7 +239,7 @@ Rectangle {
         // to the latest settings from the place it was brought back to.
         if (settling && settle.running) { restyleQueued = true; return }
         // A video goes on only in the document it plays in (see render).
-        if (hasVideo && (automaticImages || imagesOnce) && shownDocument !== "") keepPlace(function(p) { pane.render(pane.imagesOnce, p, true) })
+        if (hasVideo && (automaticImages || imagesOnce) && documentShown) keepPlace(function(p) { pane.render(pane.imagesOnce, p, true) })
         else crossFade(true)
     }
     // Re-rendering the same article (a restyle, T, Reader ready, an image setting or grant) keeps
@@ -269,7 +279,7 @@ Rectangle {
     // is narrower than the chosen measure. Apply this before restoring scroll.
     readonly property bool macColumn: Style.desktop.macOS && App.settings.readingMeasure > 0
     readonly property string fitColumn: macColumn
-        ? "document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
+        ? "window.rillOwnWidth??=[document.body.style.maxWidth,document.body.style.marginInline];document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
     onFitColumnChanged: Qt.callLater(measureColumn)
     // The CSS width limit the web view was last sized for (see fitSurface). Until a document
     // needs a surface of its own, the web view is as wide as the pane.
@@ -376,6 +386,7 @@ Rectangle {
         if (bounds) {
             loadFailed = false
             shownDocument = String(s.document)
+            documentShown = true
             updateColumn(s.id, shownDocument, bounds)
             placeHighlights()
         }
@@ -505,18 +516,19 @@ Rectangle {
         + "fill(getComputedStyle(body).backgroundColor)}"
         + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
         + "console.log(key,...pixel())})"
-    // The shown page without its styles, which are all that most of the reading settings and the theme change.
-    property string renderedPage: ""
-    // With `restyle`, a page that differs from the shown one only in its styles gets them without being loaded again.
+    property bool documentShown: false       // the last loaded document has settled, whatever restyled it since
+    property var loaded: ({})                // what that document was made of, apart from its styles
+    // With `restyle`, a document that only needs other styles gets them without being loaded again.
     function render(once = false, position = null, restyle = false) {
         if (!profileReady) return
-        const inPlace = restyle && shownDocument !== "" && !loadFailed && !rendererStopped
+        const inPlace = restyle && documentShown && !loadFailed && !rendererStopped && loaded.content === displayedContent
+                        && loaded.text === textKey && loaded.images === automaticImages && loaded.once === once
         ++renderGeneration
         transitioning = false
         positionTimeout.stop()
         imagesOnce = once
         const html = displayedContent ? App.renderArticle(displayedContent, once) : ""
-        shownCopies = displayedContent ? App.renderedCopies() : []
+        if (!inPlace) shownCopies = displayedContent ? App.renderedCopies() : []
         imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies, hasVideo)
         renderedKey = renderKey
         restyleQueued = false
@@ -526,17 +538,20 @@ Rectangle {
         settling = displayedContent ? { id: articleId, document: renderGeneration, position: articleId > 0 ? position : null,
                                         shot: snapshot.opacity > 0 ? snapshotId : -1, ticks: 0 } : null
         if (settling) settle.restart(); else { settle.stop(); snapshotFade.restart() }
-        const page = html.replace("<head>", "<head>" + growingPage), end = page.indexOf("</head>"), styles = []
-        const before = renderedPage
-        renderedPage = hasVideo ? page.slice(0, end).replace(/<style>([^]*?)<\/style>/g, (match, css) => { styles.push(css); return "" }) + page.slice(end) : ""
-        if (inPlace && renderedPage !== "" && renderedPage === before) {
+        const page = html.replace("<head>", "<head>" + growingPage)
+        if (inPlace) {
+            const styles = []
+            page.slice(0, page.indexOf("</head>")).replace(/<style>([^]*?)<\/style>/g, (match, css) => { styles.push(css); return "" })
             // Without the width that fitColumn gave the body, as in a new document.
             web.runJavaScript("((d, css) => { document.querySelector('head meta[name=\"rill-document\"]').content = d;"
                 + "document.head.querySelectorAll('style').forEach((s, i) => { s.textContent = css[i] });"
-                + "document.body.style.maxWidth = document.body.style.marginInline = '' })(" + renderGeneration + "," + JSON.stringify(styles) + ")",
-                WebEngineScript.ApplicationWorld)
+                + "if (window.rillOwnWidth) [document.body.style.maxWidth, document.body.style.marginInline] = window.rillOwnWidth })("
+                + renderGeneration + "," + JSON.stringify(styles) + ")", WebEngineScript.ApplicationWorld)
             return
         }
+        loaded = { content: displayedContent, text: textKey, images: automaticImages, once: once }
+        documentShown = false
+        windowedPlace = null
         leaveFullScreen()
         if (!displayedContent) { web.loadHtml("", ""); return }
         // The rill-document mark tells settle which render's document is shown: until Chromium has
@@ -551,9 +566,11 @@ Rectangle {
     // reload and a settings change arriving together into one render.
     property int themeGeneration: 0
     property string renderedKey: ""
+    // What changes the text or its images. The rest is styles alone.
+    readonly property string textKey: [App.settings.bionic,
+                                       savedAccount ? [App.settings.offlineImages, App.offlineImages ? App.offlineImages.generation : 0].join(",") : ""].join("|")
     readonly property string renderKey: [themeGeneration, App.settings.readingStyle, App.settings.readingFont, App.settings.readingFontSize, App.settings.readingLineHeight,
-                                         App.settings.readingMeasure, App.settings.bionic,
-                                         savedAccount ? [App.settings.offlineImages, App.offlineImages ? App.offlineImages.generation : 0].join(",") : ""].join("|")
+                                         App.settings.readingMeasure, textKey].join("|")
     onRenderKeyChanged: Qt.callLater(pane.rerender)
     Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 
@@ -878,12 +895,21 @@ Rectangle {
             settings.showScrollBars: false
             settings.fullScreenSupportEnabled: pane.hasVideo
             onFullScreenRequested: function(request) {
-                if (request.toggleOn && !pane.hasVideo) { request.reject(); return }
-                if (request.toggleOn) {
-                    pane.windowedPlace = null
-                    runJavaScript(pane.readingPosition, WebEngineScript.ApplicationWorld, function(place) { pane.windowedPlace = place || null })
-                }
+                if (!request.toggleOn) { request.accept(); return }
+                const id = pane.articleId
+                pane.windowedPlace = null
+                runJavaScript(pane.readingPosition, WebEngineScript.ApplicationWorld, function(place) {
+                    if (id !== pane.articleId || !pane.documentShown) return
+                    pane.windowedPlace = place || null
+                    pane.returnToPlace()                     // it may be over already
+                })
+                // After reject() Chromium would never ask again. So one that is refused is over at once instead.
+                pane.refusesFullScreen = !pane.hasVideo || !pane.fullScreenAllowed || !pane.documentShown || pane.awayFromArticle
+                                         || String(request.origin).replace(/\/$/, "") !== pane.playerOrigin
                 request.accept()
+                if (!pane.refusesFullScreen) return
+                fullScreenCancelled()
+                pane.refusesFullScreen = false
             }
             // A pane animation can still resize a hidden or closing window.
             // Measure again on return, including when a Website closes.

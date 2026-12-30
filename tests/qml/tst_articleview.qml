@@ -79,6 +79,8 @@ Item {
             view.articleId = 0
             while (TestSeed.releaseReader(false, "")) {}
             App.settings.remoteImages = true
+            view.playerOrigin = "https://www.youtube-nocookie.com"
+            view.fullScreenAllowed = true
             web().settings.javascriptCanOpenWindows = false
             if (fixtureFeed > 0) { TestSeed.removeFeed(fixtureFeed); fixtureFeed = 0 }
             App.settings.resetReadingTypography()
@@ -1226,8 +1228,54 @@ Item {
                 TestSeed.setTheme(true, 12)
             }
         }
+        // A saved video's image gets its stored copy at some point, which must not start the player again.
+        function test_youtubePlayerSurvivesNewImageCopy() {
+            const image = TestSeed.servePage("Image").replace(/\/page\d+$/, "/images/video/plain")
+            App.settings.offlineImages = true
+            const id = TestSeed.savePage("https://youtu.be/ccccccccccc", '<p>Saved text</p><img alt="Lake" src="' + image + '">')
+            try {
+                open(id)
+                compare(appJs("document.images[0].src"), image)
+                appJs("(() => { window.playing = document.querySelector('iframe').contentWindow })()")
+                tryVerify(() => TestSeed.offlineDownloads() === 0 && TestSeed.offlineImageUrl(image) !== "", 5000)
+                verify(TestSeed.setTheme(false, 12))
+                tryVerify(() => view.renderedKey === view.renderKey && !view.settling)
+                compare(appJs("window.playing !== undefined && playing === document.querySelector('iframe').contentWindow"), true)
+                compare(appJs("document.images[0].naturalWidth"), 1)
+                expectLoad(() => { App.settings.offlineImages = false })
+            } finally {
+                App.settings.offlineImages = false
+                view.articleId = 0
+                TestSeed.setTheme(true, 12)
+                TestSeed.removeArticle(id)
+            }
+        }
+        // The feed can style the body, which a new document would show again too.
+        function test_restyleKeepsBodyStyle() {
+            open(fixture("Video", '<body style="max-width: 390px; margin-inline: auto"><p>Text</p>', "https://youtu.be/aaaaaaaaaaa"))
+            const width = () => appJs("document.body.style.maxWidth")
+            const settled = () => tryVerify(() => view.renderedKey === view.renderKey && !view.settling)
+            const own = width()
+            try {
+                verify(TestSeed.setTheme(false, 12))
+                settled()
+                compare(width(), own)
+                root.macReader = true
+                App.settings.readingMeasure = 60
+                settled()
+                verify(width() !== own)
+                App.settings.readingMeasure = -1
+                settled()
+                compare(width(), own)
+                compare(own, "390px")
+            } finally {
+                view.articleId = 0
+                TestSeed.setTheme(true, 12)
+            }
+        }
         function test_youtubePlayerFullScreen() {
             view.browserLoads = false
+            view.playerOrigin = ""             // the article's own page asks here, as no player answers
             const id = fixture("Video", "<p>Some text.</p>".repeat(80), "https://youtu.be/aaaaaaaaaaa")
             const enter = () => {
                 mouseClick(web(), 5, web().height - 5)              // Chromium wants a press first
@@ -1268,6 +1316,40 @@ Item {
             wait(300)
             view.fullScreenChanged.disconnect(hasty)
             left()
+            tryVerify(() => Math.abs(appJs("scrollY") - 100) <= 1)
+            // Put away while a new theme settles.
+            enter()
+            const settling = () => { if (view.shownDocument === "") view.leaveFullScreen() }
+            view.settlingChanged.connect(settling)
+            verify(TestSeed.setTheme(false, 12))
+            left()
+            view.settlingChanged.disconnect(settling)
+            verify(TestSeed.setTheme(true, 12))
+            tryVerify(() => !view.settling && view.renderedKey === view.renderKey)
+            tryVerify(() => Math.abs(appJs("scrollY") - 100) <= 1)
+            compare(appJs("playing === document.querySelector('iframe').contentWindow"), true)
+
+            // Neither the feed's own video nor a pane that something covers fills the screen.
+            const refused = () => {
+                mouseClick(web(), 5, web().height - 5)
+                tryVerify(() => appJs("navigator.userActivation.isActive"))
+                appJs("document.querySelector('iframe').requestFullscreen(); 1")
+                wait(300)
+                verify(!view.fullScreen)
+                tryVerify(() => appJs("document.fullscreenElement === null"))
+                tryVerify(() => !view.settling && Math.abs(appJs("scrollY") - 100) <= 1)
+            }
+            const changes = []
+            const note = () => changes.push(view.fullScreen)
+            view.fullScreenChanged.connect(note)
+            view.fullScreenAllowed = false
+            refused()
+            view.fullScreenAllowed = true
+            view.playerOrigin = "https://www.youtube-nocookie.com"
+            refused()
+            compare(changes, [])
+            view.fullScreenChanged.disconnect(note)
+            view.playerOrigin = ""
             enter()
             verify(view.openBrowser())
             view.closeBrowser()
@@ -1275,7 +1357,7 @@ Item {
             enter()
             open(fixture("Story", "<p>Text</p>", "https://example.test/story"))
             left()
-            // Only a video has something to show there.
+            // Only the player has something to show there.
             compare(appJs("document.fullscreenEnabled"), false)
         }
         function test_youtubePlayerWaitsForPermission() {

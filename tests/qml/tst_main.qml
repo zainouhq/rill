@@ -57,6 +57,7 @@ TestCase {
     function test_videoFullScreen(data) {
         const id = TestSeed.addArticle("Video", "<p>Description</p>", "https://youtu.be/aaaaaaaaaaa")
         const win = makeWin(data.width, true), view = win.parts.view
+        view.playerOrigin = ""                 // the article's own page asks here, as no player answers
         try {
             activate(win)
             win.visibility = data.before
@@ -106,6 +107,17 @@ TestCase {
             verify(win.modal && win.typing)
             keyClick(Qt.Key_Escape)
             // The closing backdrop still takes clicks until its fade ends.
+            tryVerify(() => { mouseClick(web, 40, web.height - 5); return web.activeFocus })
+
+            // The page can ask just before the dialog shows.
+            mouseClick(web, 40, web.height - 5)
+            tryVerify(() => js("navigator.userActivation.isActive"))
+            web.runJavaScript("document.querySelector('iframe').requestFullscreen(); 1", WebEngineScript.ApplicationWorld)
+            keyClick(Qt.Key_N, Qt.ControlModifier)
+            wait(500)
+            verify(!view.fullScreen && win.modal && win.typing)
+            compare(win.visibility, data.before)
+            keyClick(Qt.Key_Escape)
             tryVerify(() => { mouseClick(web, 40, web.height - 5); return web.activeFocus })
 
             enter()
