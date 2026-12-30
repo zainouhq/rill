@@ -46,7 +46,7 @@ Item {
             banner = createTemporaryObject(bannerComponent, root)
             banner.updates = updates
         }
-        function cleanup() { readers.closeAll(); page.updates = null; page.close(); tryVerify(() => !page.visible) }
+        function cleanup() { App.whatsNew.seen(); readers.closeAll(); page.updates = null; page.close(); tryVerify(() => !page.visible) }
         function act() {
             tryCompare(banner, "y", 0)
             mouseClick(banner, banner.width - 44 - 8, 18)
@@ -109,6 +109,54 @@ Item {
             compare(whatsNew.sinceUpdate, [])
             updates.become("current")
             verify(!after.shown)
+        }
+        // The list from C++ empties as soon as it was seen.
+        function test_changesSinceTheUpdateReachTheDialog() {
+            TestSeed.updateFrom("0.1.4")
+            const count = App.whatsNew.sinceUpdate.length
+            verify(count >= 3 && count < App.whatsNew.all.length)
+            const win = readers.create(1000, 700, true)
+            readers.activate(win)
+            const after = findChild(win.contentItem, "updateBanner"), dialog = findChild(win.contentItem, "whatsNew")
+            tryCompare(after, "y", 0)
+            mouseClick(findChild(after, "bannerAction"))
+            verify(dialog.open)
+            compare(dialog.changes.length, count)
+            verify(findChild(dialog, "changesText").text.length > 0)
+            verify(!after.shown)
+            dialog.close()
+        }
+        function test_aHeldButtonDoesNotDoSomethingNew_data() { return [{ tag: "mouse", keys: false }, { tag: "Space", keys: true }] }
+        function test_aHeldButtonDoesNotDoSomethingNew(data) {
+            const whatsNew = createTemporaryObject(changesComponent, root, { sinceUpdate: changes("1.0.0") })
+            const after = createTemporaryObject(bannerComponent, root, { updates, whatsNew })
+            const button = findChild(after, "bannerAction")
+            tryCompare(after, "y", 0)
+            button.forceActiveFocus()
+            if (data.keys) keyPress(Qt.Key_Space); else mousePress(button)
+            updates.become("ready", "1.0.1")
+            if (data.keys) keyRelease(Qt.Key_Space); else mouseRelease(button)
+            compare(updates.calls, [])
+            // The same news again does not get in the way.
+            if (data.keys) keyPress(Qt.Key_Space); else mousePress(button)
+            updates.become("checking", "1.0.1")
+            updates.become("ready", "1.0.1")
+            if (data.keys) keyRelease(Qt.Key_Space); else mouseRelease(button)
+            compare(updates.calls, ["restart"])
+        }
+        function test_aButtonThatGoesLeavesItsFocus() {
+            updates.notes = changes("1.0.1")
+            updates.become("ready", "1.0.1")
+            tryCompare(banner, "y", 0)
+            const more = findChild(banner, "bannerMore"), action = findChild(banner, "bannerAction")
+            const stops = Style.tabStops(banner), dismiss = stops[stops.length - 1]
+            more.forceActiveFocus()
+            updates.notes = []
+            updates.become("ready", "1.0.2")
+            verify(!more.activeFocus && dismiss.activeFocus)
+            action.forceActiveFocus()
+            updates.restart()
+            verify(!action.activeFocus && dismiss.activeFocus)
         }
         function test_changesWithTheKeys() {
             const win = readers.create(480, 400, true)

@@ -111,20 +111,23 @@ void Updater::check(bool asked) {
 void Updater::readNotes(const QString& version) {
     const QString name = QStringLiteral("CHANGELOG.md");
     const QByteArray expected = checksum(name);
+    const auto fits = [expected](const QByteArray& notes) { return QCryptographicHash::hash(notes, QCryptographicHash::Sha256).toHex() == expected; };
+    if (m_notes.contains(version) && fits(m_notes.value(version))) return found(version);
+    m_notes.remove(version);
     if (expected.isEmpty()) return found(version);
-    read('v' + version + '/' + name, MostNotes, [this, version, expected](const QByteArray& notes, const QUrl&) {
-        if (QCryptographicHash::hash(notes, QCryptographicHash::Sha256).toHex() == expected) m_notes = QString::fromUtf8(notes);
+    QNetworkReply* reply = read('v' + version + '/' + name, MostNotes, [this, version, fits](const QByteArray& notes, const QUrl&) {
+        if (fits(notes)) m_notes.insert(version, notes);
         else qCInfo(lcUpdate).noquote() << "The changes in Rill" << version << "are damaged";
         found(version);
     }, [this, version] {
         if (!m_asked && !m_settings.automaticUpdates()) return offline();     // switched off meanwhile
         found(version);
     });
+    QTimer::singleShot(m_notesTimeout, reply, &QNetworkReply::abort);
 }
 
 QVariantList Updater::notes() const {
-    // They may be of another version, if a later one failed or has none.
-    const QVariantList changes = WhatsNew::between(m_notes, m_installed, m_version);
+    const QVariantList changes = WhatsNew::between(QString::fromUtf8(m_notes.value(m_version)), m_installed, m_version);
     const bool fit = !changes.isEmpty() && changes.first().toMap().value(QStringLiteral("version")) == m_version;
     return fit ? changes : QVariantList();
 }
@@ -244,13 +247,14 @@ void Updater::read(const QString& path, std::function<void(QByteArray, QUrl)> do
     read(path, MostText, std::move(done), [this] { offline(); });
 }
 
-void Updater::read(const QString& path, qint64 most, std::function<void(QByteArray, QUrl)> done, std::function<void()> failed) {
+QNetworkReply* Updater::read(const QString& path, qint64 most, std::function<void(QByteArray, QUrl)> done, std::function<void()> failed) {
     QNetworkReply* reply = get(path);
     connect(reply, &QNetworkReply::downloadProgress, this, [reply, most](qint64 received) { if (received > most) reply->abort(); });
     connect(reply, &QNetworkReply::finished, this, [reply, most, done = std::move(done), failed = std::move(failed)] {
         if (reply->error() != QNetworkReply::NoError || reply->bytesAvailable() > most) return failed();
         done(reply->readAll(), reply->url());
     });
+    return reply;
 }
 
 void Updater::run(std::function<QString()> work, std::function<void(QString)> done) {

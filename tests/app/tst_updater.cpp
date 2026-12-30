@@ -131,11 +131,11 @@ private slots:
         QTRY_COMPARE(updater->state(), Updater::Ready);
         QCOMPARE(notes(), QStringList({"1.0.2", "1.0.1"}));
         // A later version that fails leaves the ready one with its own changes.
-        release("1.0.3", false, changelog({"1.0.3", "1.0.2", "1.0.1", "1.0.0"}));
+        release("1.0.3", false, changelog({"1.0.3"}));
         installer->broken = true;
         updater->check();
         QTRY_COMPARE(updater->state(), Updater::Available);
-        QCOMPARE(notes(), QStringList({"1.0.3", "1.0.2", "1.0.1"}));
+        QCOMPARE(notes(), QStringList({"1.0.3"}));
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Cannot install Rill 1.0.3"));
         updater->install();
         QTRY_VERIFY(installer->calls.last().startsWith("full 1.0.3"));
@@ -148,6 +148,36 @@ private slots:
         updater->check();
         QTRY_COMPARE(updater->version(), "1.0.4");
         updater->install();
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        QCOMPARE(notes(), QStringList());
+    }
+    void asksForTheSameChangesOnce() {
+        settings->setAutomaticUpdates(false);
+        release("1.0.1", true, changelog({"1.0.1"}));
+        const auto checkAgain = [this] {
+            server->requests.clear();
+            updater->check();
+            QTRY_COMPARE(updater->state(), Updater::Available);
+        };
+        checkAgain();
+        QVERIFY(paths().contains("/v1.0.1/CHANGELOG.md"));
+        checkAgain();
+        QVERIFY(!paths().contains("/v1.0.1/CHANGELOG.md"));
+        QCOMPARE(notes(), QStringList{"1.0.1"});
+        release("1.0.1");                                   // now without them
+        checkAgain();
+        QCOMPARE(notes(), QStringList());
+    }
+    void slowChangesDoNotHoldUpTheUpdate() {
+        release("1.0.1", true, changelog({"1.0.1"}));
+        server->route("/v1.0.1/CHANGELOG.md", [](const auto&) {
+            FakeHttpServer::Response endless;
+            endless.body = "x";
+            endless.streamIntervalMs = 10;
+            return endless;
+        });
+        updater->setNotesTimeout(200);
+        updater->start(0);
         QTRY_COMPARE(updater->state(), Updater::Ready);
         QCOMPARE(notes(), QStringList());
     }

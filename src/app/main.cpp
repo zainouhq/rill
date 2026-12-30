@@ -341,7 +341,7 @@ int main(int argc, char* argv[]) {
     }
 #endif
 
-    if (!preview) controller.whatsNew()->start(settings, !controller.showWelcome());
+    if (!preview) controller.whatsNew()->start(settings);
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

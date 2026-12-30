@@ -1,6 +1,7 @@
 #pragma once
 #include "Installer.h"
 #include <QFuture>
+#include <QHash>
 #include <QLockFile>
 #include <QNetworkReply>
 #include <QObject>
@@ -43,6 +44,7 @@ public:
     bool restarting() const { return m_restarting; }
 
     void start(int firstMs = 10000);
+    void setNotesTimeout(int ms) { m_notesTimeout = ms; }
     // A restart waits while this is true. Call resume() when it may have changed.
     void setBusy(std::function<bool()> busy) { m_busy = std::move(busy); }
     void resume();
@@ -62,7 +64,7 @@ private:
     void tick();
     QNetworkReply* get(const QString& path);
     // Calls `done` with the body and the address after redirects, or `failed`.
-    void read(const QString& path, qint64 most, std::function<void(QByteArray, QUrl)> done, std::function<void()> failed);
+    QNetworkReply* read(const QString& path, qint64 most, std::function<void(QByteArray, QUrl)> done, std::function<void()> failed);
     void read(const QString& path, std::function<void(QByteArray, QUrl)> done);
     void readNotes(const QString& version);
     void found(const QString& version);
@@ -93,7 +95,8 @@ private:
     QString m_version;
     QString m_ready;                          // stays while a check or a newer download runs
     QByteArray m_checksums;
-    QString m_notes;                          // the changelog of the newest version that had one
+    QHash<QString, QByteArray> m_notes;       // the changelog in the release of each version
+    int m_notesTimeout = 30000;               // for all of it, so that a slow one does not hold up the update
     bool m_asked = false;                     // the user waits for this check
     bool m_wanted = false;                    // the user chose m_ready, so it counts without automatic updates too
     bool m_restarting = false, m_reopening = false;

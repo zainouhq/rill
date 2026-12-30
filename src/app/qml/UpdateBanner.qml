@@ -23,7 +23,7 @@ Banner {
             else hide()
             return
         }
-        notes = updates.notes
+        notes = [...updates.notes]                                 // a list from C++ would follow the property
         const more = notes.length ? "What's new" : ""
         if (updates.restarting) show("Rill restarts when the feeds are up to date", "")
         else if (offer === "restart") show(name + " is ready", "Restart to update", more)
@@ -43,7 +43,7 @@ Banner {
     onActionTriggered: {
         if (offer === "restart") updates.restart()
         else if (offer === "install") updates.install()
-        else if (offer === "changes") { const changes = whatsNew.sinceUpdate; hide(); dismiss(); changesRequested(changes) }
+        else if (offer === "changes") { const changes = [...whatsNew.sinceUpdate]; hide(); dismiss(); changesRequested(changes) }
         else { updates.openDownloads(); hide(); dismiss() }
     }
     Connections { target: banner.updates; function onChanged() { banner.refresh() } }

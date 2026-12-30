@@ -41,12 +41,16 @@ QVariantList WhatsNew::between(const QString& changelog, const QString& after, c
     return found;
 }
 
-void WhatsNew::start(Settings& settings, bool usedBefore) {
+void WhatsNew::newLibrary(Settings& settings) const {
+    if (settings.lastVersion().isEmpty()) settings.setLastVersion(m_version);
+}
+
+void WhatsNew::start(Settings& settings) {
     const QString last = settings.lastVersion();
     if (last == m_version) return;
     settings.setLastVersion(m_version);
     if (!QVersionNumber::fromString(last).isNull()) m_sinceUpdate = between(m_changelog, last, m_version);
-    else if (usedBefore) {
+    else {
         // Which version was there before is not known.
         const QVariantList changes = all();
         if (!changes.isEmpty() && changes.first().toMap().value(QStringLiteral("version")) == m_version)

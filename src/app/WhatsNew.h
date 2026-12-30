@@ -23,9 +23,10 @@ public:
     QVariantList all() const { return between(m_changelog, {}, m_version); }
     QVariantList sinceUpdate() const { return m_sinceUpdate; }
 
-    // Notes that this version runs. `usedBefore` tells an update from a first installation if no version is noted yet,
-    // because 0.1.7 and older noted none.
-    void start(Settings& settings, bool usedBefore);
+    // For a library that did not exist before. Without a version noted yet, this is a first installation and no update.
+    void newLibrary(Settings& settings) const;
+    // The window of this version runs. If none is noted yet, it was 0.1.7 or older before.
+    void start(Settings& settings);
     Q_INVOKABLE void seen();
     // Of a link in the changes, which may name a file of the project.
     Q_INVOKABLE QString address(const QString& link) const;

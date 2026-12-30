@@ -398,6 +398,11 @@ public:
     }
     // As a command-line "rill open" request does in the window.
     void setController(TestController* controller) { m_controller = controller; }
+    // App.whatsNew as in the first start after an update from `version`.
+    Q_INVOKABLE void updateFrom(const QString& version) {
+        m_controller->settings()->setLastVersion(version);
+        m_controller->whatsNew()->start(*m_controller->settings());
+    }
     Q_INVOKABLE QStringList takeCopies() { return std::exchange(m_controller->copies, {}); }
     Q_INVOKABLE bool openArticle(qint64 id, qint64 accountId = 0) { return m_controller && m_controller->openArticle(id, accountId).ok; }
 

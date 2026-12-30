@@ -44,10 +44,11 @@ class TestWhatsNew : public QObject {
     QString path;
 
     // The changes that a start of `version` offers. Each start reads the settings from the file.
-    QStringList start(const QString& version, bool usedBefore = true) {
+    QStringList start(const QString& version, bool newLibrary = false) {
         Settings settings(path);
         WhatsNew whatsNew(Changelog, version);
-        whatsNew.start(settings, usedBefore);
+        if (newLibrary) whatsNew.newLibrary(settings);
+        whatsNew.start(settings);
         return versions(whatsNew.sinceUpdate());
     }
 
@@ -79,19 +80,22 @@ private slots:
         QVERIFY(whatsNew.sinceUpdate().isEmpty());
     }
     void offersTheChangesOnceAfterAnUpdate() {
-        QCOMPARE(start("0.8.0", false), QStringList());
+        QCOMPARE(start("0.8.0", true), QStringList());
         QCOMPARE(start("0.8.0"), QStringList());
         QCOMPARE(start("0.10.0"), QStringList({"0.10.0", "0.9.0"}));
         QCOMPARE(start("0.10.0"), QStringList());
     }
     void anOlderVersionIsNoUpdate() {
-        QCOMPARE(start("0.10.0", false), QStringList());
+        QCOMPARE(start("0.10.0", true), QStringList());
         QCOMPARE(start("0.8.0"), QStringList());
         QCOMPARE(start("0.9.0"), QStringList({"0.9.0"}));
     }
     void aFirstInstallationIsNoUpdate() {
-        QCOMPARE(start("0.10.0", false), QStringList());
+        QCOMPARE(start("0.10.0", true), QStringList());
         QCOMPARE(start("0.10.0"), QStringList());
+        // Another library changes nothing about an update.
+        Settings(path).setLastVersion("0.8.0");
+        QCOMPARE(start("0.10.0", true), QStringList({"0.10.0", "0.9.0"}));
     }
     // From 0.1.7 or older, or with a file edited by hand.
     void anUnknownVersionBeforeOffersOnlyThisOne() {
@@ -105,7 +109,7 @@ private slots:
         Settings settings(path);
         WhatsNew whatsNew(Changelog, "0.10.0");
         QSignalSpy changed(&whatsNew, &WhatsNew::sinceUpdateChanged);
-        whatsNew.start(settings, true);
+        whatsNew.start(settings);
         QCOMPARE(changed.size(), 1);
         whatsNew.seen();
         whatsNew.seen();

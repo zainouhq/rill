@@ -12,8 +12,15 @@ Rectangle {
     signal actionTriggered()
     signal moreTriggered()
     signal dismissed()                           // by the reader, not by hide()
-    function show(message, action, more = "") { text = message; actionLabel = action; moreLabel = more; shown = true }
-    function hide() { shown = false }
+    function show(message, action, more = "") {
+        if (!shown || message !== text || action !== actionLabel || more !== moreLabel) cancelPresses()
+        const focused = [moreButton, actionButton].find(button => button.activeFocus)
+        text = message; actionLabel = action; moreLabel = more; shown = true
+        if (focused && !focused.glyph) dismissButton.forceActiveFocus(Qt.TabFocusReason)
+    }
+    function hide() { cancelPresses(); shown = false }
+    // A button held while the message changes must not do what it means now.
+    function cancelPresses() { for (const button of [moreButton, actionButton, dismissButton]) ++button.targetGeneration }
     anchors { left: parent.left; right: parent.right }
     height: 36
     y: shown ? 0 : -height
@@ -28,7 +35,7 @@ Rectangle {
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: icon.color }
     Icon { id: icon; x: 16; anchors.verticalCenter: parent.verticalCenter; source: banner.warning ? Icons.warning : Icons.refresh; color: banner.warning ? Theme.red : Theme.accent }
     Text {
-        anchors { left: icon.right; leftMargin: 8; right: more.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+        anchors { left: icon.right; leftMargin: 8; right: moreButton.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
         elide: Text.ElideRight; text: banner.text; textFormat: Text.PlainText
         color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
     }
@@ -41,7 +48,7 @@ Rectangle {
         font.pixelSize: Style.px(12)
         Rectangle { anchors.fill: parent; z: -1; color: Theme.foreground; opacity: Style.fillHover }
     }
-    Action { id: more; objectName: "bannerMore"; anchors { right: action.left; rightMargin: visible ? 8 : 0 } glyph: banner.moreLabel; onClicked: banner.moreTriggered() }
-    Action { id: action; objectName: "bannerAction"; anchors { right: parent.right; rightMargin: 44 } glyph: banner.actionLabel; onClicked: banner.actionTriggered() }
-    ToolButton { anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: { banner.hide(); banner.dismissed() } }
+    Action { id: moreButton; objectName: "bannerMore"; anchors { right: actionButton.left; rightMargin: visible ? 8 : 0 } glyph: banner.moreLabel; onClicked: banner.moreTriggered() }
+    Action { id: actionButton; objectName: "bannerAction"; anchors { right: parent.right; rightMargin: 44 } glyph: banner.actionLabel; onClicked: banner.actionTriggered() }
+    ToolButton { id: dismissButton; anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: { banner.hide(); banner.dismissed() } }
 }
