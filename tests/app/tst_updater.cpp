@@ -53,10 +53,12 @@ class TestUpdater : public QObject {
     std::unique_ptr<QNetworkAccessManager> nam;
     std::unique_ptr<Updater> updater;
 
-    void release(const QString& v, bool patch = true) {
+    void release(const QString& v, bool patch = true, const QByteArray& changelog = {}) {
         QByteArray sums = sha256("all of " + v.toUtf8()) + "  Rill-" + v.toUtf8() + ".bin\n";
         if (patch) sums += sha256("a patch to " + v.toUtf8()) + "  Rill-" + v.toUtf8() + "-from-1.0.0.patch\n";
+        if (!changelog.isEmpty()) sums += sha256(changelog) + "  CHANGELOG.md\n";
         const QString base = "/v" + v + '/';
+        server->routeStatic(base + "CHANGELOG.md", 200, changelog);
         server->routeStatic("/latest/SHA256SUMS", 302, {}, {{"Location", server->baseUrl() + base + "SHA256SUMS"}});
         server->routeStatic(base + "SHA256SUMS", 200, sums);
         server->routeStatic(base + "SHA256SUMS.sig", 200, "signed " + sha256(sums));
@@ -71,6 +73,17 @@ class TestUpdater : public QObject {
     void create() {
         updater = std::make_unique<Updater>(installer, server->baseUrl(), "1.0.0", *settings, *nam);
         updater->setArguments({"--db", "/x y.db"});
+    }
+
+    static QByteArray changelog(const QStringList& versions) {
+        QByteArray all = "# Changes in Rill\n";
+        for (const QString& v : versions) all += "\n## " + v.toUtf8() + "\n\n- What " + v.toUtf8() + " brings.\n";
+        return all;
+    }
+    QStringList notes() const {
+        QStringList versions;
+        for (const QVariant& change : updater->notes()) versions << change.toMap().value("version").toString();
+        return versions;
     }
 
     static void quit() {
@@ -106,6 +119,111 @@ private slots:
         updater->start(0);
         QTest::qWait(100);
         QCOMPARE(paths(), QStringList());
+    }
+    void saysWhatIsNew() {
+        settings->setAutomaticUpdates(false);
+        release("1.0.2", true, changelog({"1.0.2", "1.0.1", "1.0.0", "0.9.0"}));
+        updater->check();
+        QTRY_COMPARE(updater->state(), Updater::Available);
+        QCOMPARE(notes(), QStringList({"1.0.2", "1.0.1"}));
+        QCOMPARE(updater->notes().first().toMap().value("text"), "- What 1.0.2 brings.");
+        updater->install();
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        QCOMPARE(notes(), QStringList({"1.0.2", "1.0.1"}));
+        // A later version that fails leaves the ready one with its own changes.
+        release("1.0.3", false, changelog({"1.0.3"}));
+        installer->broken = true;
+        updater->check();
+        QTRY_COMPARE(updater->state(), Updater::Available);
+        QCOMPARE(notes(), QStringList({"1.0.3"}));
+        QTest::ignoreMessage(QtWarningMsg, QRegularExpression("Cannot install Rill 1.0.3"));
+        updater->install();
+        QTRY_VERIFY(installer->calls.last().startsWith("full 1.0.3"));
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        QCOMPARE(updater->version(), "1.0.2");
+        QCOMPARE(notes(), QStringList({"1.0.2", "1.0.1"}));
+        // One that does not say what is new gets no part of the changes.
+        release("1.0.4");
+        installer->broken = false;
+        updater->check();
+        QTRY_COMPARE(updater->version(), "1.0.4");
+        updater->install();
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        QCOMPARE(notes(), QStringList());
+    }
+    void asksForTheSameChangesOnce() {
+        settings->setAutomaticUpdates(false);
+        release("1.0.1", true, changelog({"1.0.1"}));
+        const auto checkAgain = [this] {
+            server->requests.clear();
+            updater->check();
+            QTRY_COMPARE(updater->state(), Updater::Available);
+        };
+        checkAgain();
+        QVERIFY(paths().contains("/v1.0.1/CHANGELOG.md"));
+        checkAgain();
+        QVERIFY(!paths().contains("/v1.0.1/CHANGELOG.md"));
+        QCOMPARE(notes(), QStringList{"1.0.1"});
+        release("1.0.1");                                   // now without them
+        checkAgain();
+        QCOMPARE(notes(), QStringList());
+    }
+    void slowChangesDoNotHoldUpTheUpdate() {
+        release("1.0.1", true, changelog({"1.0.1"}));
+        server->route("/v1.0.1/CHANGELOG.md", [](const auto&) {
+            FakeHttpServer::Response endless;
+            endless.body = "x";
+            endless.streamIntervalMs = 10;
+            return endless;
+        });
+        updater->setNotesTimeout(200);
+        updater->start(0);
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        QCOMPARE(notes(), QStringList());
+    }
+    void installsWhateverIsWrongWithItsChanges_data() {
+        QTest::addColumn<int>("problem");
+        QTest::newRow("missing") << 0;
+        QTest::newRow("damaged") << 1;
+        QTest::newRow("cut off") << 2;
+        QTest::newRow("too large") << 3;
+        QTest::newRow("of another version") << 4;
+        QTest::newRow("not a changelog") << 5;
+    }
+    void installsWhateverIsWrongWithItsChanges() {
+        QFETCH(int, problem);
+        const QByteArray good = changelog({"1.0.1", "1.0.0"});
+        release("1.0.1", true, problem == 3 ? good + QByteArray(2 * 1024 * 1024, 'x') : problem == 4 ? changelog({"1.0.0"})
+                                             : problem == 5 ? QByteArray("\xff\xfe\0 ##", 6) : good);
+        const QString path = "/v1.0.1/CHANGELOG.md";
+        if (problem == 0) server->routeStatic(path, 404, "Download not found");
+        if (problem == 1) server->routeStatic(path, 200, good + "x");
+        if (problem == 2) server->route(path, [good](const auto&) {
+            FakeHttpServer::Response cut;
+            cut.body = good;
+            cut.cutAfter = 30;
+            return cut;
+        });
+        updater->start(0);
+        QTRY_COMPARE(updater->state(), Updater::Ready);
+        QVERIFY(paths().contains(path));
+        QCOMPARE(installer->calls, QStringList{"patch 1.0.1 a patch to 1.0.1"});
+        QCOMPARE(notes(), QStringList());
+    }
+    void switchingOffWhileTheChangesArrive() {
+        release("1.0.1", true, changelog({"1.0.1"}));
+        server->route("/v1.0.1/CHANGELOG.md", [](const auto&) {
+            FakeHttpServer::Response endless;
+            endless.body = "x";
+            endless.streamIntervalMs = 10;
+            return endless;
+        });
+        updater->start(0);
+        QTRY_VERIFY(paths().contains("/v1.0.1/CHANGELOG.md"));
+        settings->setAutomaticUpdates(false);
+        QTRY_COMPARE(updater->state(), Updater::Idle);
+        QCOMPARE(installer->calls, QStringList());
+        QCOMPARE(settings->lastUpdateCheck(), 0);
     }
     void fallsBackToTheWholeFile_data() {
         QTest::addColumn<int>("problem");

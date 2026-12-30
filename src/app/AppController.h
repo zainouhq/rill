@@ -18,6 +18,7 @@
 #include "reader/OfflineImageCache.h"
 #include "reader/ReaderExtractor.h"
 #include "ReadLaterController.h"
+#include "WhatsNew.h"
 #include "update/Updater.h"
 #include "sources/FeedDiscovery.h"
 #include "sources/MinifluxKeyring.h"
@@ -39,6 +40,7 @@ class AppController : public QObject {
     Q_PROPERTY(ReadLaterController* readLater READ readLater CONSTANT)
     // null for a copy that something else updates.
     Q_PROPERTY(Updater* updates READ updates CONSTANT)
+    Q_PROPERTY(WhatsNew* whatsNew READ whatsNew CONSTANT)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
     // A connected server in the current account filter has not finished its first sync, and
     // without a filter no other account has subscriptions either.
@@ -69,6 +71,7 @@ public:
     void setOfflineImages(rill::OfflineImageCache* cache);
     Updater* updates() const { return m_updater; }
     void setUpdater(Updater* updater) { m_updater = updater; }   // before QML loads
+    WhatsNew* whatsNew() { return &m_whatsNew; }
     ReadLaterController* readLater() { return &m_readLater; }
     // A page another device saved gets its text as one saved here does. By itself only from a public
     // address. It keeps the title it came with, even if that is only the link: devices that each took their
@@ -407,6 +410,7 @@ private:
     rill::ReaderExtractor* m_extractor;
     rill::OfflineImageCache* m_offline = nullptr;
     Updater* m_updater = nullptr;
+    WhatsNew m_whatsNew;
     QStringList m_renderedCopies;
     QString readerText(const rill::ArticleRecord& article) const;     // what Reader View shows, if it has it
     QNetworkAccessManager* m_nam = nullptr;

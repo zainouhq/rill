@@ -32,6 +32,8 @@ touch "$2/${1##*/}.sig" "$2"/{rill.db,rill.db.sig,rill.files,rill.files.sig,rill
 END
 touch package.key
 export RILL_PACKAGE_SIGNING_KEY=package.key
+changelog() { printf '# Changes in Rill\n\n## %s\n\n- One.\n\n## 0.0.9\n\n- Two.\n' "$1" > CHANGELOG.md; }
+changelog 0.1.0
 sets() {       # sets LINUX_VERSION MACOS_VERSION [WINDOWS_VERSION]
     rm -rf linux macos windows release
     mkdir linux macos windows
@@ -53,18 +55,23 @@ sums() {
 assemble=("$work/scripts/assemble-release.sh" linux macos windows release)
 sets 0.1.0 0.1.0
 expect 0 "Release 0.1.0" "${assemble[@]}"
-[[ $(find release -type f | wc -l) == 23 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
+[[ $(find release -type f | wc -l) == 24 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
 (cd release && sha256sum --quiet --strict -c SHA256SUMS)
-[[ $(wc -l < release/SHA256SUMS) == 21 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
+cmp CHANGELOG.md release/CHANGELOG.md
+[[ $(wc -l < release/SHA256SUMS) == 22 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
 expect 1 "release exists" "${assemble[@]}"
 rm -r release
 # A release may come without Windows.
 expect 0 "Release 0.1.0" "$work/scripts/assemble-release.sh" linux macos release
-[[ $(find release -type f | wc -l) == 22 && $(wc -l < release/SHA256SUMS) == 20 && ! -e release/Rill-0.1.0-windows-x64.exe ]]
+[[ $(find release -type f | wc -l) == 23 && $(wc -l < release/SHA256SUMS) == 21 && ! -e release/Rill-0.1.0-windows-x64.exe ]]
 expect 1 "release exists" "$work/scripts/assemble-release.sh" linux macos release
 rm -r release
 expect 1 "name the file with the private package key" env -u RILL_PACKAGE_SIGNING_KEY "${assemble[@]}"
 expect 1 "not the key that Rill knows" env RILL_UPDATE_SIGNING_KEY="$work/other.pem" "${assemble[@]}"
+changelog 0.0.10
+expect 1 "begins with '## 0.0.10'" "${assemble[@]}"
+[[ ! -e release ]]
+changelog 0.1.0
 sets 0.1.0 0.1.1
 expect 1 "lack Rill-0.1.0-macos-arm64.dmg" "${assemble[@]}"
 sets 0.1.0 0.1.0 0.1.1

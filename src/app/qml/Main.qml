@@ -583,13 +583,13 @@ ApplicationWindow {
         anchors.fill: parent
         z: 50                                                  // above the Banner (40): the z values inside only order the modals
         readonly property bool dialogOpen: addFeed.open || addUrl.open || confirm.open || editor.open || chooser.open || accountDialog.open || syncDialog.open || shortcutsDlg.open
-                                           || ruleEditor.open || tagsDlg.open || tagEditor.open || highlightsDlg.open || opmlImport.open || settingsPage.choosingFile
+                                           || ruleEditor.open || tagsDlg.open || tagEditor.open || highlightsDlg.open || opmlImport.open || whatsNewDlg.open || settingsPage.choosingFile
         readonly property bool open: dialogOpen || settingsPage.open
         AddFeedDialog {
             id: addFeed
             otherModalVisible: addUrl.visible || confirm.visible || editor.visible || chooser.visible || accountDialog.visible || syncDialog.visible
                                || shortcutsDlg.visible || settingsPage.visible || win.menuOpen || ruleEditor.visible
-                               || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible || opmlImport.visible || settingsPage.choosingFile
+                               || tagsDlg.visible || tagEditor.visible || highlightsDlg.visible || opmlImport.visible || whatsNewDlg.visible || settingsPage.choosingFile
             onClosed: win.restoreFocus()
         }
         AddUrlDialog { id: addUrl; onClosed: win.restoreFocus() }
@@ -653,6 +653,7 @@ ApplicationWindow {
         ReadLaterSyncDialog { id: syncDialog; objectName: "syncDialog"; onClosed: win.restoreFocus(); onSaved: settingsPage.showSync() }
         OpmlImportDialog { id: opmlImport; onClosed: win.restoreFocus() }
         ShortcutsDialog { id: shortcutsDlg; onClosed: win.restoreFocus() }
+        WhatsNewDialog { id: whatsNewDlg; objectName: "whatsNew"; onClosed: win.restoreFocus() }
         HideRuleDialog { id: ruleEditor; objectName: "ruleEditor"; onClosed: win.restoreFocus() }
         TagsDialog { id: tagsDlg; onClosed: win.restoreFocus() }
         TagDialog { id: tagEditor; onClosed: win.restoreFocus() }
@@ -729,12 +730,20 @@ ApplicationWindow {
                 if (error) App.toast(error)
             }
         } }
-    UpdateBanner { id: updateBanner; enabled: !win.modal }
+    UpdateBanner {
+        id: updateBanner
+        objectName: "updateBanner"
+        enabled: !win.modal
+        onChangesRequested: changes => whatsNewDlg.begin(changes)
+        covered: banner.shown
+        onFocusReleased: win.restoreFocus()
+    }
     Banner {
         id: banner
         enabled: !win.modal
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
+        onFocusReleased: win.restoreFocus()
     }
     // A manual view change closes the web page. J/K keep following the article across feeds and folders.
     Connections { target: App
@@ -763,6 +772,7 @@ ApplicationWindow {
         function onRelogin(id) { win.relogin(id) }
         function onEditHideRule(rule) { ruleEditor.begin(rule) }
         function onImportRequested(path) { opmlImport.begin(path) }
+        function onChangesRequested(changes) { whatsNewDlg.begin(changes) }
         function onSyncSetUpRequested() { syncDialog.begin(false) }
         function onSyncSignInRequested() { syncDialog.begin(true) }
         function onSyncDisconnectRequested() {

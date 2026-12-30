@@ -1656,14 +1656,15 @@ TestCase {
             keyClick(Qt.Key_Left)
             tryVerify(() => win.banner.y === 0)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-            compare(tabStop(win), "Dismiss")
+            compare(tabStop(win), "bannerAction")
             keyClick(Qt.Key_Tab)
             verify(sidebar.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            keyClick(Qt.Key_Right)
+            compare(tabStop(win), "Dismiss")
             keyClick(Qt.Key_Return)
             verify(!win.banner.shown)
-            keyClick(Qt.Key_Escape)
-            verify(sidebar.activeFocus)
+            verify(sidebar.activeFocus)                 // not lost with the banner
 
             keyClick(Qt.Key_Right)
             keyClick(Qt.Key_J)

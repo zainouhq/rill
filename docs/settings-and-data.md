@@ -52,6 +52,9 @@ Linux and macOS usually only the few megabytes that changed, and checks that Zai
 update** in the window or in Settings → General opens it. Without a restart, the next start does. Your library,
 accounts and settings stay as they are.
 
+**What's new** beside the offer shows the changes in every version after yours. After an update, Rill offers them once
+more. Settings → General → **What's new** has them at any time, also in a package and without internet.
+
 Turn off **Automatic updates** in Settings → General to have Rill look only when you choose **Check for
 updates**. If Rill can't write to the folder it is in, it says so and offers the download page. It does the same if
 a version can't be installed, and tries that version again after a week or when you choose **Check for updates**.
@@ -62,7 +65,8 @@ time. If Rill ever does not open after an update, run the installer again.
 
 To remove Rill from Windows, use **Settings → Apps**. Your library, accounts and settings stay.
 
-A package updates with your system, and a build of your own when you rebuild it. Neither has these settings.
+A package updates with your system, and a build of your own when you rebuild it. Neither has **Automatic updates** and
+**Check for updates**.
 
 ## Settings file
 
@@ -77,6 +81,7 @@ back to the default.
 | `sync/refreshIntervalMinutes` | `15` | 0–1440 minutes; `0` refreshes only on request |
 | `sync/retentionDays` | `30` | 0–3650 days to keep read articles; `0` keeps them all |
 | `updates/automatic` | `true` | `false` checks for a new version only on request. Only for copies that [update themselves](#updates) |
+| `updates/lastVersion` | empty | the version that ran last, which Rill writes to show **What's new** once after an update |
 | `reading/style` | `classic` on macOS, otherwise `editorial` | `editorial` for serif or `classic` for sans-serif. An existing `reading/font` key without a style keeps the classic fallback. |
 | `reading/font` | empty | custom article font family. An empty value uses the selected style. |
 | `reading/fontSize` | `17` | 10–40 px |

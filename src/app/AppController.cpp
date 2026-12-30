@@ -214,6 +214,7 @@ void AppController::applyShowHidden() {
 }
 
 void AppController::ensureDefaultAccounts() {
+    if (m_store.accounts().isEmpty()) m_whatsNew.newLibrary(m_settings);
     if (!m_store.accountByKind("local")) { AccountRecord a; a.kind = "local"; a.name = "Local"; m_store.addAccount(a); }
     auto rl = m_store.accountByKind("readlater");
     if (!rl) { AccountRecord a; a.kind = "readlater"; a.name = "Read Later"; m_store.addAccount(a); rl = m_store.accountByKind("readlater"); }

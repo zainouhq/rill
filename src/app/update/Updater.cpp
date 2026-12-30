@@ -1,5 +1,6 @@
 #include "Updater.h"
 #include "Settings.h"
+#include "WhatsNew.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -20,6 +21,7 @@ Q_LOGGING_CATEGORY(lcUpdate, "rill.update", QtInfoMsg)
 namespace {
 constexpr qint64 Day = 24 * 60 * 60, Week = 7 * Day;
 constexpr qint64 MostText = 64 * 1024;       // SHA256SUMS and its signature
+constexpr qint64 MostNotes = 1024 * 1024;
 constexpr qint64 MostPackage = 1LL << 30;
 constexpr int Quarter = 15 * 60 * 1000, Hour = 4 * Quarter;
 
@@ -99,13 +101,38 @@ void Updater::check(bool asked) {
         read('v' + version + QStringLiteral("/SHA256SUMS.sig"), [this, version, checksums](const QByteArray& signature, const QUrl&) {
             m_version = version;
             if (!m_installer->verify(checksums, signature)) return fail(QStringLiteral("its signature is not valid"));
-            found(version, checksums);
+            m_checksums = checksums;
+            readNotes(version);
         });
     });
 }
 
-void Updater::found(const QString& version, const QByteArray& checksums) {
-    m_checksums = checksums;
+// An update does not need its notes, so whatever is wrong with them does not stop it.
+void Updater::readNotes(const QString& version) {
+    const QString name = QStringLiteral("CHANGELOG.md");
+    const QByteArray expected = checksum(name);
+    const auto fits = [expected](const QByteArray& notes) { return QCryptographicHash::hash(notes, QCryptographicHash::Sha256).toHex() == expected; };
+    if (m_notes.contains(version) && fits(m_notes.value(version))) return found(version);
+    m_notes.remove(version);
+    if (expected.isEmpty()) return found(version);
+    QNetworkReply* reply = read('v' + version + '/' + name, MostNotes, [this, version, fits](const QByteArray& notes, const QUrl&) {
+        if (fits(notes)) m_notes.insert(version, notes);
+        else qCInfo(lcUpdate).noquote() << "The changes in Rill" << version << "are damaged";
+        found(version);
+    }, [this, version] {
+        if (!m_asked && !m_settings.automaticUpdates()) return offline();     // switched off meanwhile
+        found(version);
+    });
+    QTimer::singleShot(m_notesTimeout, reply, &QNetworkReply::abort);
+}
+
+QVariantList Updater::notes() const {
+    const QVariantList changes = WhatsNew::between(QString::fromUtf8(m_notes.value(m_version)), m_installed, m_version);
+    const bool fit = !changes.isEmpty() && changes.first().toMap().value(QStringLiteral("version")) == m_version;
+    return fit ? changes : QVariantList();
+}
+
+void Updater::found(const QString& version) {
     // The name in the signed list ties it to this version.
     if (checksum(m_installer->package(version)).isEmpty()) return fail(QStringLiteral("it has no file for this system"));
     if (m_settings.automaticUpdates() && m_installer->writable()) {
@@ -217,12 +244,17 @@ QNetworkReply* Updater::get(const QString& path) {
 }
 
 void Updater::read(const QString& path, std::function<void(QByteArray, QUrl)> done) {
+    read(path, MostText, std::move(done), [this] { offline(); });
+}
+
+QNetworkReply* Updater::read(const QString& path, qint64 most, std::function<void(QByteArray, QUrl)> done, std::function<void()> failed) {
     QNetworkReply* reply = get(path);
-    connect(reply, &QNetworkReply::downloadProgress, this, [reply](qint64 received) { if (received > MostText) reply->abort(); });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, done = std::move(done)] {
-        if (reply->error() != QNetworkReply::NoError) return offline();
+    connect(reply, &QNetworkReply::downloadProgress, this, [reply, most](qint64 received) { if (received > most) reply->abort(); });
+    connect(reply, &QNetworkReply::finished, this, [reply, most, done = std::move(done), failed = std::move(failed)] {
+        if (reply->error() != QNetworkReply::NoError || reply->bytesAvailable() > most) return failed();
         done(reply->readAll(), reply->url());
     });
+    return reply;
 }
 
 void Updater::run(std::function<QString()> work, std::function<void(QString)> done) {

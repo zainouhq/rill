@@ -84,6 +84,9 @@ public:
     QString failedUpdate() const { return get("updates/failed", QString()).toString(); }
     qint64 failedUpdateAt() const { return get("updates/failedAt", 0).toLongLong(); }
     void setFailedUpdate(const QString& v, qint64 at) { set("updates/failed", v); set("updates/failedAt", at); }
+    // The version of the window that ran last (WhatsNew).
+    QString lastVersion() const { return get("updates/lastVersion", QString()).toString(); }
+    void setLastVersion(const QString& v) { set("updates/lastVersion", v); }
     int accountsWidth() const { return getInt(AccountsWidth); }
     void setAccountsWidth(int v) { setInt(AccountsWidth, v); }
     int sidebarWidth() const { return getInt(SidebarWidth); }
