@@ -111,7 +111,7 @@ ExtractResult parseResult(const QVariant& value) {
 }
 
 // Readability finds nothing in a video's page, which scripts put together. The page's data names the video.
-ExtractResult videoResult(const QString& html, const QUrl& page) {
+ExtractResult videoResult(const QString& html) {
     const qsizetype at = html.indexOf(QLatin1String("\"videoDetails\":{"));
     if (at < 0) return failure(QStringLiteral("YouTube did not describe the video"));
     // The rest of the page follows the data. The parser says where.
@@ -123,12 +123,11 @@ ExtractResult videoResult(const QString& html, const QUrl& page) {
     ExtractResult r;
     r.title = details.value("title").toString();
     if (r.title.isEmpty()) return failure(QStringLiteral("YouTube did not describe the video"));
-    r.ok = true;
     r.byline = details.value("author").toString();
-    // Many videos have no description. Their link is the text then, as on a saved link without a page.
     const QString text = details.value("shortDescription").toString().trimmed();
-    r.noText = text.isEmpty();
-    r.contentHtml = videoText(r.noText ? page.toString() : text);
+    r.ok = !text.isEmpty();
+    if (r.ok) r.contentHtml = videoText(text);
+    else r.error = QStringLiteral("this video has no description");
     return r;
 }
 }
@@ -268,7 +267,7 @@ void ReaderExtractor::fetch(const JobPtr& job) {
         }
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
         job->html = HtmlText::decode(reply->readAll(), contentType(reply).second);
-        if (youtubeVideo(job->url)) return finish(job, videoResult(job->html, job->url));
+        if (youtubeVideo(job->url)) return finish(job, videoResult(job->html));
         job->baseUrl = reply->url();
         job->deadline->start(m_deadlineMs);
         parse(job);

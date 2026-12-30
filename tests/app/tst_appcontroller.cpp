@@ -3975,7 +3975,8 @@ private slots:
         // Nor is a picture or a player alone a description.
         int calls = 1;
         for (const char* only : {"<p><img src=\"https://i2.ytimg.com/vi/ccccccccccc/hqdefault.jpg\"></p>",
-                                 "<iframe src=\"https://www.youtube-nocookie.com/embed/ccccccccccc\"></iframe>"}) {
+                                 "<iframe src=\"https://www.youtube-nocookie.com/embed/ccccccccccc\"></iframe>",
+                                 "<iframe src=\"https://www.youtube.com/embed/ccccccccccc\">Your browser has no <b>frames</b>.</iframe>"}) {
             a.guid = only; a.url = "https://www.youtube.com/watch?v=ccccccccccc"; a.contentHtml = only;
             const qint64 video = e.store.insertRemoteArticle(a);
             QVERIFY(!e.c.hasReaderHtml(video));
@@ -4009,27 +4010,37 @@ private slots:
         e.store.setReadLaterContent(saved, "Title", "", "<p>From the page</p>");
         QCOMPARE(e.c.articleContent(saved, true).value("body").toString(), "<p>From the page</p>");
     }
-    void savingVideoAgainKeepsItsDescription() {
+    void videoWithoutDescriptionKeepsWhatIsThere() {
         FakeEnv e;
         const QString link = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
-        const auto save = [&](const QString& text, bool noText) {
-            e.extractor.result = ExtractResult{true, "Title", "", text, QString(), noText};
+        const auto feed = e.store.feeds(e.store.accountByKind("readlater")->id)[0].id;
+        const ExtractResult quiet{false, "Quiet", "Channel", {}, "this video has no description"};
+        const ExtractResult described{true, "Described", "Channel", videoText("Description"), {}};
+        const auto save = [&](const ExtractResult& result, const QString& message) {
+            e.extractor.result = result;
             QSignalSpy toast(&e.c, &AppController::toast);
             QVERIFY(e.c.addReadLater(link));
             QTRY_COMPARE(toast.count(), 1);
-            QCOMPARE(toast[0][0].toString(), "Saved to Read Later");
+            QCOMPARE(toast[0][0].toString(), message);
+            const auto rows = e.store.articles({ViewKind::Feed, feed});
+            QCOMPARE(rows.size(), 1);
+            QCOMPARE(rows[0].title, result.title);
         };
-        const auto stored = [&] { return e.store.articles({ViewKind::Feed, e.store.feeds(e.store.accountByKind("readlater")->id)[0].id}); };
-        const QString placeholder = videoText(link);
-        save(placeholder, true);                   // no description: its link stands in
-        QCOMPARE(e.store.article(stored()[0].id)->readerHtml, placeholder);
-        save(videoText("Description"), false);
-        save(placeholder, true);                   // YouTube left it out this time
-        QCOMPARE(stored().size(), 1);
-        QCOMPARE(e.store.article(stored()[0].id)->readerHtml, videoText("Description"));
-        QCOMPARE(e.store.article(stored()[0].id)->contentHtml, videoText("Description"));
-        save(videoText("Edited"), false);
-        QCOMPARE(e.store.article(stored()[0].id)->readerHtml, videoText("Edited"));
+        const auto text = [&] { return e.store.article(e.store.articles({ViewKind::Feed, feed})[0].id)->readerHtml; };
+        save(quiet, "Saved link only: this video has no description");
+        QVERIFY(text().isEmpty());
+        save(described, "Saved to Read Later");
+        save(quiet, "Saved to Read Later (kept the earlier copy: this video has no description)");
+        QCOMPARE(text(), videoText("Description"));
+
+        // A request that began before the description arrived does not undo it.
+        const qint64 id = e.store.saveReadLater(feed, "https://youtu.be/bbbbbbbbbbb", 1);
+        e.extractor.result = quiet;
+        bool answered = false;
+        e.c.extractArticle(id, [&](Result<Unit> r) { answered = !r.ok; });
+        e.store.setReadLaterContent(id, "Described", {}, videoText("Description"));
+        QTRY_VERIFY(answered);
+        QCOMPARE(e.store.article(id)->readerHtml, videoText("Description"));
     }
     void articleHtmlBaseUrlOnlyForWebLinks() {
         Env e;

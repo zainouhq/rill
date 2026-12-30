@@ -5,7 +5,6 @@
 #include <optional>
 #include "Log.h"
 #include "models/FeedTitle.h"
-#include "parse/HtmlText.h"
 #include "parse/Opml.h"
 #include "reader/ArticleDocument.h"
 #include "sources/FreshRssClient.h"
@@ -1943,7 +1942,7 @@ QString AppController::readerText(const ArticleRecord& article) const {
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     if (account && account->kind == "readlater") return article.readerHtml;
     // A picture or a player alone is no text either: Rill's player replaces both.
-    if (!HtmlText::toPlainText(article.contentHtml).isEmpty()) return article.contentHtml;
+    if (showsText(article.contentHtml)) return article.contentHtml;
     return isVideoText(article.readerHtml) ? article.readerHtml : QString();
 }
 
@@ -2080,23 +2079,20 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
     if (id <= 0) { done(Result<SavedLink>::failure("Could not save the link")); return false; }
     if (!m_extractor) { done(Result<SavedLink>::success({id, false, false, "reader unavailable"})); return true; }
     m_extractor->extract(target, [this, id, done](ExtractResult r) {
-        if (r.ok) {
-            auto save = [this, id, done, r = std::move(r)] {
-                const auto saved = m_store.article(id);
-                if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
-                const auto before = savedPageImages(id);
-                // A page without text this time leaves the text it gave earlier.
-                m_store.setReadLaterContent(id, r.title, r.byline, r.noText && !saved->readerHtml.isEmpty() ? QString() : r.contentHtml);
-                savedPageChanged(id, before);
-                done(Result<SavedLink>::success({id, true, false, {}}));
-            };
-            if (m_store.publishingImport()) m_importEdits.append(std::move(save));
-            else save();
-            return;
-        }
-        const auto saved = m_store.article(id);
-        if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
-        done(Result<SavedLink>::success({id, false, !saved->readerHtml.isEmpty(), r.error}));
+        auto save = [this, id, done, r = std::move(r)] {
+            const auto saved = m_store.article(id);
+            if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
+            if (!r.ok) {
+                if (!r.title.isEmpty()) m_store.setReadLaterContent(id, r.title, r.byline, {});
+                return done(Result<SavedLink>::success({id, false, !saved->readerHtml.isEmpty(), r.error}));
+            }
+            const auto before = savedPageImages(id);
+            m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+            savedPageChanged(id, before);
+            done(Result<SavedLink>::success({id, true, false, {}}));
+        };
+        if ((r.ok || !r.title.isEmpty()) && m_store.publishingImport()) m_importEdits.append(std::move(save));
+        else save();
     });
     return true;
 }

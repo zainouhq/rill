@@ -1115,7 +1115,7 @@ Item {
         function test_youtubePlayer() {
             view.browserLoads = false
             const link = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
-            const id = fixture("Video", '<p>Description</p><a href="/about">About</a>', link)
+            const id = fixture("Video", '<p>Description</p><a href="/about">About</a><iframe src="http://127.0.0.1:9/map"></iframe>', link)
             const requests = TestSeed.playerRequests()
             open(id)
             compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
@@ -1124,12 +1124,12 @@ Item {
             compare(appJs("document.URL"), "https://org.rill.rill/")
             compare(appJs("document.links[0].href"), "https://www.youtube.com/about")
             // The document stays behind the web page. Its player must be gone at once, not when a new one answers.
-            appJs("(() => { window.playing = document.querySelector('iframe').contentWindow; return playing.closed })()")
-            compare(appJs("playing.closed"), false)
+            appJs("(() => { [window.playing, window.map] = [...document.querySelectorAll('iframe')].map(f => f.contentWindow) })()")
+            compare(appJs("[playing.closed, map.closed].join()"), "false,false")
             verify(view.openBrowser())
-            tryVerify(() => appJs("playing.closed") === true, 5000)
+            tryVerify(() => appJs("[playing.closed, map.closed].join()") === "true,false", 5000)   // the map has nothing to stop
             view.closeBrowser()
-            compare(appJs("document.querySelectorAll('iframe').length"), 1)
+            compare(appJs("document.querySelectorAll('iframe').length"), 2)
             compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
 
             const story = fixture("Story", '<p>Text</p>', "https://example.test/story")
@@ -1139,7 +1139,7 @@ Item {
 
             // So does a pane left without an article, as when another feed is chosen: its view is only hidden.
             open(id)
-            compare(appJs("document.querySelectorAll('iframe').length"), 1)
+            compare(appJs("document.querySelectorAll('iframe').length"), 2)
             expectLoad(() => { view.articleId = 0 })
             verify(!web().visible)
             compare(appJs("document.querySelectorAll('iframe').length"), 0)

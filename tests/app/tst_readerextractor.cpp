@@ -124,7 +124,7 @@ private slots:
             QVERIFY2(result->ok, qPrintable(result->error));
             QCOMPARE(result->title, QStringLiteral("A \"quoted\" caf\u00e9"));
             QCOMPARE(result->byline, "Night Trains");
-            QVERIFY(!result->noText && isVideoText(result->contentHtml));
+            QVERIFY(isVideoText(result->contentHtml));
             QCOMPARE(result->contentHtml, "<p class=\"rill-video\">Say &quot;author&quot;:&quot;Mallory&quot; &lt;b&gt;<br><a href=\"https://trains.example/plan?a=1&amp;b=2\">"
                                           "https://trains.example/plan?a=1&amp;b=2</a></p>");
             QCOMPARE(network.asked.last().url(), QUrl("https://www.youtube.com/watch?v=aaaaaaaaaaa"));
@@ -135,14 +135,15 @@ private slots:
 
         srv.routeStatic("/watch", 200, "\"videoDetails\":{\"title\":\"Quiet\",\"shortDescription\":\"\"}", {{"Content-Type", "text/html"}});
         const auto quiet = run(ex, QUrl("https://youtu.be/bbbbbbbbbbb"));
-        QVERIFY(quiet && quiet->ok);
-        QVERIFY(quiet->noText);
-        QCOMPARE(quiet->contentHtml, "<p class=\"rill-video\"><a href=\"https://www.youtube.com/watch?v=bbbbbbbbbbb\">https://www.youtube.com/watch?v=bbbbbbbbbbb</a></p>");
+        QVERIFY(quiet && !quiet->ok);              // nothing to read, but the title is known
+        QCOMPARE(quiet->title, "Quiet");
+        QCOMPARE(quiet->error, "this video has no description");
+        QVERIFY(quiet->contentHtml.isEmpty());
         for (const QByteArray& page : {QByteArray("<title>Before you continue to YouTube</title>" + prose()), QByteArray("\"videoDetails\":{\"title\":\"cut \\"),
                                        QByteArray("\"videoDetails\":{},\"other\":{\"title\":\"Before you continue\"}")}) {
             srv.routeStatic("/watch", 200, page, {{"Content-Type", "text/html"}});
             const auto result = run(ex, QUrl("https://youtu.be/bbbbbbbbbbb"));
-            QVERIFY(result && !result->ok);
+            QVERIFY(result && !result->ok && result->title.isEmpty());
         }
     }
     void reportsHttpFailure() {

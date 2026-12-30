@@ -542,14 +542,21 @@ private:
 };
 
 struct Embeds {
+    enum Keep { All, Others, None } keep = All;
     QUrl base;
-    YouTubeVideo video;       // the one Rill shows a player for: the article's own players of it are left out
-    QSet<QString> rules;      // the proportions of the others, in CSS
+    YouTubeVideo video;       // with Others: the one Rill shows a player for, so the article's own of it are left out
+    QSet<QString> rules;      // the proportions of those kept, in CSS
 };
 
-bool plays(const Attributes& iframe, const Embeds& embeds) {
-    const QUrl url = embeds.base.resolved(QUrl(attribute(iframe, u"src").trimmed()));
-    return embeds.video && url.path().startsWith(u"/embed/") && youtubeVideo(url).id == embeds.video.id;
+// Beside Rill's player only a frame that plainly shows something else stays: a document of its own (srcdoc) can hold
+// another player, and Chromium reads addresses that QUrl does not, such as one with a line break in it.
+bool keeps(const Attributes& iframe, const Embeds& embeds) {
+    if (embeds.keep != Embeds::Others) return embeds.keep == Embeds::All;
+    const QString src = attribute(iframe, u"src").trimmed();
+    const bool plain = std::none_of(src.cbegin(), src.cend(), [](QChar c) { return c < u' ' || c == u'\\'; });
+    const QUrl link(src), url = embeds.base.resolved(link);
+    return plain && !src.isEmpty() && link.isValid() && isWebUrl(url) && !hasAttribute(iframe, u"srcdoc")
+        && youtubeVideo(url).id != embeds.video.id;
 }
 
 // Qt 6.9 WebEngine cannot use typed CSS attr() values in aspect-ratio. Keep
@@ -617,7 +624,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             if (closing && name == u"picture") picture = NoPicture;
             if (embeds && !closing && name == u"iframe") {
                 const Attributes attrs = attributes(tag, k);
-                if (opensText && plays(attrs, *embeds)) { i = textEnd; continue; }
+                if (opensText && !keeps(attrs, *embeds)) { i = textEnd; continue; }
                 addEmbedRatio(attrs, embeds->rules);
             }
             if (images && !closing && !markup.inInertTemplate()) {
@@ -741,6 +748,11 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
     return out;
 }
 
+bool showsText(const QString& html) {
+    Embeds none{Embeds::None, {}, {}, {}};
+    return !HtmlText::toPlainText(transformHtml(html, false, false, nullptr, &none)).isEmpty();
+}
+
 QUrl documentUrl(const QUrl& baseUrl) {
     // The bundle identifier in lower case, the form YouTube asks applications to name themselves in.
     return youtubeVideo(baseUrl) ? QUrl(u"https://org.rill.rill/"_s) : baseUrl;
@@ -766,7 +778,7 @@ QString withoutPicture(const QString& html, const YouTubeVideo& video) {
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const ImageSources local{baseUrl, opt.localImage, opt.shownCopies};
     const YouTubeVideo video = opt.remoteImages || opt.loadImagesOnce ? youtubeVideo(baseUrl) : YouTubeVideo();
-    Embeds embeds{baseUrl, video, {}};
+    Embeds embeds{video ? Embeds::Others : Embeds::All, baseUrl, video, {}};
     QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embeds);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     if (video) body = playerHtml(video) + withoutPicture(body, video);
@@ -777,6 +789,7 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     QString css = articleCss(theme, opt);
     for (const auto& rule : std::as_const(embeds.rules)) css += rule;
     QString policy = u"script-src 'none'"_s;
+    if (video) policy += u"; object-src 'none'"_s;       // the older way to put a player in a page
     QString hints;
     if (!opt.remoteImages) {
         // Anchors can otherwise resolve their hosts in advance. The article cannot turn this back on.

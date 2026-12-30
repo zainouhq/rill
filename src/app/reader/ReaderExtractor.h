@@ -12,8 +12,7 @@ namespace rill {
 
 struct ExtractResult {
     bool ok = false;
-    QString title, byline, contentHtml, error;
-    bool noText = false;     // the page had none: contentHtml only stands in for it
+    QString title, byline, contentHtml, error;      // a page that only lacks a text still gives its title
 };
 
 // The text of a YouTube video's page, from plain text. The mark tells it from what earlier versions kept of such
