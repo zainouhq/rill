@@ -59,6 +59,15 @@ def new_library(desktop, path, opml, screenshot):
         assert result['imported'] == 3, result
         assert {url for url, in app.query('SELECT url FROM feeds')} >= {
             f'{SITE}/coast.xml', f'{SITE}/ropes.xml', 'https://ars.example/feed', 'https://nested.example/feed'}
+
+        # Without a desktop portal, the file picker is Qt's own, from parts that a package could lack.
+        desktop.key('ctrl+comma', 'slash', pause=1)
+        desktop.xdotool('type', 'import opml')
+        desktop.key('Return', 'space', pause=1)
+        until('the file picker', lambda: desktop.window('^Import OPML$'))
+        screenshot('file-picker')
+        desktop.key('Escape')
+        until('the file picker to close', lambda: not desktop.window('^Import OPML$'))
         app.close()
     finally:
         app.kill()
