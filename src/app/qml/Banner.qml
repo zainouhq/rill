@@ -40,7 +40,7 @@ Rectangle {
     property real place: shown ? 1 : 0
     height: stacked ? 72 : 36
     y: (place - 1) * height
-    visible: place > 0
+    visible: place > 0 && !covered               // it may be higher than the one over it
     z: 40
     color: Theme.darkBackground
     Behavior on place { NumberAnimation { duration: Style.d(Style.toast); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }

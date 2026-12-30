@@ -383,30 +383,43 @@ Item {
             compare(updates.calls, [])
         }
         function test_theMessageFits_data() {
-            return [{ tag: "normal", size: 12, stacked: false }, { tag: "large", size: 16, stacked: true }, { tag: "largest", size: 20, stacked: true }]
+            // Whether it fits in between depends on the font.
+            return [{ tag: "wide", size: 12, width: 1000, stacked: false }, { tag: "narrow", size: 12, width: 480 },
+                    { tag: "large", size: 16, width: 480 }, { tag: "largest", size: 20, width: 480, stacked: true }]
         }
         function test_theMessageFits(data) {
             try {
                 verify(TestSeed.setTheme(false, data.size))
-                const win = readers.create(480, 400, true)
+                const win = readers.create(data.width, 400, true)
                 readers.activate(win)
                 const offer = findChild(win.contentItem, "updateBanner")
                 offer.updates = updates
-                updates.notes = changes("1.0.1")
-                updates.become("ready", "1.0.1")
+                updates.notes = changes("10.100.1000")
+                updates.become("ready", "10.100.1000")
                 tryCompare(offer, "y", 0)
-                compare(offer.stacked, data.stacked)
+                if (data.stacked !== undefined) compare(offer.stacked, data.stacked)
                 const message = offer.children.find(child => child.text === offer.text)
                 verify(!message.truncated)
                 for (const button of offer.buttons) {
                     verify(button.x >= 0 && button.y >= 0 && button.y + button.height <= offer.height)
-                    if (!data.stacked) verify(button.x >= message.x + message.width)
+                    if (!offer.stacked) verify(button.x >= message.x + message.width)
                 }
                 mouseClick(findChild(offer, "bannerAction"))
                 compare(updates.calls, ["restart"])
+                // The sign-in banner may have one line only. Nothing looks out from under it or takes a press there.
+                updates.restarting = false
+                updates.calls = []
+                updates.become("ready", "10.100.1001")
+                win.banner.show("Sign in", "Go")
+                verify(!offer.visible)
+                mousePress(win.contentItem, win.width - 60, 52)
+                win.banner.hide()
+                mouseRelease(win.contentItem, win.width - 60, 52)
+                compare(updates.calls, [])
+                verify(offer.visible)
                 offer.hide()
                 tryVerify(() => !offer.visible)
-                win.width = 1000                               // no line of it comes back
+                win.width = 1200                               // no line of it comes back
                 verify(!offer.visible && offer.y === -offer.height)
             } finally { verify(TestSeed.setTheme(true, 12)) }
         }
