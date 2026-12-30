@@ -52,7 +52,10 @@ Rectangle {
     property bool refusesFullScreen: false
     readonly property bool fullScreen: web.isFullScreen && !refusesFullScreen
     property var windowedPlace: null         // where the reader was: Chromium goes to the top for full screen
+    // The feed's styles could hide the player there and show something else in its place. Rill's own are in the head.
+    readonly property string feedStyles: "(off => { for (const s of document.styleSheets) if (!document.head.contains(s.ownerNode)) s.disabled = off })"
     onFullScreenChanged: {
+        if (!fullScreen) web.runJavaScript(feedStyles + "(false)", WebEngineScript.ApplicationWorld)
         web.forceActiveFocus()               // moving the view there and back takes the focus from it
         returnToPlace()
     }
@@ -279,7 +282,7 @@ Rectangle {
     // is narrower than the chosen measure. Apply this before restoring scroll.
     readonly property bool macColumn: Style.desktop.macOS && App.settings.readingMeasure > 0
     readonly property string fitColumn: macColumn
-        ? "window.rillOwnWidth??=[document.body.style.maxWidth,document.body.style.marginInline];document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
+        ? "if(window.rillOwnStyle===undefined)window.rillOwnStyle=document.body.getAttribute('style');document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
     onFitColumnChanged: Qt.callLater(measureColumn)
     // The CSS width limit the web view was last sized for (see fitSurface). Until a document
     // needs a surface of its own, the web view is as wide as the pane.
@@ -545,7 +548,8 @@ Rectangle {
             // Without the width that fitColumn gave the body, as in a new document.
             web.runJavaScript("((d, css) => { document.querySelector('head meta[name=\"rill-document\"]').content = d;"
                 + "document.head.querySelectorAll('style').forEach((s, i) => { s.textContent = css[i] });"
-                + "if (window.rillOwnWidth) [document.body.style.maxWidth, document.body.style.marginInline] = window.rillOwnWidth })("
+                + "if (window.rillOwnStyle) document.body.setAttribute('style', window.rillOwnStyle);"
+                + "else if (window.rillOwnStyle === null) document.body.removeAttribute('style') })("
                 + renderGeneration + "," + JSON.stringify(styles) + ")", WebEngineScript.ApplicationWorld)
             return
         }
@@ -859,7 +863,7 @@ Rectangle {
             color: pane.fullScreen ? "black" : "transparent"
         }
         // Chromium moves Tab between links by itself, and then on to the item beside its view.
-        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus) pane.webLeft(-1) }
+        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus && !pane.fullScreen) pane.webLeft(-1) }
         Item {
             id: webPlace
             // Move a centered surface during live Mac resizes. Resizing Chromium
@@ -906,6 +910,7 @@ Rectangle {
                 // After reject() Chromium would never ask again. So one that is refused is over at once instead.
                 pane.refusesFullScreen = !pane.hasVideo || !pane.fullScreenAllowed || !pane.documentShown || pane.awayFromArticle
                                          || String(request.origin).replace(/\/$/, "") !== pane.playerOrigin
+                if (!pane.refusesFullScreen) runJavaScript(pane.feedStyles + "(true)", WebEngineScript.ApplicationWorld)
                 request.accept()
                 if (!pane.refusesFullScreen) return
                 fullScreenCancelled()
@@ -1094,7 +1099,7 @@ Rectangle {
                 }
             }
         }
-        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus) pane.webLeft(1) }
+        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus && !pane.fullScreen) pane.webLeft(1) }
         Rectangle {
             id: progress
             anchors { left: browserLoader.left; top: browserLoader.top }

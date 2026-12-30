@@ -1250,10 +1250,33 @@ Item {
                 TestSeed.removeArticle(id)
             }
         }
+        // Whatever the feed's styles do, the full screen shows the player.
+        function test_feedCannotHideFullScreenPlayer_data() {
+            const css = "iframe:fullscreen { opacity: 0 !important } iframe::backdrop { background: none !important } p { color: rgb(1, 2, 3) }"
+            return [{ tag: "style", html: "<style>" + css + "</style><p>Text</p>" },
+                    { tag: "drawing", html: "<svg><style>" + css + "</style></svg><p>Text</p>" },
+                    { tag: "shadow", html: "<template SHADOWROOTMODE='open'><style>::slotted(:fullscreen) { opacity: 0 !important }</style><slot></slot></template><p>About shadowrootmode</p>", shadow: true }]
+        }
+        function test_feedCannotHideFullScreenPlayer(data) {
+            view.playerOrigin = ""
+            open(fixture("Video", data.html, "https://youtu.be/aaaaaaaaaaa"))
+            const color = () => appJs("getComputedStyle(document.querySelector('.rill-body p')).color"), before = color()
+            compare(before === "rgb(1, 2, 3)", !data.shadow)
+            mouseClick(web(), 5, web().height - 5)
+            tryVerify(() => appJs("navigator.userActivation.isActive"))
+            appJs("document.querySelector('iframe').requestFullscreen(); 1")
+            tryVerify(() => view.fullScreen && appJs("document.fullscreenElement !== null"))
+            compare(appJs("getComputedStyle(document.querySelector('iframe')).opacity"), "1")
+            compare(appJs("getComputedStyle(document.querySelector('iframe'), '::backdrop').backgroundColor"), "rgb(0, 0, 0)")
+            view.leaveFullScreen()
+            tryVerify(() => color() === before)
+            if (data.shadow) compare(appJs("document.querySelector('.rill-body p').textContent"), "About shadowrootmode")
+        }
         // The feed can style the body, which a new document would show again too.
         function test_restyleKeepsBodyStyle() {
-            open(fixture("Video", '<body style="max-width: 390px; margin-inline: auto"><p>Text</p>', "https://youtu.be/aaaaaaaaaaa"))
-            const width = () => appJs("document.body.style.maxWidth")
+            const style = "max-width: 390px !important; margin-inline-start: 111px"
+            open(fixture("Video", '<body style="' + style + '"><p>Text</p>', "https://youtu.be/aaaaaaaaaaa"))
+            const width = () => appJs("document.body.getAttribute('style')")
             const settled = () => tryVerify(() => view.renderedKey === view.renderKey && !view.settling)
             const own = width()
             try {
@@ -1267,7 +1290,7 @@ Item {
                 App.settings.readingMeasure = -1
                 settled()
                 compare(width(), own)
-                compare(own, "390px")
+                compare(own, style)
             } finally {
                 view.articleId = 0
                 TestSeed.setTheme(true, 12)

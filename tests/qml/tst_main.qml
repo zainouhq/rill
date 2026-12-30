@@ -92,6 +92,11 @@ TestCase {
             verify(!win.modal && view.fullScreen)
             win.parts.list.forceActiveFocus()                       // as Tab does past the player's last button
             tryVerify(() => web.activeFocus)
+            for (const key of [Qt.Key_Backtab, Qt.Key_Tab]) {
+                for (let i = 0; i < 3; ++i) { keyClick(key, key === Qt.Key_Backtab ? Qt.ShiftModifier : Qt.NoModifier); wait(50) }
+                tryVerify(() => web.activeFocus)
+                compare(win.focusedPane, focused)
+            }
             keyClick(Qt.Key_Escape)
             left(data.before)
             compare(win.focusedPane, focused)

@@ -773,6 +773,10 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
         // A frame that the scan took for text, or that came together where it removed something, must not load either.
         static const QRegularExpression frame(u"<(?=iframe[\\s/>])"_s, QRegularExpression::CaseInsensitiveOption);
         body = withoutPicture(body, video).replace(frame, u"&lt;"_s);
+        // Nor may the feed put the player in a shadow tree, whose styles could hide it in full screen. In a text the
+        // entity still reads as the letter, in the name of an attribute it does not.
+        static const QRegularExpression shadow(u"(shadowrootmod)e"_s, QRegularExpression::CaseInsensitiveOption);
+        body.replace(shadow, u"\\1&#101;"_s);
         body.prepend(playerHtml(video));
     }
     QString base;
