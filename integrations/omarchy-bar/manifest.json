@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "zainou.rill",
   "name": "Rill",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "zainou",
   "license": "MIT",
   "description": "Unread stories from the Rill RSS reader in the Omarchy bar, through Rill's command line.",

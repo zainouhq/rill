@@ -61,6 +61,7 @@ html { background: #e4ebdd; color-scheme: light dark }
 .bend.now text { opacity: 1 }
 
 .shot { border: 2px solid var(--ink); border-radius: 10px; overflow: hidden; background: var(--ink); color: var(--on) }
+.shot img { height: auto }
 .wears { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3em 1.6em; padding: .55em 1.1em; font-size: max(var(--min), calc(18 * var(--u))) }
 .wears div { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -8px }
 .wears button { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 50% }
@@ -95,7 +96,6 @@ html { background: #e4ebdd; color-scheme: light dark }
 .facts { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 1em 2em; font-size: max(var(--min), calc(18 * var(--u))); line-height: 1.45 }
 .facts strong { display: block; font-weight: 750 }
 .map :is(.facts, .install p) a { text-decoration: underline; text-underline-offset: .22em }
-.later .shot img { height: auto }
 
 .lake { color: var(--on) }
 .lake .links { justify-content: center; flex-wrap: wrap; gap: .4em 2.2em; margin-top: 1.8em; font-size: max(var(--min), calc(18 * var(--u))); font-weight: 600 }
@@ -118,6 +118,9 @@ html { background: #e4ebdd; color-scheme: light dark }
 .install .pills { display: flex; flex-wrap: wrap; gap: .6em }
 .install small { font-size: .85em; font-weight: 500 }
 .install section p { grid-column: 1 / -1 }
+.install section button { float: none; font-size: inherit }
+.install section button[hidden] { display: none }
+.install pre { grid-column: 1 / -1; min-width: 0; margin: .4em 0; padding: 12px 14px; overflow-x: auto; border-radius: 8px; background: color-mix(in srgb, var(--ink) 8%, transparent); font: 13px/1.55 ui-monospace, monospace }
 .install > p { border-top: 1px solid color-mix(in srgb, var(--ink) 22%, transparent); padding-top: 16px }
 .map .every-key { width: min(94vw, 1080px); max-height: 88vh; overflow: auto }
 .every-key .groups { columns: 3 290px; column-gap: 40px; margin-top: 22px }
@@ -187,3 +190,7 @@ html { background: #e4ebdd; color-scheme: light dark }
   .map .install { padding: 24px }
 }
 @media (prefers-reduced-motion: reduce) { .bend text { transition: none !important } }
+
+/* 404.html */
+.map.lost { height: auto; min-height: 100vh; display: grid; align-content: center; justify-items: start; gap: 1.6em; padding: 8%; --min: 18px }
+.map.lost h1 { font-size: clamp(50px, 9vw, 106px) }

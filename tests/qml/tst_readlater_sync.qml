@@ -176,6 +176,29 @@ TestCase {
 
     // ---- what the footer says --------------------------------------------------------------------
 
+    function test_escapeLeavesTheNotice_data() {
+        return [{ tag: "wide", w: 1280 }, { tag: "narrow", w: 480 }, { tag: "search", w: 1280, search: true }]
+    }
+    function test_escapeLeavesTheNotice(data) {
+        connectNow()
+        const win = open(data.w, 700)
+        const notice = findChild(win.contentItem, "syncNotice"), list = win.parts.list
+        TestSeed.setDavPassword("changed")
+        syncNow()
+        verify(notice.visible)
+        if (data.search) win.openSearch()
+        list.forceActiveFocus()
+        const pane = win.focusedPane
+        for (let i = 0; i < 12 && !notice.activeFocus; ++i) keyClick(Qt.Key_Tab)
+        verify(notice.activeFocus)
+        const from = win.focusedPane
+        if (data.w === 480) compare(from, pane)
+        keyClick(Qt.Key_Escape)
+        verify(!notice.activeFocus)
+        compare(win.focusedPane, from)
+        compare(win.activeFocusItem, [win.parts.accounts, win.parts.sidebar, list, win.parts.view][from])
+        compare(list.searchOpen, !!data.search)
+    }
     function test_aFailureIsNoticedWithoutInterrupting_data() { return [{ tag: "wide", w: 1280 }, { tag: "narrow", w: 480 }] }
     function test_aFailureIsNoticedWithoutInterrupting(data) {
         connectNow()

@@ -279,7 +279,29 @@ for (const button of page.querySelectorAll('[data-do]')) {
   if (button.dataset.do === 'h') button.onpointerdown = event => event.preventDefault()
   button.onclick = () => press(button.dataset.do)
 }
-for (const button of page.querySelectorAll('[data-install]')) button.onclick = () => $('.install').showModal()
+// Without this script, Get Rill leads to the downloads. So does opening it in a new tab.
+for (const link of page.querySelectorAll('[data-install]')) link.onclick = event => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) return
+  event.preventDefault()
+  $('.copied').textContent = ''
+  $('.install').showModal()
+}
+
+for (const button of page.querySelectorAll('[data-copy]')) {
+  button.hidden = !navigator.clipboard
+  button.onclick = async () => {
+    const text = $('#' + button.dataset.copy)
+    const said = $('.copied')
+    said.textContent = ''
+    try {
+      await navigator.clipboard.writeText(text.textContent)
+      said.textContent = 'Copied.'
+    } catch {
+      getSelection().selectAllChildren(text)
+      said.textContent = 'The browser did not allow copying. The commands are selected, so copy them yourself.'
+    }
+  }
+}
 
 document.addEventListener('keydown', event => {
   if (event.defaultPrevented || event.target.closest('input, textarea, select, [contenteditable]') || page.querySelector('dialog[open]')) return
@@ -310,6 +332,7 @@ if (/^(Mac|iP)/.test(navigator.platform)) {
   for (const key of page.querySelectorAll('[data-mac]')) key.textContent = key.dataset.mac
   $('.install h2').after($('[data-system=mac]'))
 }
+if (navigator.platform.startsWith('Win')) $('.install h2').after($('[data-system=windows]'))
 $('.groups').innerHTML = shortcuts.map(([name, keys]) => `<section><h3>${name}</h3><dl>${keys.map(([key, job]) => `<div><dt>${key}</dt><dd>${job}</dd></div>`).join('')}</dl></section>`).join('')
 
 /* Highlights */
@@ -440,12 +463,9 @@ const themes = {   // title, ground, ink, paper, channels, accent
   'gruvbox': ["Gruvbox", "#282828", "#d4be98", "#3c3836", ["#ea6962", "#d8a657", "#a9b665", "#d3869b", "#7daea3", "#e1875c", "#89b482"], "#7daea3"],
   'rose-pine': ["Rosé Pine", "#faf4ed", "#575279", "#ffffff", ["#b4637a", "#ea9d34", "#286983", "#907aa9", "#56949f", "#cf8057", "#d7827e"], "#56949f"],
 }
+const file = (view, name) => `screens/${view}-${name}.webp`
 function show(name) {
-  for (const shot of page.querySelectorAll('.shot')) {
-    const file = view => `screens/${view}-${name}.webp`
-    shot.querySelector('source').srcset = file(shot.dataset.narrow)
-    shot.querySelector('a').href = shot.querySelector('img').src = file(shot.dataset.wide)
-  }
+  for (const shot of page.querySelectorAll('.shot')) shot.querySelector('a').href = file(shot.dataset.wide, name)
   for (const button of page.querySelectorAll('[data-theme]')) button.setAttribute('aria-pressed', button.dataset.theme === name)
 }
 function wear(name) {
@@ -460,6 +480,12 @@ function wear(name) {
   page.dataset.picked = name
   document.documentElement.style.background = own ? '#e4ebdd' : ground
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
+  for (const shot of page.querySelectorAll('.shot')) {
+    // The picked theme stays when the system goes light or dark.
+    for (const source of shot.querySelectorAll('source[media*=dark]')) source.remove()
+    shot.querySelector('source').srcset = file(shot.dataset.narrow, name)
+    shot.querySelector('img').src = file(shot.dataset.wide, name)
+  }
   show(name)
 }
 for (const [name, [title, ground, , , , accent]] of Object.entries(themes)) {
@@ -471,7 +497,8 @@ for (const [name, [title, ground, , , , accent]] of Object.entries(themes)) {
   button.onclick = () => { wear(name); say('', title) }
   $('.wears div').append(button)
 }
-// Until a theme is picked, the page follows the system. The colors for that are in the stylesheet.
+// Until a theme is picked, the page follows the system. The colors for that are in the stylesheet, the screenshots in
+// index.html.
 const night = matchMedia('(prefers-color-scheme: dark)')
 const follow = () => { if (!page.dataset.picked) show(night.matches ? 'jade-horse' : 'flexoki-light') }
 night.addEventListener('change', follow)

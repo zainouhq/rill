@@ -6,14 +6,14 @@ Rectangle {
     id: pane
     color: Style.desktop.sidebarSurface
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     property Item refreshHost
-    property Item nextControl
     property alias currentRow: list.currentIndex
     signal refreshRequested()
     signal subscribeRequested()
     signal settingsRequested()
     readonly property bool menuOpen: feedMenu.opened             // the context menu keeps the arrow keys
-    signal viewSelected(int viewKind, var itemId)
+    signal viewSelected(int viewKind, var itemId, bool another)   // another: than was open
     signal manageRequested(int kind, var itemId, bool removing, var parentId)
     signal tagManageRequested(var tagId, bool removing)
 
@@ -154,8 +154,9 @@ Rectangle {
         list.currentIndex = row
         const kind = roleAt(row, Qt.UserRole + 6), id = roleAt(row, Qt.UserRole + 5)
         if (kind < 0) return
+        const another = kind !== App.viewKind || String(id) !== String(App.viewId)
         App.selectView(kind, id)
-        viewSelected(kind, id)
+        viewSelected(kind, id, another)
     }
     // N continues after the collapsed ancestor hiding a feed or folder. P lands on it.
     function hiddenParentRow() {
@@ -184,7 +185,7 @@ Rectangle {
         function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
+    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     // Keep a cancelled row tap from reaching the overlay scrim underneath.
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
@@ -228,8 +229,6 @@ Rectangle {
             objectName: "refreshAll"
             parent: pane.refreshHost || refreshSlot
             anchors.centerIn: parent
-            // When the sidebar collapses, keep the query's reverse link on Refresh.
-            KeyNavigation.tab: !pane.refreshHost ? null : pane.enabled ? subscribe : pane.nextControl
             iconSource: Icons.refresh
             label: "Refresh all (R)"
             active: App.syncing
@@ -438,7 +437,6 @@ Rectangle {
     ToolButton {
         id: settings
         objectName: "openSettings"
-        KeyNavigation.tab: pane.enabled ? pane.nextControl : null
         anchors { right: parent.right; bottom: parent.bottom }
         width: pane.refreshHost
             ? Math.max(32, Math.min(48, parent.width - addIcon.x - addIcon.width - addFeedLabel.anchors.leftMargin

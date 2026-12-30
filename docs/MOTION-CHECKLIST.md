@@ -11,8 +11,8 @@ the next action after each transition, including when you interrupt one.
 | # | Interaction | Expected | OK |
 |---|---|---|---|
 | 1 | Sidebar collapse/expand (Ctrl+\ or drag the splitter below its minimum) | width slides 300 ms easeOutQuint, panes reflow, content fades 150 ms | [ ] |
-| 2 | Accounts pane (U) | slides like the sidebar; focus inset moves to it | [ ] |
-| 3 | Pane focus (Left/Right) | Focus fades over 120 ms. Check the row edge or solid selection and the pane inset when no selected row is visible. | [ ] |
+| 2 | Accounts pane (U) | slides like the sidebar; the selected account shows the focus | [ ] |
+| 3 | Pane focus (Left/Right) | Focus fades over 120 ms. Check the row edge or solid selection and the pane inset when no selected row is visible. The inset is not there when Rill opens, and a click puts it away. | [ ] |
 | 4 | Overlay sidebar (700–1099 px, Left from list) | slides in from −W over 280 ms with 30 % scrim | [ ] |
 | 5 | Stack push/pop (<700 px) | incoming from right, outgoing to −W/3 at 60 % opacity, 320 ms; edge drag tracks the finger and springs back | [ ] |
 | 6 | Selecting an article | Article fades over 180 ms and rises 8 px over 220 ms. Rapid J/K and a click leave the same story highlighted and displayed. | [ ] |
@@ -28,7 +28,7 @@ the next action after each transition, including when you interrupt one.
 | 16 | Clear (C) | read rows collapse with a 15 ms stagger | [ ] |
 | 17 | Window resize across a mode boundary | panes reflow over 250 ms, no jump cuts | [ ] |
 | 18 | Reduce motion on | Rill transitions finish immediately. Swipes still track input. Delayed page loads leave the current story and focus intact. | [ ] |
-| 19 | ←/→ across all four panes with Accounts shown (U) | focus inset moves without any pane sliding in 3-pane mode; sidebar slides in/out in 2-pane mode | [ ] |
+| 19 | ←/→ across all four panes with Accounts shown (U) | focus moves without any pane sliding in 3-pane mode; sidebar slides in/out in 2-pane mode | [ ] |
 | 20 | Search (`/`), type, resize, Esc | Search fades over 150 ms. Preserve query and caret through the pane changes. Esc closes once and J navigates the list. | [ ] |
 | 21 | FreshRSS sign-in banner | slides down under the top edge over 220 ms; dismiss slides it back | [ ] |
 | 22 | Add FreshRSS account (Settings) | dialog scales/fades in over 200 ms; "Signing in…" state disables the button | [ ] |

@@ -7,8 +7,10 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     property Item headerHost
     readonly property Item firstControl: search.open ? search.inputControl : openSearch
+    readonly property bool searchFocused: search.hasFocus
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
     // The sidebar can hide an entire library in Unread or Starred. A search
@@ -69,7 +71,7 @@ Rectangle {
     function navigationRow(forward) {
         const previousIndex = list.currentIndex
         const row = App.articles.navigationRow(previousIndex, forward !== false)
-        if (row >= 0 && row !== previousIndex) holdPosition(currentArticleId, 0)
+        if (row >= 0 && row < list.count && row !== previousIndex) holdPosition(currentArticleId, 0)
         return row
     }
     function activate(row) {
@@ -83,27 +85,30 @@ Rectangle {
         App.setRead(id, true)
         articleActivated(id)
     }
-    property bool steppingFeed: false
-    function stepFeed(forward) {
+    // Past either end of a feed or folder comes the next one, first with no article open (App.articles.stop), so
+    // nothing in it is read by accident. The next step opens its first or last article.
+    property bool steppingView: false
+    signal stopped()
+    function stepView(forward) {
         if (search.open) return
-        steppingFeed = true
-        const row = App.adjacentFeedArticle(forward)
-        steppingFeed = false
-        if (row < 0) return
+        steppingView = true
+        const opened = App.openAdjacentView(forward)
+        steppingView = false
+        if (!opened) return
         // Jump directly to the tail before read-on-scroll records a viewport.
-        if (row > 0) holdPosition(App.articles.articleIdAt(row), 0)
-        activate(row)
+        if (!forward) holdPosition(App.articles.articleIdAt(list.count - 1), 0)
+        stopped()
     }
     function next() {
         const row = navigationRow() + 1
         App.articles.ensureRow(row)
-        if (row === list.count) stepFeed(true)
+        if (row >= list.count) stepView(true)
         else activate(row)
     }
     function previous() {
         const row = navigationRow(false)
         const target = row === 0 ? App.articles.fetchNewer() - 1 : row - 1
-        if (row === 0 && target < 0) stepFeed(false)
+        if (target < 0) stepView(false)
         else activate(target)
     }
     // Select an article chosen outside the list (rill open), in the view that already shows it. An article on a
@@ -181,11 +186,10 @@ Rectangle {
         if (!Style.isMenuKey(event) || search.hasFocus) return   // the search field keeps its own keys
         event.accepted = openMenu(list.currentIndex >= 0 ? list.currentIndex : App.articles.rowForArticle(currentArticleId))
     }
-    // The pane itself is focused by navigation, outside Qt's button Tab chain.
-    Keys.onTabPressed: event => {
-        if (!pane.activeFocus) { event.accepted = false; return }
-        if (search.open) search.focusInput()
-        else openSearch.forceActiveFocus(Qt.TabFocusReason)
+    // The stops of Tab in this pane, see Main.tabGroups().
+    function tabGroups() {
+        return [[pane], [firstControl], search.open ? [search.closeControl] : [],
+                [refreshRetry].filter(button => button.visible).concat(Style.tabStops(empty)), Style.tabStops(viewSwitch)]
     }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
     function toggleRead() { if (currentArticleId > 0) App.setRead(currentArticleId, !App.articleDetails(currentArticleId).isRead) }
@@ -272,7 +276,7 @@ Rectangle {
         }
     }
 
-    FocusInset { active: pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
+    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24
@@ -298,8 +302,6 @@ Rectangle {
         id: listHeader
         parent: pane.headerHost || headerSpace
         anchors.fill: parent
-        // Only the visible search control should own the return path for Shift+Tab.
-        readonly property Item nextControl: pane.headerHost ? refreshRetry : null
         Text {
             objectName: "viewTitle"
             anchors { left: parent.left; leftMargin: 20; right: parent.right; rightMargin: 44; verticalCenter: parent.verticalCenter }
@@ -321,14 +323,12 @@ Rectangle {
             iconSource: Icons.search
             label: "Search (/ or " + KeyMap.label("Ctrl+F") + ")"
             onClicked: pane.searchRequested()
-            KeyNavigation.tab: !search.open ? listHeader.nextControl : null
         }
         SearchField {
             id: search
             inTitleBar: !!pane.headerHost
             enabled: open && pane.enabled
             articles: list.model
-            nextControl: listHeader.nextControl
             anchors.fill: parent
             onTextChanged: if (open) articles.searchQuery = text
             onDismissed: pane.closeSearch()
@@ -437,9 +437,6 @@ Rectangle {
     ToolButton {
         id: refreshRetry
         objectName: "retryRefresh"
-        // Link the window header to the list actions. KeyNavigation skips
-        // hidden buttons in both directions as the results change.
-        KeyNavigation.tab: listHeader.nextControl ? clearSearch : null
         anchors { left: parent.left; right: parent.right; bottom: viewSwitch.top }
         visible: list.count > 0 && list.model.loadFailed
         height: visible ? Math.max(32, implicitHeight + 10) : 0
@@ -487,8 +484,6 @@ Rectangle {
                     onTriggered: pane.deleteRequested(articleMenu.articleId) }
     }
     component EmptyAction: ToolButton {
-        required property Item nextControl
-        KeyNavigation.tab: listHeader.nextControl ? nextControl : null
         width: parent.width
         wrapText: true
         height: Math.max(34, implicitHeight + 14)
@@ -550,7 +545,6 @@ Rectangle {
             }
             EmptyAction {
                 id: clearSearch
-                nextControl: viewAll
                 objectName: "clearSearch"
                 visible: pane.emptyKind === "noMatches"
                 glyph: "Clear search"
@@ -559,7 +553,6 @@ Rectangle {
             }
             EmptyAction {
                 id: viewAll
-                nextControl: allAccounts
                 objectName: "viewAll"
                 visible: pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred"
                 glyph: "View all"
@@ -569,7 +562,6 @@ Rectangle {
             }
             EmptyAction {
                 id: allAccounts
-                nextControl: retryLoad
                 objectName: "allAccounts"
                 visible: App.accountFilter !== 0 && (pane.emptyKind === "emptyAccount" || pane.emptyKind === "caughtUp" || pane.emptyKind === "noStarred")
                 glyph: "Show all accounts"
@@ -577,7 +569,6 @@ Rectangle {
             }
             EmptyAction {
                 id: retryLoad
-                nextControl: viewSwitch.starred
                 objectName: "retryLoad"
                 visible: pane.emptyKind === "loadFailed" || pane.emptyKind === "notSynced"
                 glyph: "Retry"

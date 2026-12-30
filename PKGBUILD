@@ -6,9 +6,9 @@
 # package of the same name as that AUR one and "upgrades" it. Both ship /usr/bin/rill, hence conflicts.
 pkgname=rill-reader
 conflicts=('rill')
-pkgver=0.1.4
+pkgver=0.1.6
 pkgrel=1
-pkgdesc="Keyboard-first RSS reader for Omarchy with FreshRSS sync"
+pkgdesc="Keyboard-first RSS reader that syncs with FreshRSS and Miniflux"
 arch=('x86_64')
 url="https://github.com/zainouhq/rill"
 license=('MIT' 'Apache-2.0')    # Rill, and the bundled Readability.js

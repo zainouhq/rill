@@ -4136,9 +4136,251 @@ private slots:
             e.c.articles()->setCurrentArticle(e.c.articles()->articleIdAt(0));
             e.c.sidebar()->toggleFolder(second);
             QCOMPARE(e.c.sidebar()->rowForView(int(ViewKind::Feed), open), -1);
-            QCOMPARE(e.c.adjacentFeedArticle(forward), 0);
+            QVERIFY(e.c.openAdjacentView(forward));
             QCOMPARE(e.c.viewId(), forward ? after : before);
+            QCOMPARE(e.c.sidebar()->heldCount(), 1);
         }
+    }
+    // A, A/1, A/2, a feed, B (empty), C, C/1. A folder's subfolders are part of it.
+    void folderBoundary() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        int order = 0;
+        const auto folder = [&](const QString& title, qint64 parent) {
+            FolderRecord f; f.accountId = e.local(); f.title = title; f.sortOrder = order++;
+            const auto id = e.store.upsertFolder(f);
+            if (parent) e.store.moveFolder(id, parent);
+            return id;
+        };
+        const auto add = [&](const QString& name, qint64 parent) {
+            const auto id = e.addFeedWithArticles("https://" + name + ".example/feed", 2);
+            auto feed = *e.store.feed(id);
+            if (parent) feed.folderId = parent;
+            feed.sortOrder = order++;
+            e.store.upsertFeed(feed);
+        };
+        const auto a = folder("A", 0), a1 = folder("A1", a), a2 = folder("A2", a);
+        add("a1", a1); add("a2", a2); add("root", 0);
+        const auto b = folder("B", 0), c = folder("C", 0), c1 = folder("C1", c);
+        add("c1", c1);
+        auto* list = e.c.articles();
+        const auto step = [&](qint64 from, bool forward) -> qint64 {
+            e.c.selectView(int(ViewKind::Folder), from);
+            list->setCurrentArticle(list->articleIdAt(forward ? list->count() - 1 : 0));
+            const bool opened = e.c.openAdjacentView(forward);
+            if (list->stop() != (!opened ? 0 : forward ? 1 : -1)) return -1;
+            return opened ? e.c.viewId() : 0;
+        };
+        QVERIFY(e.c.sidebar()->rowForView(int(ViewKind::Folder), b) >= 0);
+        QCOMPARE(step(a, true), c);
+        QCOMPARE(step(a1, true), a2);
+        QCOMPARE(step(a2, true), c);
+        QCOMPARE(step(c, true), 0);
+        QCOMPARE(step(c1, true), 0);
+        QCOMPARE(step(c, false), a);
+        QCOMPARE(step(c1, false), a);
+        QCOMPARE(step(a2, false), a1);
+        QCOMPARE(step(a1, false), 0);
+        QCOMPARE(step(a, false), 0);
+        e.c.sidebar()->toggleFolder(a);
+        QCOMPARE(step(a1, true), c);
+        QCOMPARE(e.c.sidebar()->heldCount(), 2);
+
+        // Nothing happens before the edge, and a stop leads only on or back.
+        e.c.selectView(int(ViewKind::Folder), a);
+        QVERIFY(!e.c.openAdjacentView(true) && !e.c.openAdjacentView(false));
+        list->setCurrentArticle(list->articleIdAt(0));
+        QVERIFY(!e.c.openAdjacentView(true));
+        QCOMPARE(step(a, true), c);
+        QVERIFY(!e.c.openAdjacentView(true));
+        QCOMPARE(list->navigationRow(-1), -1);
+        QVERIFY(e.c.openAdjacentView(false));
+        QCOMPARE(e.c.viewId(), a);
+        QCOMPARE(list->navigationRow(-1), list->count());
+
+        // Read elsewhere while the reader is at the stop: there is still a way on.
+        e.c.setViewMode(int(ViewFilter::Unread));
+        QCOMPARE(list->stop(), 0);
+        e.c.sidebar()->toggleFolder(a);
+        QCOMPARE(step(a1, true), a2);
+        for (int row = 0; row < 2; ++row) {
+            QVERIFY(!e.c.openAdjacentView(true));
+            e.store.setRead(list->articleIdAt(row), true);
+        }
+        QCOMPARE(list->navigationRow(-1), -1);
+        QVERIFY(e.c.openAdjacentView(true));               // nothing left to open in A2
+        QCOMPARE(e.c.viewId(), c);
+        QCOMPARE(step(a, true), c);
+        const auto unread = list->articleIdAt(1);
+        e.store.setRead(list->articleIdAt(0), true);
+        QCOMPARE(e.c.sidebar()->heldCount(), 1);
+        QCOMPARE(list->count(), 2);
+        QCOMPARE(list->navigationRow(-1), -1);
+        QCOMPARE(list->articleIdAt(0), unread);
+        QVERIFY(!e.c.openAdjacentView(true));
+        e.store.setRead(unread, true);
+        QCOMPARE(e.c.sidebar()->heldCount(), 0);
+        QCOMPARE(list->navigationRow(-1), -1);
+        QCOMPARE(list->count(), 0);
+        QVERIFY(!e.c.openAdjacentView(true));              // C is the last one
+        QCOMPARE(list->stop(), 1);
+        QVERIFY(e.c.openAdjacentView(false));
+        QCOMPARE(e.c.viewId(), a);
+        // Backwards: the last one that is still unread, or on to the folder before.
+        const auto last = list->articleIdAt(list->count() - 1), before = list->articleIdAt(list->count() - 2);
+        e.store.setRead(last, true);
+        int row = list->navigationRow(-1, false);
+        QCOMPARE(row, list->count());
+        QCOMPARE(list->articleIdAt(row - 1), before);
+        QCOMPARE(list->stop(), -1);
+
+        // The other views have no neighbours.
+        e.c.selectView(int(ViewKind::All), 0);
+        list->setCurrentArticle(list->articleIdAt(list->count() - 1));
+        QVERIFY(!e.c.openAdjacentView(true));
+    }
+    // An edit made at the stop counts at once, also while an import keeps it from being saved.
+    void editsDuringAnImportAtAStop_data() {
+        QTest::addColumn<bool>("starred");
+        QTest::addColumn<bool>("forward");
+        QTest::newRow("starred, forward") << true << true;
+        QTest::newRow("starred, back") << true << false;
+        QTest::newRow("unread, forward") << false << true;
+        QTest::newRow("unread, back") << false << false;
+    }
+    void editsDuringAnImportAtAStop() {
+        QFETCH(bool, starred);
+        QFETCH(bool, forward);
+        QTemporaryDir dir;
+        Env e(dir.filePath("library.db"));
+        const auto a = e.addFeedWithArticles("https://a.example/feed", 3), b = e.addFeedWithArticles("https://b.example/feed", 3);
+        for (const auto feed : {a, b})
+            for (const auto& row : e.store.articles({ViewKind::Feed, feed})) e.store.setStarred(row.id, true);
+        e.c.setViewMode(int(starred ? ViewFilter::Starred : ViewFilter::Unread));
+        auto* list = e.c.articles();
+        e.c.selectView(int(ViewKind::Feed), forward ? a : b);
+        list->setCurrentArticle(list->articleIdAt(forward ? 2 : 0));
+        QVERIFY(e.c.openAdjacentView(forward));
+        QCOMPARE(e.c.viewId(), forward ? b : a);
+        QCOMPARE(list->count(), 3);
+        auto release = std::make_shared<QSemaphore>();
+        bool finished = false;
+        e.store.publishImport(&e.engine, [] { return true; }, [release](Store&) {
+            release->tryAcquire(1, 5000);
+            return QString();
+        }, [&](QString) { finished = true; });
+        const auto edited = list->articleIdAt(forward ? 0 : 2), next = list->articleIdAt(1);
+        if (starred) e.c.setStarred(edited, false); else e.c.setRead(edited, true);
+        QCOMPARE(list->count(), 3);                        // it stays on screen
+        const int row = list->navigationRow(-1, forward);
+        QVERIFY(!finished);
+        QCOMPARE(row, forward ? -1 : 2);
+        QCOMPARE(list->articleIdAt(forward ? 0 : 1), next);
+        release->release();
+        QTRY_VERIFY(finished);
+        QCOMPARE(e.store.article(edited)->isStarred, !starred);
+        QCOMPARE(e.store.article(edited)->isRead, !starred);
+    }
+    void clearReadAtAStop() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const auto a = e.addFeedWithArticles("https://a.example/feed", 3), b = e.addFeedWithArticles("https://b.example/feed", 3);
+        auto* list = e.c.articles();
+        for (const bool forward : {true, false}) {
+            e.c.selectView(int(ViewKind::Feed), forward ? a : b);
+            list->setCurrentArticle(list->articleIdAt(forward ? 2 : 0));
+            QVERIFY(e.c.openAdjacentView(forward));
+            QCOMPARE(e.c.viewId(), forward ? b : a);
+            const auto next = list->articleIdAt(1);
+            e.store.setRead(list->articleIdAt(forward ? 0 : 2), true);
+            list->clearRead();
+            QCOMPARE(list->count(), 2);
+            const int row = list->navigationRow(-1, forward);
+            QCOMPARE(row, forward ? -1 : 2);
+            QCOMPARE(list->articleIdAt(forward ? 0 : 1), next);
+        }
+    }
+    // The view may hold articles after all, so a failed read must not lead on to the next one.
+    void failedReadAtAStop() {
+        Env e;
+        const auto a = e.addFeedWithArticles("https://a.example/feed", 1), b = e.addFeedWithArticles("https://b.example/feed", 1);
+        const auto c = e.addFeedWithArticles("https://c.example/feed", 1);
+        e.c.setViewMode(int(ViewFilter::Unread));
+        auto* list = e.c.articles();
+        e.c.selectView(int(ViewKind::Feed), a);
+        list->setCurrentArticle(list->articleIdAt(0));
+        QVERIFY(e.c.openAdjacentView(true));
+        QCOMPARE(e.c.viewId(), b);
+        e.store.setRead(list->articleIdAt(0), true);
+        list->clearRead();
+        QCOMPARE(list->count(), 0);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE articles(unavailable)"));
+        QCOMPARE(list->navigationRow(-1), -1);
+        QVERIFY(list->loadFailed());
+        QVERIFY(q.exec("DROP TABLE temp.articles"));
+        QVERIFY(!e.c.openAdjacentView(true));
+        QCOMPARE(e.c.viewId(), b);
+        QCOMPARE(list->stop(), 1);
+        QCOMPARE(list->navigationRow(-1), -1);             // the next press tries again
+        QVERIFY(!list->loadFailed());
+        QVERIFY(e.c.openAdjacentView(true));
+        QCOMPARE(e.c.viewId(), c);
+    }
+    void articlesArriveAtAStop() {
+        Env e;
+        e.c.setViewMode(int(ViewFilter::All));
+        const auto add = [&](const QString& url, const QString& prefix, int from, int n) {
+            FeedRecord feed; feed.accountId = e.local(); feed.url = url; feed.title = url;
+            const auto id = e.store.upsertFeed(feed);
+            QList<ParsedItem> items;
+            for (int i = 0; i < n; ++i) {
+                ParsedItem item; item.guid = prefix + QString::number(i); item.title = item.guid; item.contentHtml = "<p>x</p>";
+                item.publishedAt = QDateTime::fromSecsSinceEpoch(from + i);
+                items << item;
+            }
+            e.store.upsertArticles(id, items, from + n);
+            return id;
+        };
+        const auto first = add("https://a.example/feed", "new", 1700000000, 450);
+        const auto second = add("https://b.example/feed", "b", 1700000000, 450);
+        auto* list = e.c.articles();
+        e.c.selectView(int(ViewKind::Feed), second);
+        list->setCurrentArticle(list->articleIdAt(0));
+        QVERIFY(e.c.openAdjacentView(false));
+        QCOMPARE(e.c.viewId(), first);
+        add("https://a.example/feed", "old", 1600000000, 250);
+        const auto title = [&](int row) { return e.store.article(list->articleIdAt(row))->title; };
+        QVERIFY(title(list->count() - 1) != "old0");
+        QCOMPARE(list->nextUnreadRow(list->count()), -1);  // Space is past the last article here
+        const int row = list->navigationRow(-1, false);
+        QCOMPARE(row, list->count());
+        QCOMPARE(title(row - 1), "old0");
+        QCOMPARE(list->stop(), -1);
+        // Retrying a failed read shows this end again.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("CREATE TEMP TABLE articles(unavailable)"));
+        list->navigationRow(-1, false);
+        QVERIFY(list->loadFailed());
+        QVERIFY(q.exec("DROP TABLE temp.articles"));
+        list->reload();
+        QVERIFY(!list->loadFailed());
+        QCOMPARE(title(list->count() - 1), "old0");
+        QVERIFY(e.c.openAdjacentView(true));
+        QCOMPARE(e.c.viewId(), second);
+        // Forwards, more than a page arrives above the row at the top of the scrolled list.
+        const auto arrive = [&](const QString& prefix, int from) {
+            list->setScrollAnchor(10);
+            add("https://b.example/feed", prefix, from, 250);
+            QVERIFY(title(0) != prefix + "249");
+        };
+        arrive("newer", 1800000000);
+        QCOMPARE(list->navigationRow(-1), -1);
+        QCOMPARE(title(0), "newer249");
+        QCOMPARE(list->stop(), 1);
+        arrive("newest", 1900000000);
+        QVERIFY(e.c.openAdjacentView(false));              // turning around still leads back
+        QCOMPARE(e.c.viewId(), first);
     }
     void offlineIsToastedOncePerSpell() {
         Env e;

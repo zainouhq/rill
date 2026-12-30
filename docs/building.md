@@ -78,7 +78,8 @@ chmod +x Rill-*.AppImage
 ./Rill-*.AppImage
 ```
 
-The package uses Arch's own Qt, so install it on an up-to-date system. The AppImage bundles
+The package uses Arch's own Qt, so install it on an up-to-date system. It is built against Omarchy's stable channel,
+which gets Qt after Arch, because Rill does not start with an older Qt than it was built with. The AppImage bundles
 Qt Quick, Qt SVG, WebEngine and SQLite. It targets Linux desktops with
 glibc 2.39 or newer and Wayland or X11. Without FUSE, use
 `APPIMAGE_EXTRACT_AND_RUN=1 ./Rill-*.AppImage`.
@@ -88,7 +89,8 @@ Ubuntu 24.04 builder by the hash of `scripts/appimage-builder.Containerfile`. Th
 runs the test suite in it, packages Rill and checks OPML import, the command-line
 queries and write commands, and offscreen startup with the packaged app. Another builds
 `PKGBUILD` in a clean Arch container, where a dependency it does not declare fails the build,
-and runs the same command-line checks on the installed package. The last job puts both
+installs and updates it from a signed pacman repository made for the test, and runs the same command-line checks on
+the installed package. The last job puts both
 results together and uses them as a reader would: it installs the package in a fresh Arch
 container, runs the AppImage in an Ubuntu one without Qt, and in each opens an article,
 switches to Reader View, imports OPML and upgrades a library made by an older Rill, in a

@@ -13,6 +13,7 @@ Rectangle {
     required property bool sidebarShown
     required property bool listShown
     required property bool readerShown
+    property alias navigation: navigation
     property alias refreshHost: refresh
     property alias listHost: list
     property alias articleHost: article
@@ -44,6 +45,9 @@ Rectangle {
             visible = true
         }
         onDoubleClicked: {
+            // The button is still down while the window changes its size, which leaves `origin` far from the pointer.
+            // The next point of movement would drag the enlarged window, and AppKit would no longer shrink it.
+            moved = true
             const win = bar.Window.window
             if (win.visibility !== Window.Windowed && win.visibility !== Window.Maximized) return
             const action = bar.doubleClickAction()

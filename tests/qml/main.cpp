@@ -288,6 +288,17 @@ public:
                            && hit(x, outer.bottom - 1) == HTBOTTOM}};
     }
 #endif
+    // How many pixels of `area` do not have `color` in one picture of the window, taken without waiting for Chromium.
+    Q_INVOKABLE int otherPixels(QQuickWindow* window, const QRectF& area, const QColor& color) const {
+        const QImage image = window->grabWindow();
+        const qreal ratio = image.devicePixelRatio();
+        const QRect part = QRectF(area.topLeft() * ratio, area.size() * ratio).toRect().intersected(image.rect());
+        if (part.isEmpty()) return -1;
+        int count = 0;
+        for (int y = part.top(); y <= part.bottom(); ++y)
+            for (int x = part.left(); x <= part.right(); ++x) count += image.pixelColor(x, y).rgb() != color.rgb();
+        return count;
+    }
     // Sample the composited window, including overlapping panes, at a logical position.
     Q_INVOKABLE QColor windowPixel(QQuickWindow* window, const QPointF& point) const {
         const QImage image = window->grabWindow();
@@ -370,6 +381,13 @@ public:
         return m_store.moveFolder(child, id) ? id : 0;
     }
     Q_INVOKABLE void removeFolder(qint64 id) { m_store.removeFolder(id); }
+    Q_INVOKABLE qint64 putInFolder(qint64 feedId, const QString& title) {
+        auto feed = *m_store.feed(feedId);
+        rill::FolderRecord folder; folder.accountId = feed.accountId; folder.title = title;
+        feed.folderId = m_store.upsertFolder(folder);
+        m_store.upsertFeed(feed);
+        return *feed.folderId;
+    }
     // Writes `content` to a file in the test's temporary directory and returns its path.
     Q_INVOKABLE QString writeTempFile(const QString& name, const QString& content) {
         QFile file(QDir(m_themeDir).filePath(name));

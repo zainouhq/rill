@@ -4,7 +4,7 @@ import Rill
 Dialog {
     id: dlg
     title: "Keyboard shortcuts"
-    preferredWidth: 1100
+    preferredWidth: 1200
     Keys.onDownPressed: scrollBy(Math.ceil(Style.desktop.label.height) + 10)
     Keys.onUpPressed: scrollBy(-Math.ceil(Style.desktop.label.height) - 10)
 

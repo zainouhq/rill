@@ -345,27 +345,34 @@ void AppController::selectView(int viewKind, const QVariant& idValue) {
     openView(viewKind, id);
 }
 
-int AppController::adjacentFeedArticle(bool forward) {
-    if (m_view.kind != ViewKind::Feed || !m_articles.atFeedEdge(forward)) return -1;
+bool AppController::openAdjacentView(bool forward) {
+    const bool folder = m_view.kind == ViewKind::Folder;
+    if ((m_view.kind != ViewKind::Feed && !folder) || !m_articles.atViewEdge(forward)) return false;
     const auto& rows = m_sidebar.rows();
     int from = m_sidebar.rowForView(int(m_view.kind), m_view.id);
-    // The open feed's folder can be collapsed. Its row stands in for the feed.
+    // A collapsed folder can hide the open view. Its row stands in for it.
     if (from < 0) from = m_sidebar.hiddenParentRow(int(m_view.kind), m_view.id);
-    if (from < 0) return -1;
+    if (from < 0) return false;
     const auto account = rows[from].accountId;
+    int depth = rows[from].depth;
     const int step = forward ? 1 : -1;
     for (int i = from + step; i >= 0 && i < rows.size(); i += step) {
-        if (rows[i].viewKind != int(ViewKind::Feed) || rows[i].accountId != account) continue;
-        const auto view = scoped(int(ViewKind::Feed), rows[i].itemId);
-        const auto result = m_articles.openFeedEdge(view, forward);
-        if (result == ArticleListModel::EdgeResult::Failed) return -1;
+        if (rows[i].viewKind != int(m_view.kind) || rows[i].accountId != account) continue;
+        if (folder) {
+            // A folder lists its subfolders' articles too, so neither those nor the folders around it come next.
+            if (rows[i].depth > depth) continue;
+            if (!forward && rows[i].depth < depth) { depth = rows[i].depth; continue; }
+        }
+        const auto view = scoped(int(m_view.kind), rows[i].itemId);
+        const auto result = m_articles.openViewEdge(view, forward);
+        if (result == ArticleListModel::EdgeResult::Failed) return false;
         if (result == ArticleListModel::EdgeResult::Empty) continue;
         m_view = view;
         m_sidebar.setHeld(view.kind, view.id);
         emit viewChanged();
-        return forward ? 0 : m_articles.count() - 1;
+        return true;
     }
-    return -1;
+    return false;
 }
 
 static void revealInSidebar(SidebarModel& sidebar, int kind, qint64 id) {

@@ -14,8 +14,20 @@ pnpm check    # check that no file is missing and that the downloads exist
 it is out. The [website workflow](../.forgejo/workflows/website.yml) checks the page, deploys it to the `rill` Worker
 on Cloudflare and compares the live site with these files. To deploy again, run it by hand on `master`.
 
-After a release, change the version, the download links and their sizes in `public/index.html`. The shortcuts in
+After a release, change the version, the download links and their sizes in `public/index.html`.
+The commands for Arch there have to match [the ones in the README](../README.md#omarchy-and-arch-linux); `pnpm check` compares them. The shortcuts in
 `public/page.js` have to match [the ones in the app](../src/app/qml/KeyMap.qml).
+
+When the app looks different, take the screenshots in `public/screens` again. On Omarchy, with the packages that
+[build Rill](../docs/building.md#build), ImageMagick and Python, run this in the root of the repository:
+
+```sh
+scripts/website-screens.sh
+```
+
+It builds the checked-out commit and takes four pictures in each theme that `public/page.js` offers. Look at them before
+you commit. To try it on a few themes, name a folder and the themes: `scripts/website-screens.sh build/screens nord`.
+The sample articles are in [seed.py](../scripts/website-screens/seed.py).
 
 The workflow needs two repository secrets, in **Settings → Actions → Secrets**:
 

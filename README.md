@@ -1,40 +1,81 @@
 # Rill
 
-Rill is an RSS reader for the desktop that you use from the keyboard. It is made for
-[Omarchy](https://omarchy.org) and follows its colors, fonts and text size. It fetches feeds itself, syncs with
-FreshRSS and Miniflux, which are feed servers you can run yourself, and saves pages to read later.
+[Rill](https://rill.zainou.com/) is an RSS reader for Linux, macOS and Windows that you use from the keyboard. It
+fetches feeds itself, syncs with FreshRSS and Miniflux, which are feed servers you can run yourself, and saves pages to
+read later. On [Omarchy](https://omarchy.org) it follows your colors, fonts and text size, and on macOS the light or dark
+appearance.
 
 ![Rill in a dark theme: accounts and feeds on the left, the article list in the middle and an open article on the right.](docs/media/dark.webp)
 
 ## Install
 
-On Omarchy or Arch Linux, build and install the package:
+Download Rill from [downloads.zainou.com](https://downloads.zainou.com/rill/). The [changelog](CHANGELOG.md) says
+what is new.
+
+| System | How to install | Good to know |
+| --- | --- | --- |
+| Omarchy, Arch Linux | [Add Rill's repository](#omarchy-and-arch-linux) | Rill then updates with the system |
+| Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
+| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon, `x86_64` for Intel and `universal` for both. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
+| Windows 11, x64 | Download the installer and open it. It needs no administrator | The installer isn't signed yet, so [Windows warns about it](#windows). It [updates itself](docs/settings-and-data.md#updates) |
+
+### Omarchy and Arch Linux
+
+Update the system first, on Omarchy with `omarchy update`. Then trust the key that signs Rill's packages, add the
+repository and install Rill. Copy all of it at once: it stops at the first command that fails.
+
+```bash
+curl -fsSLO https://downloads.zainou.com/rill/latest/rill-package-key.asc &&
+sudo pacman-key --add rill-package-key.asc &&
+sudo pacman-key --lsign-key D76CDCA5FA787BB7F49402995969E5AC13789B67 &&
+printf '[rill]\nSigLevel = Required\nServer = https://downloads.zainou.com/rill/latest\n' |
+    sudo tee /etc/pacman.d/rill.conf &&
+{ grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
+    echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf; } &&
+sudo pacman -Sy rill-reader
+```
+
+If only the last command fails, the repository is already added, and system updates fail with it too. Try again later, or
+remove the repository as described below.
+
+Omarchy writes a new `pacman.conf` when you change its channel. Once Rill is installed, this hook adds the repository
+again:
+
+```bash
+mkdir -p ~/.config/omarchy/hooks/pre-refresh-pacman.d
+cat > ~/.config/omarchy/hooks/pre-refresh-pacman.d/rill <<'END'
+grep -qxF 'Include = /etc/pacman.d/rill.conf' /etc/pacman.conf ||
+    echo 'Include = /etc/pacman.d/rill.conf' | sudo tee -a /etc/pacman.conf >/dev/null
+END
+```
+
+On Omarchy, open Rill from the menu (`Super+Space`, then type Rill), or run `rill` in a terminal.
+`sudo pacman -R rill-reader` removes the package and keeps your library. To remove the repository too, delete its
+`Include` line from `/etc/pacman.conf`, `/etc/pacman.d/rill.conf` and the hook. To stop trusting its key, run
+`sudo pacman-key --delete D76CDCA5FA787BB7F49402995969E5AC13789B67`.
+
+To build the package from the newest source instead:
 
 ```bash
 git clone https://git.zainou.com/peter/rill && cd rill
 makepkg -si
 ```
 
-Open Rill from the Omarchy menu (`Super+Space`, then type Rill), or run `rill` in a terminal.
-
-To update it, run this in the same folder. The first command undoes the version number that `makepkg` writes into
-`PKGBUILD`.
+To update that build, run this in the same folder. The first command undoes the version number that `makepkg` writes
+into `PKGBUILD`.
 
 ```bash
 git restore PKGBUILD && git pull && makepkg -si
 ```
 
-`sudo pacman -R rill-reader` removes Rill and keeps your library.
+### Windows
 
-On other systems, download Rill from [downloads.zainou.com](https://downloads.zainou.com/rill/). The
-[changelog](CHANGELOG.md) says what is new.
+The installer isn't signed yet, so Windows warns about it when you open it. Choose **More info**, then
+**Run anyway**. To check the download first, compare it with its
+[checksum](https://downloads.zainou.com/rill/latest/SHA256SUMS).
 
-| System | How to install | Good to know |
-| --- | --- | --- |
-| Omarchy, Arch Linux | `makepkg -si`, as above | Rill is made for these |
-| Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
-| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon, `x86_64` for Intel and `universal` for both. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
-| Windows 11, x64 | [Build with Visual Studio](docs/building.md#windows-11-x64), or [make the installer](docs/building.md#windows-download) | There is no download yet |
+If Smart App Control is on, Windows blocks the installer and offers no way past it, so Rill can't be installed for now.
+**Windows Security → App & browser control** shows whether it is on.
 
 ## First steps
 

@@ -6,14 +6,25 @@ Rectangle {
     id: pane
     color: Theme.background
     property bool paneFocused: false
+    property bool showLine: false            // Main.paneLine
     readonly property bool menuOpen: toolbar.menuOpen
     property Item toolbarHost
     property alias toolbar: toolbar
-    Keys.onTabPressed: event => {
-        if (toolbarHost && toolbar.visible) toolbar.firstControl.forceActiveFocus(Qt.TabFocusReason)
-        else event.accepted = false
+    // The stops of Tab in this pane, see Main.tabGroups().
+    function tabGroups() {
+        const shown = item => item && item.visible && item.enabled
+        return [Style.tabStops(toolbar), [pane], [loadImages].filter(shown),
+                articleId > 0 && !articleRemoved ? [scrollTarget()].filter(shown) : []]
     }
+    readonly property bool webFocused: scrollTarget()?.activeFocus ?? false
+    signal webLeft(int step)                 // Tab went past the last or first link of the page
     property bool showPrompt: true
+    // Between two feeds or folders (see ArticleList.stepView): the pane names the one just opened.
+    readonly property bool atStop: articleId <= 0 && App.articles.stop !== 0
+    // With no article open the pane names the open view. Its count doesn't follow a search, so a search has the prompt.
+    readonly property bool namesView: atStop || (articleId <= 0 && showPrompt && App.articles.searchQuery === "" && App.sidebar.heldTitle !== "")
+    // A search, say, ends the stop with no article to go on with, so a web page kept open for it closes.
+    onAtStopChanged: if (!atStop) Qt.callLater(() => { if (articleId <= 0 && !App.articles.stop) closeBrowser() })
     readonly property color messageColor: Style.readable(Theme.darkForeground, color)
     property var articleId: 0
     property var info: ({})
@@ -71,6 +82,14 @@ Rectangle {
         console.warn("web renderer stopped (status " + status + ", exit " + exitCode + ")")
         return true
     }
+    // Qt's threaded renderer on Wayland drops the picture of a web view while its window is not shown, as on
+    // another workspace, and a page that has not changed sends no new one: its place stays black. A color
+    // that differs by one step behind the page, set and taken back at once, makes Chromium draw it again.
+    // Unlike hiding the view for a moment, that leaves the page itself alone.
+    property bool redrawing: false
+    function redraw() { redrawing = true; redrawing = false }
+    function canvas(c) { return redrawing ? Qt.rgba(c.r, c.g, c.b > 0.5 ? c.b - 1 / 255 : c.b + 1 / 255, c.a) : c }
+    WindowReturn { window: pane.Window.window; onReturned: pane.redraw() }
     readonly property string browserUrl: browserOpen && isWebUrl(info.url) ? info.url : ""
     readonly property var browser: browserLoader.item
     function isWebUrl(u) { return /^https?:\/\//i.test(String(u || "")) }
@@ -103,6 +122,8 @@ Rectangle {
     }
     // At the end of a live page Space stays put: jumping to the next article there would surprise.
     function pageDown() {
+        // With no article there is nothing to scroll, and the hidden web view need not answer.
+        if (articleId <= 0) { if (!browserOpen) reachedEnd(); return }
         const v = scrollTarget(), live = browserOpen, id = articleId
         if (v) v.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !live && !pane.browserOpen && id === pane.articleId) pane.reachedEnd() })
     }
@@ -449,6 +470,27 @@ Rectangle {
         const content = articleId > 0 ? App.articleContent(articleId, reader) : null
         displayedContent = content && content.body !== undefined ? content : null
     }
+    // Chromium does not draw while AppKit animates the zoom of a window, and Qt fills the new part of the web view from
+    // beyond Chromium's last picture: from memory not drawn in yet, which is black on an opaque page, or by repeating
+    // the last row of pixels. So on a Mac the page is a trace short of opaque, for the pane to show there, and ends in
+    // a row of plain background.
+    readonly property string growingPage: Style.desktop.macOS
+        ? "<style>html{background:" + Theme.background + "fe!important}html::after{content:'';position:fixed;inset:auto 0 0;"
+          + "height:1px;background:" + Theme.background + ";z-index:2147483647;pointer-events:none}</style>" : ""
+    // A website is not ours to style, so its whole view is that trace short of opaque instead, and an item behind it
+    // has the background the page has now, read without a trace in it. That takes away the black, but not the last
+    // row, nor what an earlier, larger picture left there, which growingPage does for an article.
+    // That is the canvas of CSS: html's background, or body's if html has none. A body on top of html's background
+    // counts if it will cover the new part too: its style lets it grow with the view, or it is as large as the screen.
+    property bool readsBackground: Style.desktop.macOS      // tests turn it on elsewhere
+    readonly property string pageBackground: "(key=>{const c=new OffscreenCanvas(1,1).getContext('2d',{willReadFrequently:true}),root=document.documentElement,body=document.body,"
+        + "html=root?getComputedStyle(root):{backgroundColor:'transparent'},s=html.colorScheme,fill=color=>{c.fillStyle=color;c.fillRect(0,0,1,1)},pixel=()=>c.getImageData(0,0,1,1).data;fill(html.backgroundColor);"
+        + "if(body){const style=body.computedStyleMap(),box=body.getBoundingClientRect(),grows=(name,view,most)=>{const v=String(style.get(name)),px=/px$/.test(v)?parseFloat(v):NaN;"
+        + "return v==='auto'&&name==='width'||v==='none'||v==='100%'||Math.abs(px-view)<1||px>=most},wide=name=>grows(name,innerWidth,screen.width),high=name=>grows(name,innerHeight,screen.height);"
+        + "if(!pixel()[3]||box.width>root.clientWidth-20&&wide('width')&&wide('max-width')&&box.height>root.clientHeight-20&&(high('height')||high('min-height')||box.height>=screen.height))"
+        + "fill(getComputedStyle(body).backgroundColor)}"
+        + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
+        + "console.log(key,...pixel())})"
     function render(once = false, position = null) {
         if (!profileReady) return
         ++renderGeneration
@@ -469,7 +511,7 @@ Rectangle {
         if (!displayedContent) { web.loadHtml("", ""); return }
         // The rill-document mark tells settle which render's document is shown: until Chromium has
         // replaced it, the previous one still is.
-        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'),
+        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">' + growingPage),
                      displayedContent.documentUrl)
     }
 
@@ -487,7 +529,8 @@ Rectangle {
     Connections { target: Theme; function onChanged() { pane.themeGeneration++ } }
 
     function resetDocument() {
-        if (!info.id) closeBrowser()
+        // After a stop the web page goes on with the next article. This can run before atStop is up to date.
+        if (!info.id && !(articleId <= 0 && App.articles.stop)) closeBrowser()
         const reader = info.readingMode === "reader"
         const website = info.readingMode === "website"
         // A pending manual request can finish on a return visit. A Website
@@ -559,14 +602,17 @@ Rectangle {
         imagePolicy.install(web.profile, App.offlineImages)
         profileReady = true
         if (articleId > 0) render()
-        browserProfile.httpUserAgent = browserProfile.httpUserAgent.replace(/\s*QtWebEngine\/\S+/, "")
+        browserProfile.httpUserAgent = browserAgent(browserProfile.httpUserAgent)
     }
+    // On a Mac, Chromium always names macOS 10.15.7. Some sites (zive.cz) answer that with an error if the Chrome version
+    // is not a recent one, which Qt's never is. The oldest macOS that Rill runs on passes, and is the same for everyone.
+    function browserAgent(ua) { return ua.replace(/\s*QtWebEngine\/\S+/, "").replace("Mac OS X 10_15_7", "Mac OS X 14_4") }
     Connections {
         target: pane.browserProfile
         function onDownloadRequested(download) { download.cancel() }
     }
 
-    FocusInset { active: pane.paneFocused }
+    FocusInset { active: pane.showLine && pane.paneFocused }
     Item {
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
         width: 24
@@ -721,7 +767,6 @@ Rectangle {
             objectName: "articleToolbar"
             parent: pane.toolbarHost || toolbarSpace
             anchors.fill: parent
-            nextControl: !pane.toolbarHost ? null : loadImages.visible && loadImages.enabled ? loadImages : pane.scrollTarget()
             visible: pane.articleId > 0 && !pane.articleRemoved
             info: pane.info
             readerView: pane.readerView
@@ -760,6 +805,8 @@ Rectangle {
                 pane.keepPlace(function(p) { pane.render(!pane.awayFromArticle, p) })
             }
         }
+        // Chromium moves Tab between links by itself, and then on to the item beside its view.
+        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus) pane.webLeft(-1) }
         WebEngineView {
             id: web
             // Chromium includes potentially private resource URLs in CSP diagnostics.
@@ -772,12 +819,14 @@ Rectangle {
             x: pane.surfaceX(width)
             clip: Style.desktop.macOS
             anchors { top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
-            // A rejected loadHtml can leave the previous article in Chromium.
-            visible: !pane.browserOpen && !pane.loadFailed
+            // Without an article this would be an empty page as large as the pane, and on a Mac Chromium leaves
+            // part of it black for a moment when the window grows. A rejected loadHtml can leave the previous
+            // article in Chromium.
+            visible: pane.articleId > 0 && !pane.articleRemoved && !pane.browserOpen && !pane.loadFailed
             // A click gives the view focus, or Chromium drops clicks in cross-site iframes (embedded
             // players); Rill's window shortcuts still win over the focused view.
             activeFocusOnPress: true
-            backgroundColor: Theme.background
+            backgroundColor: pane.canvas(Style.desktop.macOS ? Qt.color("transparent") : Theme.background)   // see growingPage
             // Spec §10: JavaScript stays on so embedded players (their own origin, in iframes) work; the
             // article document's `script-src 'none'` CSP keeps feed HTML's scripts and on* handlers inert.
             settings.javascriptEnabled: true
@@ -874,9 +923,11 @@ Rectangle {
 
         // ---- browser view ----------------------------------------------------------------
         // Created only while the page is shown: closing it destroys the page (audio and video stop).
+        Rectangle { anchors.fill: browserLoader; color: pane.browser && !pane.pageStopped ? pane.browser.background : "transparent" }   // see pageBackground
         Loader {
             id: browserLoader
             anchors { left: parent.left; right: parent.right; top: toolbarSpace.bottom; bottom: parent.bottom }
+            opacity: Style.desktop.macOS ? 0.998 : 1   // see pageBackground; Qt takes more than 0.999 for opaque
             active: pane.browserOpen && pane.browserUrl !== ""
             sourceComponent: WebEngineView {
                 id: page
@@ -884,12 +935,34 @@ Rectangle {
                 // iframes, where most cookie-consent popups live. Rill's window shortcuts still win
                 // over the focused page, so single keys, arrows and Space keep acting on Rill; the
                 // cost (spec non-goal) is that a page form or search box can't be typed into.
-                // Leave the browser canvas at its default. Pages with no CSS
-                // background can otherwise paint black text on a dark theme.
+                // White is the default of a browser. Pages with no CSS background
+                // can otherwise paint black text on a dark theme.
+                backgroundColor: pane.canvas(Qt.color("white"))
                 activeFocusOnPress: true
                 profile: pane.browserProfile
                 // As for the article view: a live site's console output names its URLs and resources.
-                onJavaScriptConsoleMessage: function(level, message, line, source) {}
+                onJavaScriptConsoleMessage: function(level, message, line, source) {
+                    const [key, r, g, b] = message.split(" ", 4)
+                    if (key === backgroundKey) background = Qt.rgba(r / 255, g / 255, b / 255, 1)
+                }
+                // The script logs its answer: Qt crashes when the reply to a callback finds the page closed.
+                // The site cannot see the key, so it cannot answer for the script.
+                property string backgroundKey: "rill" + Math.random()
+                property color background: "transparent"
+                readonly property string readBackground: pane.pageBackground + "('" + backgroundKey + "')"
+                // First as a document starts, still empty and white, so that it never has the color of the page before it.
+                userScripts.collection: pane.readsBackground ? [{ name: "background", sourceCode: readBackground,
+                    injectionPoint: WebEngineScript.DocumentCreation, worldId: WebEngineScript.ApplicationWorld }] : []
+                // Qt does not run that script in the first document of a new process, as another site gets one. With a new
+                // key, a late answer from the old process does not count either.
+                onRenderProcessPidChanged: if (pane.readsBackground) { background = "white"; backgroundKey = "rill" + Math.random() }
+                onLoadProgressChanged: if (pane.readsBackground) runJavaScript(readBackground, WebEngineScript.ApplicationWorld)
+                // A page can change its colors at any time, and once the window grows it is too late to ask.
+                Timer {
+                    interval: 1000; repeat: true; triggeredOnStart: true
+                    running: pane.readsBackground && page.loadProgress > 0 && !pane.pageStopped && Qt.application.state === Qt.ApplicationActive
+                    onTriggered: page.runJavaScript(page.readBackground, WebEngineScript.ApplicationWorld)
+                }
                 settings.javascriptEnabled: true
                 settings.localStorageEnabled: true
                 settings.javascriptCanOpenWindows: false
@@ -944,6 +1017,7 @@ Rectangle {
                 }
             }
         }
+        Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus) pane.webLeft(1) }
         Rectangle {
             id: progress
             anchors { left: browserLoader.left; top: browserLoader.top }
@@ -957,7 +1031,7 @@ Rectangle {
         Text {
             anchors.centerIn: browserLoader
             width: Math.min(420, browserLoader.width - 48)
-            visible: pane.browserOpen && (pane.browserFailed || pane.browserUrl === "")
+            visible: pane.browserOpen && !pane.atStop && (pane.browserFailed || pane.browserUrl === "")
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
             text: pane.browserUrl === "" ? "This article has no web page" : "This page could not be loaded — press V to open it in the browser"
             color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
@@ -976,9 +1050,32 @@ Rectangle {
         Text {
             objectName: "articlePrompt"
             anchors.centerIn: parent
-            visible: pane.articleId <= 0 && pane.showPrompt
+            visible: pane.articleId <= 0 && pane.showPrompt && !pane.namesView
             text: "Select an article"
             color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+        }
+        Column {
+            objectName: "viewStop"
+            anchors.centerIn: parent
+            width: Math.min(420, parent.width - 48)
+            visible: pane.namesView
+            spacing: 4
+            Text {
+                objectName: "viewStopTitle"
+                width: parent.width
+                text: App.sidebar.heldTitle
+                textFormat: Text.PlainText
+                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap; maximumLineCount: 3; elide: Text.ElideRight
+                color: Theme.brightForeground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(18); font.weight: Font.DemiBold
+            }
+            Text {
+                objectName: "viewStopCount"
+                readonly property int count: App.sidebar.heldCount
+                width: parent.width
+                text: (count || "No") + (App.viewMode === 2 ? " starred" : " unread") + (count === 1 ? " article" : " articles")
+                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                color: pane.messageColor; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(13)
+            }
         }
     }
 }

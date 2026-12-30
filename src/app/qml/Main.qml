@@ -34,13 +34,21 @@ ApplicationWindow {
     }
 
     // ---- state ----------------------------------------------------------------
-    readonly property int mode: Style.modeFor(width)           // 3 panes, 2 overlay, 1 stack
+    readonly property int mode: Style.modeFor(panes.span)      // 3 panes, 2 overlay, 1 stack
     property bool accountsVisible: false                     // shown on Left from the sidebar, not persisted
     property bool sidebarCollapsed: App.settings.sidebarCollapsed
     property bool overlayOpen: false
     property int stackDepth: 2                                 // 0 accounts, 1 sidebar, 2 list, 3 article
     property int focusedPane: 2
     property Item paneControl: null
+    // Moving between panes with the keys shows a line on one where no selected row says that they work there.
+    // A press puts it away.
+    property bool paneLine: false
+    function moveByKey(move) {
+        const before = activeFocusItem
+        move()
+        if (activeFocusItem !== before) paneLine = true
+    }
     property var currentArticleId: 0
     property int paneBeforeWebsite: -1                         // focused when the Website default took focus
     property alias confirmDialog: confirm
@@ -80,11 +88,14 @@ ApplicationWindow {
     // Tab can cross panes without going through moveFocus. Keep the button's
     // own Enter/Space handling, but send navigation keys to its pane.
     onActiveFocusItemChanged: {
-        // A click back into an open query must keep its pane on the stack
-        // even while the selected story's website is still open.
-        if (modal || !activeFocusItem || (browserOpen && !(activeFocusItem instanceof TextInput))) return
+        if (modal || !activeFocusItem) return
         if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
             paneControl = null
+        // A click back into an open query must keep its pane on the stack
+        // even while the selected story's website is still open.
+        if (!browserOpen || activeFocusItem instanceof TextInput) followControl()
+    }
+    function followControl() {
         if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput)) return
         for (let item = activeFocusItem; item; item = item.parent) {
             if (item === welcomeScreen) { paneControl = activeFocusItem; return }
@@ -159,6 +170,40 @@ ApplicationWindow {
         let i = v.indexOf(focusedPane); if (i < 0) i = 0
         focusPane(v[Math.max(0, Math.min(v.length - 1, i + step))])
     }
+    // Tab stops once at each pane and each group of buttons, in the order they are on screen. Left and Right
+    // choose within a group. Header and panes share groups on the Mac, so Qt's own order doesn't fit.
+    function tabGroups() {
+        const shown = visiblePanes()
+        return [shown.includes(0) ? [accountsPane] : [], shown.includes(1) ? [sidebar] : [],
+                Style.tabStops(macToolbar.navigation).concat(Style.tabStops(sidebar)),
+                ...(shown.includes(2) ? articleList.tabGroups() : []), ...(shown.includes(3) ? articleView.tabGroups() : []),
+                Style.tabStops(updateBanner), Style.tabStops(banner), syncNotice.visible ? [syncNotice] : []]
+            .filter(group => group.length)
+    }
+    function focusStep(step, from) {
+        const groups = tabGroups()
+        let i = groups.findIndex(group => group.some(item => from ? item === from : item.activeFocus))
+        if (i < 0 && step < 0) i = 0
+        const next = groups[(i + step + groups.length) % groups.length]
+        const pane = [accountsPane, sidebar, articleList, articleView].indexOf(next[0])
+        if (pane >= 0) { focusPane(pane); return }
+        if (next[0] === articleView.scrollTarget()) { focusedPane = 3; paneControl = null }
+        const modes = articleList.viewSwitch
+        focusControl(next.includes(modes.current) ? modes.current : next[0], step)
+    }
+    // Also while a website is open, the next keys belong to the pane of this control.
+    function focusControl(item, step) {
+        item.forceActiveFocus(step > 0 ? Qt.TabFocusReason : Qt.BacktabFocusReason)
+        followControl()
+    }
+    // Left and Right on a button: the one beside it. A button on its own leaves them to the panes.
+    function stepInGroup(step) {
+        const group = tabGroups().find(items => items.some(item => item.activeFocus))
+        if (!group || group.length < 2) return false
+        const i = group.findIndex(item => item.activeFocus) + step
+        if (i >= 0 && i < group.length) focusControl(group[i], step)
+        return true
+    }
     function showArticle(id) {
         currentArticleId = id
         if (mode === 1) { stackDepth = 3; focusPane(3) }
@@ -196,7 +241,8 @@ ApplicationWindow {
         else if (d > 0) articleList.next(); else articleList.previous()
     }
     // Down/Up: as J/K, except that the focused article pane scrolls the article a line instead.
-    function arrowStep(d) { if (focusedPane === 3) articleView.scrollLines(d); else step(d) }
+    // With no article open there is nothing to scroll.
+    function arrowStep(d) { if (focusedPane === 3 && currentArticleId > 0) articleView.scrollLines(d); else step(d) }
     function browseSidebar(step) { browsingSidebar = true; if (step > 0) sidebar.next(); else sidebar.previous(); browsingSidebar = false }
     function restoreFocus() {
         if (dialogs.dialogOpen) return
@@ -232,6 +278,15 @@ ApplicationWindow {
         anchors.fill: parent
         anchors.bottomMargin: footer.fullWidth ? footer.height : 0
 
+        // The width the panes share, and what the layout follows from. Both change in one step, so that no pane
+        // gets the new width in the old layout. The panes slide when one of them hides or shows, but a resize
+        // moves them at once, also out of a slide: they would trail behind the edge of the window.
+        property int span: win.width
+        property bool resizing: false
+        function follow() { resizing = true; span = win.width; resizing = false }
+        Connections { target: win; function onWidthChanged() { panes.follow() } }
+        Component.onCompleted: follow()
+
         // Persisted widths are capped so the article pane keeps Style.articleMin (spec §13) at any
         // window width: the list gives way first, then the sidebar, then the accounts pane. The
         // overlay (mode 2) keeps its own widths; only the list shares the row with the article there.
@@ -239,17 +294,19 @@ ApplicationWindow {
         // slides to x 0 and keeps its width (listMaxW counts the left panes as if they were there),
         // and the article pane takes the rest.
         readonly property bool leftHidden: win.browserOpen && win.mode === 3
-        readonly property int accountsMaxW: Math.max(Style.accountsMin, width - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
-        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, width - Style.articleMin - Style.listMin - 2 - shownAccountsW)
-        readonly property int listMaxW: Math.max(Style.listMin, width - Style.articleMin - 1 - (win.mode === 3 ? shownAccountsW + shownSidebarW + (shownSidebarW > 0 ? 1 : 0) : 0))
+        readonly property int accountsMaxW: Math.max(Style.accountsMin, span - Style.articleMin - Style.listMin - 1 - (win.sidebarCollapsed ? 0 : Style.sidebarMin + 1))
+        readonly property int sidebarMaxW: Math.max(Style.sidebarMin, span - Style.articleMin - Style.listMin - 2 - shownAccountsW)
+        readonly property int listMaxW: Math.max(Style.listMin, span - Style.articleMin - 1 - (win.mode === 3 ? shownAccountsW + shownSidebarW + (shownSidebarW > 0 ? 1 : 0) : 0))
         readonly property int shownAccountsW: !win.accountsVisible ? 0 : Math.min(accountsSplit.dragging ? accountsSplit.dragValue : App.settings.accountsWidth, win.mode === 3 ? accountsMaxW : Style.accountsMax)
         readonly property int shownSidebarW: win.sidebarCollapsed ? 0 : Math.min(sidebarSplit.dragging ? sidebarSplit.dragValue : App.settings.sidebarWidth, win.mode === 3 ? sidebarMaxW : Style.sidebarMax)
         readonly property int accountsW: leftHidden ? 0 : shownAccountsW
         readonly property int sidebarW: leftHidden ? 0 : shownSidebarW
         readonly property int listW: Math.min(listSplit.dragging ? listSplit.dragValue : App.settings.listWidth, listMaxW)
-        readonly property bool animate: !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
+        readonly property bool animate: !resizing && !accountsSplit.dragging && !sidebarSplit.dragging && !listSplit.dragging && !articleList.dragging && !articleView.dragging
 
+        // Both read span whatever the layout: a resize writes every pane's place again, which ends its slide.
         function paneX(i) {
+            if (span <= 0) return 0
             if (win.mode === 3) return i === 0 ? 0 : i === 1 ? accountsW : i === 2 ? accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) : accountsW + sidebarW + (sidebarW > 0 ? 1 : 0) + listW + 1
             if (win.mode === 2) {
                 // Off-screen by the overlay's real width (it ignores the collapsed flag), not sidebarW,
@@ -258,48 +315,57 @@ ApplicationWindow {
                 if (i === 1) return win.overlayOpen ? accountsW : -App.settings.sidebarWidth
                 return i === 2 ? 0 : listW + 1
             }
-            return i < win.stackDepth ? -width / 3 : i === win.stackDepth ? 0 : width
+            return i < win.stackDepth ? -span / 3 : i === win.stackDepth ? 0 : span
         }
         function paneW(i) {
-            if (win.mode === 1) return width
+            if (span <= 0) return 0
+            if (win.mode === 1) return span
             if (i === 0) return accountsW
             if (i === 1) return win.mode === 2 ? App.settings.sidebarWidth : sidebarW
             if (i === 2) return listW
-            return win.mode === 3 ? width - paneX(3) : width - listW - 1
+            return win.mode === 3 ? span - paneX(3) : span - listW - 1
         }
         function paneOpacity(i) { return win.mode === 1 && i < win.stackDepth ? 0.6 : 1 }
+
+        readonly property int slide: win.mode === 1 ? Style.stackPush : Style.paneSlide
+        PanePlace { id: accountsPlace; animate: panes.animate; duration: panes.slide; x: panes.paneX(0); width: panes.paneW(0) }
+        PanePlace { id: sidebarPlace; animate: panes.animate; duration: win.mode === 2 ? Style.overlaySlide : panes.slide; x: panes.paneX(1); width: panes.paneW(1) }
+        PanePlace { id: listPlace; animate: panes.animate; duration: panes.slide; x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2) }
+        PanePlace { id: articlePlace; animate: panes.animate; duration: panes.slide; x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3) }
 
         AccountsPane {
             id: accountsPane
             enabled: panes.exposed.includes(0)
             // Stack mode: z 0 for every pane, so declaration order (accounts < sidebar < list < view)
             // keeps the pane on top of the stack above the ones it was pushed over.
-            x: panes.paneX(0); width: panes.paneW(0); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
+            x: accountsPlace.x; width: accountsPlace.width; height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(0); clip: true
             paneFocused: win.focusedPane === 0
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
+            showLine: win.paneLine
+            onAccountSelected: win.currentArticleId = 0
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         Sidebar {
             id: sidebar
             refreshHost: Style.desktop.macOS ? macToolbar.refreshHost : null
-            nextControl: refreshHost && articleList.enabled ? articleList.firstControl : null
             enabled: panes.exposed.includes(1)
-            x: panes.paneX(1); width: panes.paneW(1); height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
+            x: sidebarPlace.x; width: sidebarPlace.width; height: parent.height; z: win.mode === 2 ? 5 : win.mode === 1 ? 0 : 1
             opacity: panes.paneOpacity(1); clip: true
             paneFocused: win.focusedPane === 1
+            showLine: win.paneLine
             // A click (or N/P) opens the selected view: closes the overlay or pushes the list. J/K only
-            // move the selection, so subscriptions can be browsed; Enter then opens the list.
-            onViewSelected: function(kind, id) { if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2) }
+            // move the selection, so subscriptions can be browsed; Enter then opens the list. Another
+            // view closes the article, which belongs to what was open before.
+            onViewSelected: function(kind, id, another) {
+                if (another) win.currentArticleId = 0
+                if (!win.browsingSidebar && win.mode !== 3) win.ensureFocusVisible(2)
+            }
             onReorderStarted: win.focusPane(1)
             onSubscribeRequested: addFeed.show()
             onRefreshRequested: App.refresh()
             onSettingsRequested: win.toggleSettings()
             onManageRequested: function(kind, itemId, removing, parentId) { editor.begin(kind, itemId, removing, parentId) }
             onTagManageRequested: function(tagId, removing) { tagEditor.begin(tagId, removing) }
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : win.mode === 2 ? Style.overlaySlide : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         Scrim { shown: win.mode === 2 && win.overlayOpen; z: 4; onClicked: win.popStack() }
@@ -308,36 +374,38 @@ ApplicationWindow {
             onDeleteRequested: id => win.requestDeleteSaved(id)
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
             openArticleId: win.currentArticleId
-            // Reparenting into the header moves the buttons ahead of the list in Qt's Tab chain.
-            viewSwitch.nextControl: headerHost && articleView.toolbar.visible ? articleView.toolbar.firstControl : null
             enabled: panes.exposed.includes(2)
             onSearchRequested: win.openSearch()
-            x: panes.paneX(2) + articleList.dragOffset; width: panes.paneW(2)
+            x: listPlace.x; width: listPlace.width
             height: parent.height
             opacity: panes.paneOpacity(2); clip: true
             paneFocused: win.focusedPane === 2
+            showLine: win.paneLine
             paneExposed: enabled && !settingsPage.visible
             stackMode: win.mode === 1
             // Clicking a story returns the keys to the list, except when following links in Website mode.
             onFocusRequested: if (!win.browserOpen) win.ensureFocusVisible(2)
             onArticleActivated: function(id) { win.showArticle(id) }
+            onStopped: win.showArticle(0)
             onPopRequested: win.popStack()
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
         ArticleView {
             id: articleView
             toolbarHost: Style.desktop.macOS ? macToolbar.articleHost : null
             enabled: panes.exposed.includes(3)
-            x: panes.paneX(3) + articleView.dragOffset; width: panes.paneW(3)
+            x: articlePlace.x; width: articlePlace.width
             height: parent.height - (footer.fullWidth ? 0 : footer.height)
             opacity: panes.paneOpacity(3); clip: true
             paneFocused: win.focusedPane === 3
+            showLine: win.paneLine
             stackMode: win.mode === 1
             articleId: win.currentArticleId
             showPrompt: articleList.emptyKind === ""
             onArticleFocusRequested: win.ensureFocusVisible(3)
+            onWebLeft: step => win.moveByKey(() => win.focusStep(step, scrollTarget()))
+            // The website takes a press itself. The keys follow it there, also from the list.
+            onWebFocusedChanged: if (webFocused && browserOpen && !win.modal) { win.focusedPane = 3; win.paneControl = null }
             // An automatic page takes focus like Right does. When it closes itself (the next story
             // is not Website, or the load failed), focus goes back to the list it came from, so
             // the next keys walk the list and Right can reopen it. Stack mode stays on the story.
@@ -351,8 +419,6 @@ ApplicationWindow {
             onTagsRequested: tagsDlg.begin(articleView.articleId)
             onHighlightsRequested: function(focusId) { highlightsDlg.begin(articleView, focusId) }
             onPopRequested: win.popStack()
-            Behavior on x { enabled: panes.animate; NumberAnimation { duration: Style.d(win.mode === 1 ? Style.stackPush : Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
-            Behavior on width { enabled: panes.animate; NumberAnimation { duration: Style.d(Style.paneSlide); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint } }
             Behavior on opacity { NumberAnimation { duration: Style.d(Style.fade) } }
         }
 
@@ -665,10 +731,10 @@ ApplicationWindow {
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
     }
-    // A manual view change closes the web page. J/K keep following the article across feeds.
+    // A manual view change closes the web page. J/K keep following the article across feeds and folders.
     Connections { target: App
         function onFeedRemovalRequested(feedId) { editor.begin(5, feedId, true, 0) }
-        function onViewChanged() { if (win.browserOpen && !articleList.steppingFeed) win.closeBrowser() }
+        function onViewChanged() { if (win.browserOpen && !articleList.steppingView) win.closeBrowser() }
         function onViewModeChanged() { if (win.browserOpen) win.closeBrowser() } }
     Connections { target: App; function onAuthRequired(accountId, name) { banner.accountId = accountId; banner.show("Sign-in expired for " + name, "Sign in again") } }
     function viewAccount(id) {
@@ -725,25 +791,39 @@ ApplicationWindow {
     Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() }
         function onArticleOpenRequested(id) { win.openArticle(id) } }
 
+    // Above the header and the panes, so that it sees each press before a button or the web page takes it.
+    Item {
+        parent: win.header.parent
+        anchors.fill: parent
+        z: 1000
+        PointHandler { acceptedButtons: Qt.AllButtons; onActiveChanged: if (active) win.paneLine = false }
+    }
+
     // ---- keyboard map -----------------------------------------------------------
     // An open context menu takes the keys: arrows walk its items, and letters must not act behind it.
     readonly property bool menuOpen: sidebar.menuOpen || articleList.menuOpen || articleView.menuOpen
     readonly property bool readerEnabled: !welcome && !modal && !menuOpen
     readonly property bool keysEnabled: readerEnabled && !typing
     readonly property bool arrowsEnabled: keysEnabled
-    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(-1) }
-    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveFocus(1) }
-    Shortcut { sequences: ["Down"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
-    Shortcut { sequences: ["Up"]; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
-    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.toggleAccounts() }
-    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.toggleSidebar() }
-    Shortcut { sequences: ["J"]; enabled: win.keysEnabled; onActivated: win.step(1) }
-    Shortcut { sequences: ["K"]; enabled: win.keysEnabled; onActivated: win.step(-1) }
+    Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(-1) || win.moveFocus(-1)) }
+    Shortcut { sequences: ["Right"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(1) || win.moveFocus(1)) }
+    // The page keeps Tab for its links. Platforms differ in how they report Shift+Tab.
+    readonly property bool tabEnabled: readerEnabled && !articleView.webFocused
+    Shortcut { sequences: ["Tab"]; enabled: win.tabEnabled; onActivated: win.moveByKey(() => win.focusStep(1)) }
+    Shortcut { sequences: ["Shift+Tab", "Shift+Backtab", "Backtab"]; enabled: win.tabEnabled
+               onActivated: win.moveByKey(() => win.focusStep(-1)); onActivatedAmbiguously: activated() }
+    // A key held down pauses at a stop until it is pressed again, or it would open and read articles unseen.
+    Shortcut { sequences: ["Down"]; autoRepeat: !articleView.atStop; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
+    Shortcut { sequences: ["Up"]; autoRepeat: !articleView.atStop; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
+    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }
+    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleSidebar) }
+    Shortcut { sequences: ["J"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(1) }
+    Shortcut { sequences: ["K"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     // From the list (any mode) it goes to the rendered article, as Right would without the web page.
     Shortcut { autoRepeat: false; sequences: ["Return", "Enter"]
                enabled: win.keysEnabled && ((win.mode !== 3 && win.focusedPane <= 1) || (win.focusedPane === 2 && articleView.articleId > 0))
-               onActivated: win.ensureFocusVisible(win.focusedPane + 1) }
+               onActivated: win.moveByKey(() => win.ensureFocusVisible(win.focusedPane + 1)) }
     Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
     Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
     Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
@@ -792,7 +872,9 @@ ApplicationWindow {
     // Let the focused dialog, picker or menu handle its own Escape, including
     // when it is on top of Settings or has an open combo box.
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: win.readerEnabled && !sidebar.pendingDrag; onActivated: {
-        if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
+        if ((win.activeFocusItem instanceof ToolButton && !articleList.searchFocused) || syncNotice.activeFocus)
+            win.moveByKey(() => win.focusPane(win.focusedPane))
+        else if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }
 

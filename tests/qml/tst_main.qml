@@ -39,6 +39,7 @@ TestCase {
         if (bulkFeed > 0) { App.selectView(3, 0); TestSeed.removeFeed(bulkFeed); bulkFeed = 0 }
         App.settings.sidebarCollapsed = false
         frames.stop()
+        paneFrames.stop()
         TestSeed.clearReadLater()
         readers.closeAll()
     }
@@ -101,6 +102,234 @@ TestCase {
         }
     }
 
+    // Stepped into a feed or folder: it is named with its count, and no article is open.
+    function verifyStop(win, count) {
+        const { list, view } = win.parts
+        compare(win.currentArticleId, 0)
+        compare(list.currentIndex, -1)
+        const stop = findChild(view, "viewStop")
+        verify(stop.visible)
+        tryVerify(() => { const x = stop.mapToItem(win.contentItem, 0, 0).x; return x >= 0 && x + stop.width <= win.width })
+        verify(!findChild(view, "articlePrompt").visible)
+        compare(findChild(view, "viewStopTitle").text, App.sidebar.heldTitle)
+        compare(findChild(view, "viewStopCount").text, count)
+    }
+    // Another feed, folder or account chosen by hand closes the article, and the pane names what was chosen.
+    function test_choosingAnotherViewClosesTheArticle_data() {
+        return [
+            {tag: "N", width: 1400, pane: 3, key: Qt.Key_N},
+            {tag: "J in the sidebar", width: 1400, pane: 1, key: Qt.Key_J},
+            {tag: "J in the overlay", width: 900, pane: 1, key: Qt.Key_J},
+            {tag: "J in the stack", width: 500, pane: 1, key: Qt.Key_J},
+            {tag: "click", width: 1400, pane: 2, key: 0},
+            {tag: "account", width: 1400, pane: 0, key: Qt.Key_J},
+            {tag: "empty view", width: 1400, pane: 3, key: Qt.Key_N, empty: true},
+        ]
+    }
+    function test_choosingAnotherViewClosesTheArticle(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const { list, sidebar, view } = win.parts
+        const feed = TestSeed.localFeedId("https://alpha.example/feed"), other = TestSeed.localFeedId("https://beta.example/feed")
+        try {
+            if (data.pane && !data.empty) App.selectView(5, feed)
+            list.activate(0)
+            verify(win.currentArticleId > 0 && view.info.id)
+            const unread = App.unreadCountInView(3, 0)
+            const before = [App.viewKind, App.viewId, App.accountFilter].join()
+            if (data.pane === 0) win.toggleAccounts(); else win.ensureFocusVisible(data.pane)
+            compare(win.focusedPane, data.pane)
+            if (data.key) keyClick(data.key)
+            else {
+                const rows = sidebar.children.find(c => c.model === App.sidebar)
+                const row = rows.itemAtIndex(App.sidebar.nextSelectableRow(rows.currentIndex, 1))
+                mouseClick(row, row.width / 2, row.height / 2)
+            }
+            verify([App.viewKind, App.viewId, App.accountFilter].join() !== before)
+            compare(win.currentArticleId, 0)
+            verify(!view.info.id)
+            compare(list.currentIndex, -1)
+            compare(App.unreadCountInView(3, 0), unread)
+            const name = findChild(view, "viewStop")
+            verify(!findChild(view, "articlePrompt").visible)
+            if (data.empty) {
+                compare(App.articles.count, 0)
+                verify(!name.visible)                           // the list says that it is empty
+                return
+            }
+            if (data.pane) compare([App.viewKind, App.viewId], [5, other])
+            verify(name.visible)
+            compare(findChild(view, "viewStopTitle").text, data.pane ? "Beta" : "All Articles")
+            compare(findChild(view, "viewStopCount").text, App.unreadCountInView(App.viewKind, App.viewId) + " unread articles")
+            // Down goes on from the article pane too, which has nothing to scroll now.
+            if (data.pane === 3) {
+                compare(win.focusedPane, 3)
+                keyClick(Qt.Key_Down)
+                compare(win.currentArticleId, App.articles.articleIdAt(0))
+                verify(!name.visible)
+            }
+        } finally {
+            App.accountFilter = 0
+        }
+    }
+    // The feed or account that is already open is no other one, so the article stays.
+    function test_choosingTheOpenViewKeepsTheArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const { accounts, list, sidebar, view } = win.parts
+        App.selectView(5, TestSeed.localFeedId("https://alpha.example/feed"))
+        list.activate(0)
+        const open = win.currentArticleId
+        accounts.select()
+        compare(win.currentArticleId, open)
+        compare(list.currentArticleId, open)
+        const rows = sidebar.children.find(c => c.model === App.sidebar)
+        for (const kind of [5, 3]) {                            // the feed, then All Articles
+            if (kind === 3) { App.selectView(3, 0); list.activate(0) }
+            const shown = win.currentArticleId
+            const row = rows.itemAtIndex(rows.currentIndex)
+            mouseClick(row, row.width / 2, row.height / 2)
+            compare(App.viewKind, kind)
+            compare(win.currentArticleId, shown)
+            verify(view.info.id)
+        }
+    }
+    function test_spaceWithoutAnArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        verify(findChild(win.parts.view, "viewStop").visible)
+        keyClick(Qt.Key_Space)
+        compare(win.currentArticleId, App.articles.articleIdAt(0))
+    }
+    function test_folderBoundary_data() {
+        return [{tag: "wide", width: 1400, key: Qt.Key_J}, {tag: "stack", width: 500, key: Qt.Key_Down}]
+    }
+    function test_folderBoundary(data) {
+        const win = makeWin(data.width, true)
+        activate(win)
+        const { list, sidebar, view } = win.parts
+        const games = TestSeed.putInFolder(TestSeed.localFeedId("https://alpha.example/feed"), "Games")
+        const news = TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), "News")
+        try {
+            App.viewMode = 1
+            App.selectView(4, games)
+            compare(App.viewId, games)
+            win.ensureFocusVisible(2)
+            const step = key => { keyClick(key); return view.info.title }
+            while (list.currentIndex < App.articles.count - 1) step(Qt.Key_J)
+            compare(view.info.title, "Alpha two")
+            const unread = App.unreadCountInView(4, news)
+            verify(unread > 1)
+            // From the list, where a narrow window hides the article pane. The key is still held down.
+            if (data.tag === "stack") { keyClick(Qt.Key_Left); compare(win.focusedPane, 2) }
+            keyPress(data.key)
+            for (let n = 0; n < 5; ++n) verify(TestSeed.repeatKey(data.key))
+            compare([App.viewKind, App.viewId], [4, news])
+            compare(sidebar.currentRow, App.sidebar.rowForView(4, news))
+            verifyStop(win, unread + " unread articles")
+            compare(App.unreadCountInView(4, news), unread)
+            keyRelease(data.key)
+            compare(step(data.key), App.articleDetails(App.articles.articleIdAt(0)).title)
+            compare(App.unreadCountInView(4, news), unread - 1)
+            // Everything in Games is read, so there is nothing to go back to.
+            step(Qt.Key_K)
+            compare(App.viewId, news)
+            verify(win.currentArticleId)
+            App.viewMode = 0
+            App.selectView(4, news)
+            list.activate(0)
+            step(Qt.Key_K)
+            compare(App.viewId, games)
+            verifyStop(win, "No unread articles")
+            step(Qt.Key_K)
+            compare(view.info.title, "Alpha three")             // read, so not in Unread
+            // A click in the list, another mode or a view chosen by hand ends the stop.
+            for (const leave of [() => list.activate(0), () => { App.viewMode = 1 }, () => App.selectView(4, news), () => { list.focusSearch(); list.searchText = "a" }]) {
+                App.viewMode = 0
+                App.selectView(4, games)
+                list.activate(App.articles.count - 1)
+                list.next()
+                verify(view.atStop)
+                leave()
+                verify(!view.atStop)
+                list.closeSearch()
+            }
+        } finally {
+            App.viewMode = 0
+            App.selectView(3, 0)
+            TestSeed.resetSubscriptions()
+        }
+    }
+
+    // A feed that opens its articles as web pages closes the page at the stop and gives the keys back.
+    function test_feedBoundaryWebsite() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const { list, view } = win.parts
+        view.browserLoads = false
+        const alpha = TestSeed.localFeedId("https://alpha.example/feed")
+        const beta = TestSeed.localFeedId("https://beta.example/feed")
+        App.openFeedMenuAction(beta, "reading:website")
+        try {
+            App.selectView(5, alpha)
+            win.focusPane(2)
+            list.activate(App.articles.count - 1)
+            keyClick(Qt.Key_J)
+            compare(App.viewId, beta)
+            verifyStop(win, "2 unread articles")
+            verify(!win.browserOpen)
+            keyClick(Qt.Key_J)
+            compare(view.info.title, "Beta one")
+            verify(win.browserOpen)
+            keyClick(Qt.Key_K)
+            compare(App.viewId, alpha)
+            verifyStop(win, App.unreadCountInView(5, alpha) + " unread article" + (App.unreadCountInView(5, alpha) === 1 ? "" : "s"))
+            verify(!win.browserOpen)
+            compare(win.focusedPane, 2)
+            keyClick(Qt.Key_K)
+            compare(view.info.title, "Alpha three")
+        } finally {
+            App.openFeedMenuAction(beta, "reading:feed")
+        }
+    }
+
+    // Articles unstarred during the stop are neither opened nor marked read by the jump past them.
+    function test_feedBoundaryStarred() {
+        const account = App.articles.accountIdAt(0)
+        const marking = App.markReadOnScroll(account)
+        const win = makeWin(1400, true)
+        activate(win)
+        const { list, view } = win.parts
+        bulkFeed = TestSeed.addFeedWithUnread(60)
+        const beta = TestSeed.localFeedId("https://beta.example/feed")
+        App.selectView(5, beta)
+        const single = App.articles.articleIdAt(0)
+        const starred = App.articleDetails(single).isStarred
+        try {
+            App.setMarkReadOnScroll(account, true)
+            App.selectView(5, bulkFeed)
+            const ids = []
+            for (let row = 0; row < 60; ++row) ids.push(App.articles.articleIdAt(row))
+            for (const id of ids.concat(single)) App.setStarred(id, true)
+            App.viewMode = 2
+            App.selectView(5, beta)
+            win.focusPane(2)
+            list.next()
+            for (let n = 0; n < 5 && App.viewId !== bulkFeed; ++n) keyClick(Qt.Key_J)
+            verifyStop(win, "60 starred articles")
+            wait(750)
+            for (const id of ids.slice(0, 40)) App.setStarred(id, false)
+            compare(findChild(view, "viewStopCount").text, "20 starred articles")
+            keyClick(Qt.Key_J)
+            compare(win.currentArticleId, ids[40])
+            wait(750)
+            compare(ids.filter(id => App.articleDetails(id).isRead), [ids[40]])
+        } finally {
+            App.viewMode = 0
+            App.setMarkReadOnScroll(account, marking)
+            App.setStarred(single, starred)
+        }
+    }
     function test_feedBoundary_data() {
         return [{tag: "standard", compact: false}, {tag: "compact", compact: true}]
     }
@@ -124,6 +353,13 @@ TestCase {
             keyClick(Qt.Key_Up)
             compare(App.viewId, bulkFeed)
             compare(sidebar.currentRow, App.sidebar.rowForView(5, bulkFeed))
+            verifyStop(win, "450 unread articles")
+            wait(750)
+            const rows = list.children.find(item => item.model === App.articles)
+            rows.positionViewAtIndex(100, ListView.Beginning)      // K jumps back down from here
+            wait(750)
+            compare(App.unreadCountInView(5, bulkFeed), 450)
+            keyClick(Qt.Key_Up)
             compare(view.info.title, "Bulk 0")
             compare(list.currentIndex, App.articles.count - 1)
             verify(list.activeFocus)
@@ -132,12 +368,30 @@ TestCase {
             wait(750)
             compare(App.unreadCountInView(5, bulkFeed), 449)
             App.setMarkReadOnScroll(account, false)
-            const rows = list.children.find(item => item.model === App.articles)
             rows.positionViewAtBeginning()
             rows.positionViewAtEnd()
             wait(50)
             compare(App.viewId, bulkFeed)
             compare(view.info.title, "Bulk 0")
+            keyClick(Qt.Key_Down)
+            compare(App.viewId, feed)
+            verifyStop(win, "No unread articles")
+            // Turning around at the stop goes back.
+            keyClick(Qt.Key_Up)
+            compare(App.viewId, bulkFeed)
+            verifyStop(win, "449 unread articles")
+            // Space finds nothing after the last article, and does not answer late in the next feed.
+            App.setRead(single, false)
+            keyClick(Qt.Key_Space)
+            keyClick(Qt.Key_Down)
+            compare(App.viewId, feed)
+            wait(300)
+            verifyStop(win, "1 unread article")
+            keyClick(Qt.Key_Space)
+            compare(win.currentArticleId, single)
+            keyClick(Qt.Key_Up)
+            keyClick(Qt.Key_Down)
+            verifyStop(win, "No unread articles")
             keyClick(Qt.Key_Down)
             compare(win.currentArticleId, single)
             list.next()
@@ -146,7 +400,25 @@ TestCase {
             keyClick(Qt.Key_Up)
             compare(win.currentArticleId, single)
             keyClick(Qt.Key_K)
-            verify(win.browserOpen)
+            verifyStop(win, "449 unread articles")
+            verify(win.browserOpen && !view.browser)          // no page, and no sound, until the next article
+            // A search ends the stop, and the web page with it.
+            keyClick(Qt.Key_Slash)
+            keyClick(Qt.Key_B)
+            tryVerify(() => !win.browserOpen)
+            verify(findChild(view, "articlePrompt").visible && !findChild(view, "viewStop").visible)
+            verify(sidebar.enabled)
+            list.closeSearch()
+            App.selectView(5, feed)
+            win.focusPane(2)
+            list.next()
+            verify(win.openBrowser())
+            keyClick(Qt.Key_K)
+            verifyStop(win, "449 unread articles")
+            verify(win.browserOpen && !view.browser)
+            keyClick(Qt.Key_K)
+            compare(view.info.title, "Bulk 0")
+            verify(win.browserOpen && view.browser)
             compare(win.focusedPane, 3)
             keyClick(Qt.Key_K)
             compare(view.info.title, "Bulk 1")
@@ -165,6 +437,7 @@ TestCase {
             list.next()
             list.previous()
             App.selectView(5, feed)
+            verify(!view.atStop)
             list.next()
             wait(550)
             compare(win.currentArticleId, single)
@@ -213,11 +486,16 @@ TestCase {
             compare(view.info.title, "Alpha one")
             list.activate(2)
             list.next()
+            verifyStop(win, "2 unread articles")
+            list.next()
             compare(view.info.title, "Beta one")
             list.next()
             compare(view.info.title, "Beta two")
             list.next()
+            verifyStop(win, "1 unread article")
+            list.next()
             compare(win.currentArticleId, single)
+            list.previous()
             list.previous()
             compare(App.viewId, beta)
             list.focusSearch()
@@ -233,6 +511,8 @@ TestCase {
             list.activate(0)
             list.previous()
             compare(App.viewMode, 1)
+            verifyStop(win, "2 unread articles")
+            list.previous()
             compare(view.info.title, "Alpha two")
             verify(!App.articles.isReadAt(0))
             App.setStarred(win.currentArticleId, true)
@@ -242,7 +522,10 @@ TestCase {
             list.next()
             list.previous()
             compare(App.viewMode, 2)
+            verifyStop(win, "1 starred article")
+            list.previous()
             compare(view.info.title, "Alpha two")
+            list.next()
             list.next()
             compare(win.currentArticleId, single)
         } finally {
@@ -374,6 +657,7 @@ TestCase {
                 const clearSearch = findChild(list, "clearSearch")
                 verify(clearSearch.visible)
                 verify(!findChild(win.parts.view, "articlePrompt").visible)
+                verify(!findChild(win.parts.view, "viewStop").visible)
                 keyClick(Qt.Key_Tab) // Close search
                 keyClick(Qt.Key_Tab)
                 verify(clearSearch.activeFocus)
@@ -383,7 +667,7 @@ TestCase {
                 compare(App.accountFilter, account)
                 compare(App.viewMode, 1)
                 verify(list.activeFocus && win.keysEnabled)
-                verify(findChild(win.parts.view, "articlePrompt").visible)
+                verify(findChild(win.parts.view, "viewStop").visible)
             }
             keyClick(Qt.Key_J)
             compare(win.currentArticleId, App.articles.articleIdAt(0))
@@ -943,6 +1227,114 @@ TestCase {
         }
     }
 
+    // The line on top of a pane says which one the keys work in. It waits until they are used to move there.
+    function paneLine(pane) { return Array.from(pane.children).find(child => child instanceof FocusInset) }
+    function test_paneLineWaitsForTheKeyboard_data() {
+        return [{tag: "omarchy"}, {tag: "macos"}, {tag: "windows"}]
+    }
+    function test_paneLineWaitsForTheKeyboard(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            desktopProfile = data.tag
+            compare(Style.desktop.platform, data.tag)
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { accounts, sidebar, list, view } = win.parts
+            const lines = [accounts, sidebar, list, view].map(paneLine)
+            const shown = () => lines.map(line => line.opacity).join(" ")
+            const feeds = sidebar.children.find(c => c.model === App.sidebar)
+            const clickFeed = () => {
+                const row = App.sidebar.rowForView(5, App.articleDetails(App.articles.articleIdAt(0)).feedId)
+                mouseClick(feeds.itemAtIndex(row))
+                compare(App.viewKind, 5)
+            }
+            verify(list.activeFocus)
+            compare(shown(), "0 0 0 0")                 // just opened
+            clickFeed()
+            verify(list.activeFocus)
+            compare(shown(), "0 0 0 0")
+            keyClick(Qt.Key_J)                          // the first key still reads the first story, whose row shows it
+            const rows = list.children.find(c => c.model === App.articles)
+            verify(win.currentArticleId > 0 && rows.currentItem.focused)
+            compare(shown(), "0 0 0 0")
+
+            App.selectView(3, 0)
+            keyClick(Qt.Key_Left)
+            verify(feeds.currentItem.focused)
+            compare(shown(), "0 0 0 0")
+            keyClick(Qt.Key_Right)
+            compare(win.focusedPane, 2)
+            compare(shown(), "0 0 1 0")                 // no story is selected to show it
+            clickFeed()
+            compare(shown(), "0 0 0 0")
+
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_Return)
+            compare(win.focusedPane, 3)
+            compare(shown(), "0 0 0 1")
+            mouseClick(view, view.width / 2, view.height - 40)     // Chromium takes this press itself
+            compare(shown(), "0 0 0 0")
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Left)
+            keyClick(Qt.Key_U)
+            compare(win.focusedPane, 0)
+            const people = accounts.children.find(c => c.model === App.accounts)
+            verify(people.count > 1 && people.currentItem.focused)
+            compare(shown(), "0 0 0 0")                 // the selected account shows it
+            keyClick(Qt.Key_J)
+            compare(people.currentIndex, 1)
+            verify(people.currentItem.focused && !people.itemAtIndex(0).focused)
+            compare(shown(), "0 0 0 0")
+            keyClick(Qt.Key_K)
+            people.contentY = people.currentItem.height            // as with more accounts than fit
+            compare(shown(), "1 0 0 0")
+            mouseClick(accounts, accounts.width / 2, accounts.height - 10)
+            compare(shown(), "0 0 0 0")
+
+            if (data.tag !== "macos") return
+            keyClick(Qt.Key_Right)
+            keyClick(Qt.Key_Right)
+            App.selectView(3, 0)
+            compare(shown(), "0 0 1 0")
+            mouseClick(findChild(win.header, "macToolbar"), 300, 4)       // above the window's content
+            compare(shown(), "0 0 0 0")
+        } finally {
+            App.settings.reduceMotion = motion
+            App.accountFilter = 0
+            desktopProfile = ""
+        }
+    }
+    function test_paneLineNeedsAMove() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const list = win.parts.list, line = paneLine(list)
+            win.sidebarCollapsed = true
+            keyClick(Qt.Key_Left)                       // nowhere to go
+            verify(list.activeFocus)
+            compare(line.opacity, 0)
+            keyClick(Qt.Key_Backslash, Qt.ControlModifier)
+            verify(!win.sidebarCollapsed && win.parts.sidebar.activeFocus)
+            keyClick(Qt.Key_Right)
+            verify(list.activeFocus)
+            compare(line.opacity, 1)
+
+            App.articles.searchQuery = "no story says this"
+            tryCompare(list, "emptyKind", "noMatches")
+            mouseClick(list, list.width / 2, list.height / 4)
+            compare(line.opacity, 0)
+            keyClick(Qt.Key_Right)                      // no story to read
+            verify(list.activeFocus)
+            compare(line.opacity, 0)
+        } finally {
+            App.articles.searchQuery = ""
+            App.settings.reduceMotion = motion
+        }
+    }
+
     function test_scrolledPaneFocus_data() {
         return [{tag: "stories", sidebar: false}, {tag: "subscriptions", sidebar: true}]
     }
@@ -960,9 +1352,16 @@ TestCase {
             const rows = pane.children.find(child => child.model === (data.sidebar ? App.sidebar : App.articles))
             const inset = pane.children.find(child => child instanceof FocusInset)
             tryVerify(() => rows.currentItem && rows.currentItem.focused)
+            win.update()            // the frame after the key may already be there, see ReaderWindows.activate()
             verify(waitForRendering(rows))
             compare(inset.opacity, 0)
             const index = rows.currentIndex
+            if (!data.sidebar) {
+                keyClick(Qt.Key_Left)
+                keyClick(Qt.Key_Right)          // J alone would not show the line
+                tryVerify(() => rows.currentItem.focused)
+                compare(rows.currentIndex, index)
+            }
             mouseWheel(rows, 80, 120, 0, -960)
             tryVerify(() => !rows.moving && rows.currentItem.y + rows.currentItem.height <= rows.contentY)
             tryCompare(inset, "opacity", 1)
@@ -979,6 +1378,316 @@ TestCase {
         } finally {
             App.settings.reduceMotion = motion
             TestSeed.setTheme(true, 12)
+        }
+    }
+
+    // Every stop of one round of Tab. Buttons by name, the panes and the page by what they are.
+    function tabStop(win) {
+        const { accounts, sidebar, list, view } = win.parts
+        const item = win.activeFocusItem
+        const pane = [accounts, sidebar, list, view].indexOf(item)
+        return pane >= 0 ? ["accounts", "sidebar", "list", "article"][pane] : view.webFocused ? "page" : item.objectName || item.label
+    }
+    function pageLink(view) {
+        let link
+        view.scrollTarget().runJavaScript("document.activeElement.tagName === 'A' ? document.activeElement.textContent : ''", text => link = text)
+        tryVerify(() => link !== undefined)
+        return link
+    }
+    function test_tabStopsOncePerGroup_data() {
+        const rows = []
+        for (const platform of ["omarchy", "macos", "windows"])
+            for (const width of [1280, 900]) rows.push({tag: platform + " " + width, platform, width})
+        return rows
+    }
+    function test_tabStopsOncePerGroup(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            desktopProfile = data.platform
+            App.settings.reduceMotion = true
+            const id = TestSeed.addArticle("Links", '<p><a href="https://fixture.example/a">A</a> <a href="https://fixture.example/b">B</a></p>', "https://fixture.example/links")
+            bulkFeed = App.articleDetails(id).feedId
+            const win = makeWin(data.width, true)
+            activate(win)
+            const { sidebar, list, view } = win.parts
+            const mac = data.platform === "macos", wide = data.width === 1280
+            list.activate(App.articles.rowForArticle(id))
+            readers.waitForDocument(view)
+            verify(list.activeFocus)
+            const left = wide ? ["sidebar", mac ? "toggleSidebar" : "refreshAll"] : mac ? ["toggleSidebar"] : []
+            const stops = ["openSearch", "All (" + KeyMap.label("Ctrl+3") + ")", "Reader View (T)", "article"]
+            // The page is one stop of the window, but Chromium takes one press for each of its links.
+            keyClick(Qt.Key_Tab)
+            for (const stop of stops) {
+                compare(tabStop(win), stop)
+                keyClick(Qt.Key_Tab)
+            }
+            compare(tabStop(win), "page")
+            compare(win.focusedPane, 3)
+            for (const link of ["A", "B"]) {
+                tryVerify(() => pageLink(view) === link)
+                compare(tabStop(win), "page")
+                keyClick(Qt.Key_Tab)
+            }
+            tryVerify(() => !view.webFocused)
+            for (const stop of left.concat("list")) {
+                compare(tabStop(win), stop)
+                if (stop !== "list") keyClick(Qt.Key_Tab)
+            }
+            // And back, into the page at its last link.
+            for (const stop of left.slice().reverse()) {
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(tabStop(win), stop)
+            }
+            keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+            compare(tabStop(win), "page")
+            for (const link of ["B", "A"]) {
+                tryVerify(() => pageLink(view) === link)
+                compare(tabStop(win), "page")
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            }
+            tryVerify(() => !view.webFocused)
+            for (const stop of stops.slice().reverse().concat("list")) {
+                compare(tabStop(win), stop)
+                if (stop !== "list") keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            }
+        } finally {
+            App.settings.reduceMotion = motion
+            desktopProfile = ""
+        }
+    }
+    function test_arrowsChooseInAGroup_data() {
+        return [{tag: "omarchy"}, {tag: "macos"}, {tag: "windows"}]
+    }
+    function test_arrowsChooseInAGroup(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            desktopProfile = data.tag
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { sidebar, list, view } = win.parts
+            const line = paneLine(view)
+            keyClick(Qt.Key_J)
+            const id = win.currentArticleId
+            const buttons = Style.tabStops(view.toolbar)
+            verify(buttons.length >= 7)
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            const xs = []
+            for (const button of buttons) {
+                verify(button.activeFocus, button.label)
+                xs.push(button.mapToItem(null, 0, 0).x)
+                keyClick(Qt.Key_Right)
+            }
+            compare(xs, xs.slice().sort((a, b) => a - b))
+            verify(buttons[buttons.length - 1].activeFocus && !view.browserOpen)    // stays at the end
+            keyClick(Qt.Key_Left)
+            verify(buttons[buttons.length - 2].activeFocus)
+            compare(win.focusedPane, 3)
+
+            keyClick(Qt.Key_Escape)                     // back to the pane, and its own keys
+            verify(view.activeFocus)
+            compare(line.opacity, 1)
+            keyClick(Qt.Key_Left)
+            verify(list.activeFocus)
+            compare(win.currentArticleId, id)
+
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            const modes = list.viewSwitch
+            verify(modes.all.activeFocus)               // the filter in use, though it is the last one
+            keyClick(Qt.Key_Left)
+            verify(modes.unread.activeFocus)
+            compare(App.viewMode, 0)
+            keyClick(Qt.Key_Return)
+            compare(App.viewMode, 1)
+            keyClick(Qt.Key_Escape)
+            verify(list.activeFocus)
+
+            // A button on its own leaves the arrows to the panes.
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.objectName, "openSearch")
+            keyClick(Qt.Key_Left)
+            verify(sidebar.activeFocus)
+
+            // In a search the arrows move the cursor, and Escape closes it from its own button only.
+            keyClick(Qt.Key_Slash)
+            keyClick("a")
+            const input = win.activeFocusItem
+            keyClick(Qt.Key_Left)
+            verify(input.activeFocus)
+            compare(input.cursorPosition, 0)
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            verify(within(win.activeFocusItem, list))
+            keyClick(Qt.Key_Escape)
+            verify(list.searchOpen && list.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(!list.searchOpen && list.activeFocus)
+        } finally {
+            App.articles.searchQuery = ""
+            App.viewMode = 0
+            App.settings.reduceMotion = motion
+            desktopProfile = ""
+        }
+    }
+
+    // Notices keep a stop of their own, and an open web page leaves only what is on screen.
+    function test_tabReachesNoticesAndWebsite() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { sidebar, list, view } = win.parts
+            win.banner.show("Sign-in expired", "Sign in again")
+            keyClick(Qt.Key_Left)
+            tryVerify(() => win.banner.y === 0)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(tabStop(win), "Dismiss")
+            keyClick(Qt.Key_Tab)
+            verify(sidebar.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            keyClick(Qt.Key_Return)
+            verify(!win.banner.shown)
+            keyClick(Qt.Key_Escape)
+            verify(sidebar.activeFocus)
+
+            keyClick(Qt.Key_Right)
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen && view.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            compare(tabStop(win), "Reader View (T)")
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen && !view.activeFocus)
+            keyClick(Qt.Key_Escape)                     // first off the button, then out of the page
+            verify(view.browserOpen && view.activeFocus)
+            keyClick(Qt.Key_Tab)
+            compare(tabStop(win), "page")
+            keyClick(Qt.Key_Escape)
+            verify(!view.browserOpen && list.activeFocus)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+
+    // The website stays open while Tab goes on to the list, and the next keys work in the pane Tab went to.
+    function test_tabWhileBrowsing() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { list, view } = win.parts
+            const modes = list.viewSwitch
+            keyClick(Qt.Key_J)
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen && view.activeFocus)
+            const back = () => keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            back(); back()
+            verify(modes.all.activeFocus)
+            compare(win.focusedPane, 2)
+            keyClick(Qt.Key_Left)
+            verify(modes.unread.activeFocus)
+            keyClick(Qt.Key_Escape)
+            verify(list.activeFocus && view.browserOpen)
+            win.confirmDialog.show()
+            win.confirmDialog.close()
+            tryVerify(() => list.activeFocus)           // not the button that Escape left
+
+            const first = win.currentArticleId
+            keyClick(Qt.Key_Tab); keyClick(Qt.Key_Tab)
+            verify(modes.all.activeFocus)
+            keyClick(Qt.Key_Down)
+            compare(win.currentArticleId, App.articles.articleIdAt(1))
+            verify(win.currentArticleId !== first && list.activeFocus)
+
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen)
+            back(); back(); back(); back()
+            verify(list.activeFocus)
+            for (let i = 0; i < 3; ++i) keyClick(Qt.Key_Tab)
+            compare(tabStop(win), "Reader View (T)")
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Escape)
+            verify(view.activeFocus && view.browserOpen)
+            keyClick(Qt.Key_Escape)
+            verify(!view.browserOpen && list.activeFocus)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+    // Chromium takes the press itself, so only its focus says that the keys belong to the website again.
+    function test_clickedWebsiteTakesTheKeys() {
+        const motion = App.settings.reduceMotion
+        try {
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const { list, view } = win.parts
+            const click = () => { mouseClick(view, view.width / 2, view.height - 40); tryVerify(() => view.webFocused) }
+            keyClick(Qt.Key_J)
+            const id = win.currentArticleId
+            keyClick(Qt.Key_Right)
+            verify(view.browserOpen)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(list.viewSwitch.all.activeFocus)
+            compare(win.focusedPane, 2)
+            click()
+            compare(win.focusedPane, 3)
+            keyClick(Qt.Key_Down)                       // scrolls the page
+            compare(win.currentArticleId, id)
+            win.confirmDialog.show()
+            win.confirmDialog.close()
+            tryVerify(() => view.activeFocus)           // not the filter
+            compare(win.focusedPane, 3)
+        } finally {
+            App.settings.reduceMotion = motion
+        }
+    }
+    // The empty article is the only stop of a narrow window, so Tab moves nothing there. The Mac header adds its buttons.
+    function test_tabWithOneStop_data() { return [{tag: "omarchy"}, {tag: "windows"}] }
+    function test_tabWithOneStop(data) {
+        const motion = App.settings.reduceMotion, compact = App.settings.compactList
+        try {
+            desktopProfile = data.tag
+            App.settings.reduceMotion = true
+            App.settings.compactList = true
+            const win = makeWin(480, true)
+            activate(win)
+            const view = win.parts.view, line = paneLine(view)
+            keyClick(Qt.Key_Right)
+            verify(view.activeFocus)
+            compare(line.opacity, 1)
+            compare(win.tabGroups().length, 1)
+            mouseClick(win.contentItem, 200, win.contentItem.height - 5)      // the status bar takes no focus
+            verify(view.activeFocus)
+            compare(line.opacity, 0)
+            keyClick(Qt.Key_Tab)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(view.activeFocus)
+            compare(line.opacity, 0)
+        } finally {
+            App.settings.reduceMotion = motion
+            App.settings.compactList = compact
+            desktopProfile = ""
+        }
+    }
+    function test_tabSkipsAnEmptyPage_data() { return [{tag: "omarchy"}, {tag: "macos"}, {tag: "windows"}] }
+    function test_tabSkipsAnEmptyPage(data) {
+        const motion = App.settings.reduceMotion
+        try {
+            desktopProfile = data.tag
+            App.settings.reduceMotion = true
+            const win = makeWin(1280, true)
+            activate(win)
+            const seen = []
+            for (let i = 0; i < 6; ++i) { keyClick(Qt.Key_Tab); seen.push(tabStop(win)) }
+            compare(seen, ["openSearch", "All (" + KeyMap.label("Ctrl+3") + ")", "article", "sidebar",
+                           data.tag === "macos" ? "toggleSidebar" : "refreshAll", "list"])
+        } finally {
+            App.settings.reduceMotion = motion
+            desktopProfile = ""
         }
     }
 
@@ -1006,12 +1715,18 @@ TestCase {
             verify(!first.focused && first.selected && subs.currentItem.focused)
             tryVerify(() => String(first.surface) !== focused)
             verify(!Qt.colorEqual(first.surface, other.surface))
-            const order = ["refreshAll", "addSubscription", "openSettings", "openSearch"]
+            keyClick(Qt.Key_Tab)
+            const order = ["refreshAll", "addSubscription", "openSettings"]
             if (Style.desktop.macOS) order.unshift("toggleSidebar")
             for (const name of order) {
-                keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.objectName, name)
+                keyClick(Qt.Key_Right)
             }
+            compare(win.activeFocusItem.objectName, "openSettings")
+            keyClick(Qt.Key_Tab)
+            verify(list.activeFocus)
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.objectName, "openSearch")
             compare(win.focusedPane, 2)
             keyClick(Qt.Key_J)
             compare(App.viewKind, 3)
@@ -1192,7 +1907,23 @@ TestCase {
             mouseClick(toggle)
             tryVerify(() => bar.sidebarShown === shown)
             compare(win.visibility, Window.Windowed)
+            // The window grows while the second press is still down. The hand stays where it is on the screen, give or
+            // take a point. If that moves the window, AppKit takes the large frame for the one to shrink to.
+            win.x += 40
+            win.y += 40
+            const hand = Qt.point(win.x + 300, win.y + 6)
+            let held = false, shift = 0
+            const slip = () => {
+                const x = hand.x + 1 - win.x, y = hand.y - win.y
+                shift = Math.max(Math.abs(x - 300), Math.abs(y - 6))
+                mouseMove(header, x, y, -1, Qt.LeftButton)
+                held = drag.pressed
+            }
+            drag.doubleClicked.connect(slip)
             mouseDoubleClickSequence(header, 300, 6)
+            drag.doubleClicked.disconnect(slip)
+            verify(shift >= Application.styleHints.startDragDistance, "The window must have grown under the pointer")
+            verify(held, "A double-click must not move the window it has just enlarged")
             tryCompare(win, "visibility", Window.Maximized)
             for (action of ["None", "Unknown"]) {
                 mouseDoubleClickSequence(header, 300, 6)
@@ -1206,13 +1937,49 @@ TestCase {
             action = "Minimize"
             mouseDoubleClickSequence(header, 300, 6)
             tryCompare(win, "visibility", Window.Minimized)
-            win.showNormal()
+            // AppKit drops this while the window is still on its way into the Dock, so ask until it stays.
+            let since = 0, frames = 0
+            win.frameSwapped.connect(() => ++frames)
+            tryVerify(() => {
+                if (win.visibility === Window.Minimized) { win.showNormal(); since = Date.now(); frames = 0 }
+                win.update()
+                return Date.now() - since > 700 && frames > 0
+            })
             activate(win)
+
             action = "Fill"
-            mouseDoubleClickSequence(header, 300, 6)
-            tryVerify(() => win.width > size.width || win.height > size.height)
-            mouseDoubleClickSequence(header, 300, 6)
-            tryVerify(() => win.width === size.width && win.height === size.height)
+            // Whether a second Fill brings the old size back is up to macOS: with some versions and settings even a
+            // window with a native title bar stays filled. The toolbar has to do the same as macOS with this window.
+            const reset = () => {
+                win.showNormal()
+                win.width = size.width
+                win.height = size.height
+                tryVerify(() => win.width === size.width && win.height === size.height)
+            }
+            const settledSize = () => {
+                let last = "", since = 0
+                tryVerify(() => {
+                    const now = win.width + "x" + win.height
+                    if (now !== last) { last = now; since = Date.now() }
+                    return Date.now() - since > 700
+                })
+                return last
+            }
+            const fillTwice = fill => {
+                fill()
+                tryVerify(() => win.width > size.width || win.height > size.height)
+                const once = settledSize()
+                fill()
+                return [once, settledSize()]
+            }
+            const clicked = fillTwice(() => mouseDoubleClickSequence(header, 300, 6))
+            reset()
+            if (MacTitleBar.fill(win)) {
+                settledSize()
+                reset()
+                compare(clicked, fillTwice(() => MacTitleBar.fill(win)))
+                reset()
+            } else compare(clicked[1], size.width + "x" + size.height)      // Zoom instead of Fill, which does go back
 
             mouseClick(findChild(header, "openSearch"))
             tryVerify(() => win.typing)
@@ -1360,10 +2127,15 @@ TestCase {
             keyClick(Qt.Key_F, Qt.ControlModifier)
             win.parts.list.searchText = "Alpha"
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            verify(win.parts.list.activeFocus)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+            keyClick(Qt.Key_Right)
             openAndCloseSettings("refreshAll")
             refreshSpy.clear()
             keyClick(Qt.Key_Return)
             tryCompare(refreshSpy, "count", 2)
+            keyClick(Qt.Key_Tab)
+            verify(win.parts.list.activeFocus)
             keyClick(Qt.Key_Tab)
             verify(win.typing)
             compare(win.parts.list.searchText, "Alpha")
@@ -1419,7 +2191,11 @@ TestCase {
                 verify(waitForPolish(win))
                 verify(input.activeFocus && input.width >= input.contentWidth, "Show the complete query at large type")
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
-                compare(win.activeFocusItem.objectName, width === 1280 ? "openSettings" : "refreshAll", "width " + width)
+                verify(win.parts.list.activeFocus)
+                keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                compare(win.activeFocusItem.objectName, "toggleSidebar", "width " + width)
+                keyClick(Qt.Key_Tab)
+                verify(win.parts.list.activeFocus)
                 keyClick(Qt.Key_Tab)
                 verify(input.activeFocus)
                 const close = findChild(win.header, "closeSearch")
@@ -1428,7 +2204,7 @@ TestCase {
                 keyClick(Qt.Key_Tab)
                 verify(close.activeFocus)
                 keyClick(Qt.Key_Tab)
-                verify(win.parts.list.viewSwitch.starred.activeFocus)
+                verify(win.parts.list.viewSwitch.current.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 verify(close.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
@@ -1439,7 +2215,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             verify(win.parts.list.firstControl.activeFocus)
             keyClick(Qt.Key_Tab)
-            verify(win.parts.list.viewSwitch.starred.activeFocus)
+            verify(win.parts.list.viewSwitch.current.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             verify(win.parts.list.firstControl.activeFocus)
             keyClick(Qt.Key_J)
@@ -1470,13 +2246,14 @@ TestCase {
             readers.waitForDocument(win.parts.view)
             const toolbar = win.parts.view.toolbar
             win.focusPane(3)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             for (const icon of [Icons.reader, Icons.bionic, Icons.starOutline, Icons.check, Icons.bookmark,
                                 Icons.tag, Icons.highlight, Icons.link, Icons.external]) {
-                keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.iconSource, icon)
+                keyClick(Qt.Key_Right)
             }
             keyClick(Qt.Key_Tab)
-            verify(within(win.activeFocusItem, win.parts.view), "Tab reaches the article after its commands")
+            verify(win.parts.view.activeFocus, "Tab reaches the article after its commands")
             for (const [width, inset] of [[1280, 0], [700, 44], [1100, 0], [1099, 0], [700, 0], [699, 0],
                                           [480, 0], [480, 44]]) {
                 resizeMacHeader(win, width, inset)
@@ -1986,7 +2763,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             verify(retry.activeFocus)
             keyClick(Qt.Key_Tab)
-            verify(list.viewSwitch.starred.activeFocus)
+            verify(list.viewSwitch.current.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             tryVerify(() => retry.activeFocus)
             verify(TestSeed.setVocabularyUnavailable(false))
@@ -2510,6 +3287,123 @@ TestCase {
         verify(win.popStack()); compare(win.visiblePanes(), [2])
         verify(win.popStack()); compare(win.visiblePanes(), [1])
         verify(!win.popStack()); compare(win.visiblePanes(), [1])   // accounts hidden: already at the bottom of the stack
+    }
+    // What every frame shows of the panes. A pane that trails behind the window ends in the right place too, so
+    // checking it afterwards proves nothing.
+    QtObject {
+        id: paneFrames
+        property var win: null
+        property var recorded: []
+        property Connections sampler: Connections {
+            target: paneFrames.win
+            function onAfterAnimating() { paneFrames.recorded.push(paneFrames.shown()); paneFrames.win.update() }
+        }
+        function shown() {
+            // A window reports a requested size before it has it. The frame has the size of its content.
+            const at = {width: win.contentItem.width, mode: win.mode, depth: win.stackDepth}
+            for (const pane of ["accounts", "sidebar", "list", "view"]) at[pane] = {x: win.parts[pane].x, width: win.parts[pane].width}
+            return at
+        }
+        function start(window) { recorded = []; win = window; win.update(); next(1) }
+        function next(count) { const target = recorded.length + count; tc.tryVerify(() => recorded.length >= target) }
+        function stop() { win = null }
+        // The article ends at the edge of the window and starts where the list ends. A stack shows one pane, all of it.
+        function verifyFilled(frame, what) {
+            const text = what + ": " + JSON.stringify(frame)
+            tc.compare(frame.mode, Style.modeFor(frame.width), text)
+            for (const pane of ["accounts", "sidebar", "list", "view"]) tc.verify(frame[pane].width >= 0, pane + ", " + text)
+            if (frame.mode === 1) {
+                const pane = ["accounts", "sidebar", "list", "view"][frame.depth]
+                tc.compare(frame[pane].x, 0, text)
+                tc.compare(frame[pane].width, frame.width, text)
+                return
+            }
+            tc.compare(frame.view.x + frame.view.width, frame.width, text)
+            tc.compare(frame.list.x + frame.list.width + 1, frame.view.x, text)
+            if (frame.mode === 3) tc.compare(frame.list.x, frame.sidebar.x + frame.sidebar.width + (frame.sidebar.width > 0 ? 1 : 0), text)
+        }
+        // Resizes the window and checks the frames that follow, until any slide would be over.
+        function resize(width) {
+            const first = recorded.length
+            win.width = width
+            tc.wait(Style.paneSlide + 100)
+            next(2)
+            const there = JSON.stringify(shown()), after = recorded.slice(first).filter(at => at.width === width)
+            tc.verify(after.length > 2)
+            verifyFilled(shown(), "in the end")
+            after.forEach((at, i) => tc.compare(JSON.stringify(at), there, "frame " + i + " after the resize"))
+        }
+    }
+    // The panes slide when one of them hides or shows. A resize is no slide: they keep up with the window.
+    function test_panesFollowTheWindowWithoutASlide_data() {
+        return [{tag: "three panes", from: 1400, to: 1700}, {tag: "smaller", from: 1700, to: 1400}, {tag: "list gives way", from: 1400, to: 1100, listWidth: 480},
+                {tag: "overlay", from: 800, to: 900}, {tag: "stack", from: 600, to: 500},
+                {tag: "three panes to overlay", from: 1400, to: 900}, {tag: "overlay to three panes", from: 900, to: 1400},
+                {tag: "three panes to stack", from: 1400, to: 480}, {tag: "stack to three panes", from: 480, to: 1400},
+                {tag: "accounts to stack", from: 1400, to: 480, accounts: true}, {tag: "accounts to overlay", from: 1400, to: 900, accounts: true}]
+    }
+    function test_panesFollowTheWindowWithoutASlide(data) {
+        verify(!Style.reduceMotion)
+        if (data.listWidth) App.settings.listWidth = data.listWidth
+        const win = makeWin(data.from, true)
+        if (data.accounts) { win.accountsVisible = true; win.focusPane(0) }
+        paneFrames.start(win)
+        wait(Style.paneSlide + 100)                             // whatever moved at the start has stopped
+        paneFrames.verifyFilled(paneFrames.shown(), "before")
+        paneFrames.resize(data.to)
+        paneFrames.stop()
+    }
+    // Hiding the sidebar and opening a page slide the panes. A resize meanwhile ends that slide for all of them.
+    function test_resizeDuringASlideEndsIt_data() {
+        return [{tag: "sidebar hides", to: 1500}, {tag: "sidebar shows", hidden: true, to: 1500}, {tag: "website opens", website: true, to: 1500},
+                {tag: "sidebar hides, smaller", to: 1399}, {tag: "sidebar hides, to overlay", to: 900}, {tag: "website opens, to stack", website: true, to: 480}]
+    }
+    function test_resizeDuringASlideEndsIt(data) {
+        const win = makeWin(1400, true)
+        const view = win.parts.view
+        if (data.hidden) win.sidebarCollapsed = true
+        if (data.website) { win.showArticle(App.articles.articleIdAt(0)); tryVerify(() => view.articleId > 0) }
+        paneFrames.start(win)
+        wait(Style.paneSlide + 100)
+        const before = view.x, first = paneFrames.recorded.length
+        if (data.website) win.openBrowser()
+        else win.sidebarCollapsed = !data.hidden
+        const target = data.hidden ? before + 241 : before - 241
+        tryVerify(() => view.x !== before)
+        verify(Math.abs(view.x - before) < 241, "the pane slides: " + view.x)
+        paneFrames.resize(data.to)
+        verify(paneFrames.recorded.slice(first).some(at => at.view.x !== before && at.view.x !== target && at.width === 1400))
+        // The next one slides again.
+        if (win.mode === 3 && !data.website) {
+            const from = view.x, next = paneFrames.recorded.length
+            win.sidebarCollapsed = !win.sidebarCollapsed
+            tryCompare(view, "x", before)
+            verify(paneFrames.recorded.slice(next).some(at => at.view.x > Math.min(from, view.x) && at.view.x < Math.max(from, view.x)))
+        }
+        paneFrames.stop()
+    }
+    // As a dragged edge does it: many small steps, over both changes of the layout and back.
+    function test_dragOfTheWindowEdge_data() {
+        return [{tag: "three panes and overlay", from: 1115, to: 1085}, {tag: "overlay and stack", from: 715, to: 685}, {tag: "all", from: 1400, to: 500, step: 30}]
+    }
+    function test_dragOfTheWindowEdge(data) {
+        const win = makeWin(data.from, true)
+        paneFrames.start(win)
+        wait(Style.paneSlide + 100)
+        const before = JSON.stringify(paneFrames.shown())
+        const drag = function(from, to) {
+            for (let w = from; w !== to; w += Math.sign(to - from) * (data.step || 1)) { win.width = w; paneFrames.next(1) }
+            win.width = to
+            tryCompare(win.contentItem, "width", to)
+            paneFrames.next(2)
+        }
+        const first = paneFrames.recorded.length
+        drag(data.from, data.to)
+        drag(data.to, data.from)
+        verify(new Set(paneFrames.recorded.slice(first).map(at => at.width)).size > 20)
+        paneFrames.recorded.slice(first).forEach((at, i) => paneFrames.verifyFilled(at, "frame " + i))
+        compare(JSON.stringify(paneFrames.shown()), before)
+        paneFrames.stop()
     }
     function test_resizeAcrossBoundaryReflows() {
         const win = makeWin(1400)
@@ -3507,7 +4401,7 @@ TestCase {
             verify(star && star.enabled)
             list.viewSwitch.unread.Accessible.pressAction()
             compare(App.viewMode, 0)
-            keyClick(Qt.Key_Tab)
+            keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             verify(within(win.activeFocusItem, findChild(win.parts.view, "articleToolbar")))
 
             verify(win.popStack())
@@ -3519,7 +4413,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             verify(findChild(list, "openSearch").activeFocus)
             keyClick(Qt.Key_Tab)
-            verify(list.viewSwitch.starred.activeFocus)
+            verify(list.viewSwitch.current.activeFocus)
 
             win.width = 900
             tryCompare(win, "mode", 2)
@@ -3723,15 +4617,20 @@ TestCase {
                 keyClick(Qt.Key_Tab)
                 compare(win.activeFocusItem.objectName, "closeSearch")
                 keyClick(Qt.Key_Tab)
-                verify(list.viewSwitch.starred.activeFocus)
+                verify(list.viewSwitch.current.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 compare(win.activeFocusItem.objectName, "closeSearch")
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 compare(win.activeFocusItem, input)
                 if (w === 1280 || w === 480) {
-                    const previous = w === 480 ? list.viewSwitch.all : findChild(win.parts.sidebar, "openSettings")
+                    // Only the list is on screen at 480, so the round goes from it to its own last stop.
+                    const previous = w === 480 ? list.viewSwitch.current : findChild(win.parts.sidebar, "refreshAll")
+                    keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
+                    verify(list.activeFocus)
                     keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                     compare(win.activeFocusItem, previous)
+                    keyClick(Qt.Key_Tab)
+                    verify(list.activeFocus)
                     keyClick(Qt.Key_Tab)
                     compare(win.activeFocusItem, input)
                 }
@@ -3743,7 +4642,7 @@ TestCase {
             keyClick(Qt.Key_Tab)
             compare(win.activeFocusItem.objectName, "openSearch")
             keyClick(Qt.Key_Tab)
-            verify(list.viewSwitch.starred.activeFocus)
+            verify(list.viewSwitch.current.activeFocus)
             keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
             compare(win.activeFocusItem.objectName, "openSearch")
         } finally {
@@ -3813,7 +4712,7 @@ TestCase {
                 compare(list.searchText, "a")
                 keyClick(Qt.Key_Tab)
                 keyClick(Qt.Key_Tab)
-                verify(list.viewSwitch.starred.activeFocus)
+                verify(list.viewSwitch.current.activeFocus)
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)
                 compare(win.activeFocusItem.objectName, "closeSearch")
                 keyClick(Qt.Key_Backtab, Qt.ShiftModifier)

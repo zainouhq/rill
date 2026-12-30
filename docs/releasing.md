@@ -11,10 +11,23 @@ directly on GitHub.
 
 The Forgejo workflow **Publish GitHub mirror** is the sole publisher. A push
 to `master` publishes that branch. To approve a release, review the exact
-annotated tag, its message, author and target in Forgejo, then manually run
-the workflow on `master` with that single tag name in `release_tag`. Leaving
-the input blank retries just the branch. Creating a tag alone publishes
-nothing to GitHub. Downloads and release notes are separate.
+annotated tag, its message, author and target in Forgejo and publish the
+release there. Then manually run the workflow on `master` with that single
+tag name in `release_tag`. Leaving the input blank retries just the branch.
+Creating a tag alone publishes nothing to GitHub.
+
+With a tag, the workflow also makes [the release on GitHub](https://github.com/zainouhq/rill/releases) with the notes
+and the files people download themselves: the AppImage, the DMGs, the Windows installer, the licenses and the signed
+`SHA256SUMS`. Rill updates itself from downloads.zainou.com only, so the patches and the repository for Arch are not
+there. `scripts/github-release.mjs` checks the files against the signature and publishes the release once GitHub has
+all of them. Links in the notes to files of the tag or `master` on Forgejo lead to GitHub there. If it fails, run the
+workflow again with the same tag. To correct the title or notes later, edit them on Forgejo and run it again too: it
+replaces the ones on GitHub, including anything edited there. `node --test tests/scripts/tst_github_release.mjs`
+rehearses it offline.
+
+This needs the Actions secret `RILL_GITHUB_RELEASE_TOKEN`: a
+[fine-grained token](https://github.com/settings/personal-access-tokens/new) with `zainouhq` as its owner, for the
+repository `rill` alone, with **Contents: Read and write**. Replace it before it expires.
 
 The Forgejo workflow **Linux downloads** builds the files a release offers. A run on
 the tag refuses a tag that does not name the version in `CMakeLists.txt`. It uploads the
@@ -46,10 +59,11 @@ password on the runner, not in the variable. The build then fails if a signature
 
 ## Assemble the release
 
-Unpack the three artifacts of the tag's runs and put them together on Linux:
+Unpack the three artifacts of the tag's runs and put them together on Arch or Omarchy:
 
 ```bash
-RILL_UPDATE_SIGNING_KEY=FILE scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos Rill-windows-x64 release
+RILL_UPDATE_SIGNING_KEY=FILE RILL_PACKAGE_SIGNING_KEY=FILE \
+    scripts/assemble-release.sh Rill-linux-x86_64 Rill-macos Rill-windows-x64 release
 ```
 
 Leave `Rill-windows-x64` out for a release without a Windows download. The script checks all sets, writes one `SHA256SUMS` for all files and signs it in `SHA256SUMS.sig`. Installed copies
@@ -57,6 +71,21 @@ install a version only if that Ed25519 signature fits the [public key](../data/u
 Back up the private key offline. Without it, nobody's Rill can update itself, and everyone has to download the
 next version by hand. To change the key, first release a version that contains the new one and is still signed
 with the old one.
+
+The script also makes the pacman repository that Arch and Omarchy install Rill from: `rill.db`, `rill.files`, the
+signatures of both and of the package, and `rill-package-key.asc`. People add
+`https://downloads.zainou.com/rill/latest` as its server, so every release needs these files. Pacman stops a whole system
+update when it cannot read a repository. `RILL_PACKAGE_SIGNING_KEY` is the private OpenPGP key to
+[data/package-key.asc](../data/package-key.asc), which was made like this:
+
+```bash
+export GNUPGHOME=$(mktemp -d)
+gpg --batch --passphrase '' --quick-gen-key 'Rill packages' ed25519 sign never
+gpg --armor --export-secret-keys > PRIVATE_KEY_FILE
+gpg --armor --export > data/package-key.asc
+```
+
+Back it up offline too. With another key, everyone has to trust that one by hand before Rill updates again.
 
 Attach all files of `release/` at once to a stable release in Forgejo, on a tag of the form `v1.2.3`.
 downloads.zainou.com copies them from there once `rill` is among its projects, and takes files up to 300 MiB.
@@ -83,7 +112,27 @@ The only refspecs passed to an atomic push are
 
 The push disables automatic tag following. It never forces, prunes or deletes
 refs. Work branches, review refs and local checkpoints stay out of the
-mirror. Do not configure a second push mirror or use a blanket mirror push.
+mirror. Do not configure a second push mirror for `peter/rill` or use a blanket mirror push.
+
+## The Omarchy bar plugin
+
+`omarchy plugin add` installs a whole repository, so the same workflow publishes `integrations/omarchy-bar` with its
+history to `peter/rill-bar` on Forgejo whenever master changes, and a push mirror in that repository's settings copies it
+to the public `zainouhq/rill-bar` on GitHub, which people install from. Never commit to either directly: a commit on
+Forgejo stops the publishing, and the mirror overwrites one on GitHub. Raise `version` in the plugin's `manifest.json`
+with each change people should get. `tests/scripts/tst_mirror_bar.sh` rehearses the publishing offline.
+
+The workflow fails when GitHub does not have the new version after about three minutes. The push mirror's settings show its last
+error and can synchronize it again. Then run the workflow again.
+
+To set it up:
+
+1. Create both repositories, public and empty.
+2. In the Forgejo one, add a push mirror to `git@github.com:zainouhq/rill-bar.git` with SSH authentication, on every push.
+   Add the key it shows to the GitHub repository as a write-enabled deploy key.
+3. Add another, write-enabled deploy key to the Forgejo repository. Save its private key in `peter/rill` as the Actions
+   secret `RILL_BAR_MIRROR_KEY` and set the variable `RILL_BAR_MIRROR_ENABLED` to `true`.
+4. If the first run fails because of the default branch, set it to `master` on GitHub and run the workflow again.
 
 ## Initial setup
 
@@ -118,7 +167,9 @@ git ls-remote --symref https://github.com/zainouhq/rill.git HEAD refs/heads/mast
 ```
 
 To pause, set `RILL_MIRROR_ENABLED` to `false` and cancel pending and active
-runs. For immediate revocation, remove the GitHub deploy key. If GitHub
+runs. For immediate revocation, remove the GitHub deploy key and revoke the
+token of `RILL_GITHUB_RELEASE_TOKEN` in [GitHub's settings](https://github.com/settings/personal-access-tokens),
+and replace both secrets before resuming. If GitHub
 diverges, preserve its tip, inspect the difference and reconcile any intended
 work through Forgejo before resuming. Never force a retry. To undo a faulty
 change, revert it on Forgejo master, verify the fix, then re-enable and run
