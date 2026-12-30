@@ -7,6 +7,7 @@ Item {
     property url iconSource
     property string glyph: ""
     property bool textBesideIcon: false
+    property bool leftAligned: false
     property alias font: glyphText.font
     property alias textColor: glyphText.color
     property string label: ""
@@ -75,7 +76,7 @@ Item {
     Icon {
         id: icon
         anchors.centerIn: parent
-        anchors.horizontalCenterOffset: button.textBesideIcon ? -(glyphText.implicitWidth + 6) / 2 : 0
+        anchors.horizontalCenterOffset: button.leftAligned ? (width - button.width) / 2 + 10 : button.textBesideIcon ? -(glyphText.implicitWidth + 6) / 2 : 0
         size: Math.min(Style.fit(18), 22, button.width, button.height)
         source: button.iconSource
         color: glyphText.color
@@ -86,10 +87,11 @@ Item {
         visible: !icon.ready || button.textBesideIcon
         Accessible.ignored: true
         anchors.centerIn: parent
-        anchors.horizontalCenterOffset: button.textBesideIcon && icon.ready ? (icon.size + 6) / 2 : 0
-        width: button.wrapText ? Math.max(0, button.width - 16) : implicitWidth
+        readonly property real inset: button.leftAligned && button.textBesideIcon ? icon.size + 10 : 0
+        anchors.horizontalCenterOffset: button.leftAligned ? inset / 2 : button.textBesideIcon && icon.ready ? (icon.size + 6) / 2 : 0
+        width: button.wrapText ? Math.max(0, button.width - 16 - inset) : implicitWidth
         wrapMode: button.wrapText ? Text.Wrap : Text.NoWrap
-        horizontalAlignment: Text.AlignHCenter
+        horizontalAlignment: button.leftAligned ? Text.AlignLeft : Text.AlignHCenter
         text: button.glyph
         textFormat: Text.PlainText
         color: button.accentText ? Theme.accent : Theme.foreground

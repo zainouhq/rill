@@ -243,10 +243,15 @@ Item {
         function test_keyboardActivatesControls() {
             const motion = App.settings.reduceMotion, interval = App.settings.refreshIntervalMinutes
             keyClick(Qt.Key_Tab)
-            const off = root.Window.activeFocusItem
-            compare(off.glyph, "off")                                 // first stop: "Refresh every: off"
-            verify(find(off, c => c !== off && c.border && c.border.width === 1 && c.visible && Qt.colorEqual(c.border.color, Theme.accent)), "focus ring")
-            keyClick(Qt.Key_Return); compare(App.settings.refreshIntervalMinutes, 0)
+            const refresh = findChild(page, "refreshInterval")
+            verify(refresh && refresh.activeFocus)
+            verify(Qt.colorEqual(refresh.background.border.color, Theme.accent), "keyboard focus ring")
+            keyClick(Qt.Key_Space)
+            tryVerify(() => refresh.popup.visible)
+            keyClick(Qt.Key_Home)
+            keyClick(Qt.Key_Return)
+            tryCompare(App.settings, "refreshIntervalMinutes", 0)
+            compare(refresh.displayText, "Manually")
             App.settings.refreshIntervalMinutes = interval
             let t = null
             for (let i = 0; i < 20 && !t; ++i) { keyClick(Qt.Key_Tab); const f = root.Window.activeFocusItem; if (f.toggled !== undefined) t = f }
@@ -254,6 +259,86 @@ Item {
             keyClick(Qt.Key_Space); compare(App.settings.reduceMotion, !motion)
             keyClick(Qt.Key_Space); compare(App.settings.reduceMotion, motion)
             Style.reduceMotion = false
+        }
+        function test_savedValuesOutsidePresets() {
+            const minutes = App.settings.refreshIntervalMinutes, days = App.settings.retentionDays
+            const size = App.settings.readingFontSize, spacing = App.settings.readingLineHeight
+            try {
+                App.settings.refreshIntervalMinutes = 23
+                App.settings.retentionDays = 0
+                App.settings.readingFontSize = 18
+                App.settings.readingLineHeight = 155
+                page.show()
+                const refresh = findChild(page, "refreshInterval")
+                compare(refresh.displayText, "Every 23 minutes")
+                compare(findChild(page, "retention").displayText, "Forever")
+                refresh.forceActiveFocus()
+                keyClick(Qt.Key_Space)
+                tryVerify(() => refresh.popup.visible)
+                keyClick(Qt.Key_Home)
+                keyClick(Qt.Key_Escape)
+                verify(page.open && !refresh.popup.visible)
+                compare(App.settings.refreshIntervalMinutes, 23)
+                selectCategory("Reading")
+                verify(choice("lineSpacing", "1.55").active)
+                verify(tabTo(f => f === choice("articleSize", "18")))
+                keyClick(Qt.Key_Right)
+                verify(choice("articleSize", "19").activeFocus)
+                compare(findChild(page, "typographyPreview").font.pixelSize, 19)
+            } finally {
+                App.settings.refreshIntervalMinutes = minutes
+                App.settings.retentionDays = days
+                App.settings.readingFontSize = size
+                App.settings.readingLineHeight = spacing
+            }
+        }
+        function test_searchAndAdjustSpacing() {
+            const saved = App.settings.readingLineHeight
+            try {
+                App.settings.readingLineHeight = 160
+                keyClick(Qt.Key_Slash)
+                const search = findChild(page, "settingsSearch")
+                verify(search && search.inputFocused)
+                for (const letter of "spacing") keyClick(letter)
+                keyClick(Qt.Key_Return)
+                verify(choice("lineSpacing", "1.6").activeFocus)
+                keyClick(Qt.Key_Right)
+                compare(App.settings.readingLineHeight, 180)
+                verify(choice("lineSpacing", "1.8").activeFocus)
+                const preview = findChild(page, "typographyPreview")
+                compare(preview.lineHeight, App.settings.readingFontSize * 1.8)
+                keyClick(Qt.Key_Escape)
+                verify(!page.open)
+                page.show()
+                compare(search.text, "")
+                selectCategory("Reading")
+                verify(choice("lineSpacing", "1.8").active)
+            } finally { App.settings.readingLineHeight = saved }
+        }
+        function test_narrowSearchAndEscape() {
+            try {
+                root.width = 480
+                page.show()
+                keyClick(Qt.Key_F, Qt.ControlModifier)
+                const search = findChild(page, "settingsSearch")
+                verify(search && search.inputFocused)
+                search.text = "zzzzzz"
+                keyClick(Qt.Key_Return)
+                verify(search.inputFocused && page.browsing)
+                keyClick(Qt.Key_Escape)
+                compare(search.text, "")
+                verify(page.open)
+                search.text = "remote images"
+                keyClick(Qt.Key_Return)
+                verify(findChild(page, "remoteImages").activeFocus)
+                keyClick(Qt.Key_Slash)
+                verify(search.inputFocused && page.browsing)
+                root.width = 1000
+                verify(search.inputFocused)
+                page.showAccounts()
+                verify(findChild(page, "accountsSection").visible)
+                compare(search.text, "")
+            } finally { root.width = 1000 }
         }
         function test_closeEmitsClosedOnce() {
             page.close(); page.close()
@@ -421,10 +506,15 @@ Item {
             verify(standard && compact)
             verify(standard.Accessible.checked && !compact.Accessible.checked)
             try {
-                verify(tabTo(f => f === compact))
+                const sample = findChild(page, "densityPreview")
+                verify(sample && sample.visible)
+                const height = sample.height
+                verify(tabTo(f => f === standard))
                 compare(compact.Accessible.role, Accessible.RadioButton)
-                keyClick(Qt.Key_Return)
+                keyClick(Qt.Key_Right)
                 verify(compact.activeFocus && App.settings.compactList)
+                verify(sample.height < height)
+                verify(!findChild(sample, "storySummary").visible)
                 verify(!standard.Accessible.checked && compact.Accessible.checked)
                 compare(preview.font, font)
                 compare(preview.lineHeight, lineHeight)
@@ -501,20 +591,21 @@ Item {
                 App.settings.readingFontSize = 15
                 zero.destroy()
                 compare(preview.lineHeight, 15 * 1.8)
-                // The keyboard reaches every choice.
-                const tight = tabTo(f => f && f.objectName === "lineSpacing" && f.glyph === "1.4")
-                verify(tight, "1.4 is reachable with Tab")
-                keyClick(Qt.Key_Return)
+                // Tab lands on the saved value. Arrows move within a group.
+                verify(tabTo(f => f === choice("lineSpacing", "1.8")))
+                keyClick(Qt.Key_Right)
                 compare(App.settings.readingLineHeight, 140)
-                const fluid = tabTo(f => f && f.objectName === "columnWidth" && f.glyph === "Fluid")
-                verify(fluid, "Fluid is reachable with Tab")
-                keyClick(Qt.Key_Space)
+                verify(choice("lineSpacing", "1.4").activeFocus)
+                keyClick(Qt.Key_Tab)
+                verify(choice("columnWidth", "60").activeFocus)
+                keyClick(Qt.Key_Left)
+                keyClick(Qt.Key_Left)
                 compare(App.settings.readingMeasure, -1)
                 tf.text = "Literata"; tf.focusInput(); keyClick(Qt.Key_Return)
                 compare(App.settings.readingFont, "Literata")
                 compare(preview.font.family, "Literata")
-                verify(tabTo(f => f === editorial))
-                keyClick(Qt.Key_Return)
+                verify(tabTo(f => f === classic))
+                keyClick(Qt.Key_Left)
                 verify(editorial.active && !classic.active)
                 compare(preview.font.family, "Literata")   // a custom family still wins
                 compare(App.settings.readingMeasure, -1)

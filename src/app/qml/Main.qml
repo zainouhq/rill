@@ -23,6 +23,7 @@ ApplicationWindow {
             id: macToolbar
             width: parent.width
             visible: Style.desktop.macOS && !win.welcome
+            settingsOpen: settingsPage.open
             listLeft: win.mode === 3 ? panes.paneX(2) : 0
             readerLeft: panes.paneX(3)
             sidebarRight: win.mode === 2 ? panes.paneX(1) + panes.paneW(1) : width
