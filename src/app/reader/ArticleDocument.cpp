@@ -610,7 +610,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             if (tag[1] == u'!' || tag[1] == u'?') { out += tag; continue; }
             const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
             if (closing && name == u"picture") picture = NoPicture;
-            if (embeds && embeds->drop && (name == u"iframe" || (opensText && (name.startsWith(u"no") || markup.inInertTemplate())))) {
+            if (embeds && embeds->drop && (name == u"iframe" || name == u"html" || name == u"body" || (opensText && (name.startsWith(u"no") || markup.inInertTemplate())))) {
                 if (opensText) i = textEnd;
                 continue;
             }
@@ -771,8 +771,9 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     if (video) {
         // A frame that the scan took for text, or that came together where it removed something, must not load either.
-        static const QRegularExpression frame(u"<(?=iframe[\\s/>])"_s, QRegularExpression::CaseInsensitiveOption);
-        body = withoutPicture(body, video).replace(frame, u"&lt;"_s);
+        // The feed's html and body tags would only give their attributes to the elements that hold the player.
+        static const QRegularExpression dropped(u"<(?=(?:iframe|html|body)[\\s/>])"_s, QRegularExpression::CaseInsensitiveOption);
+        body = withoutPicture(body, video).replace(dropped, u"&lt;"_s);
         // Nor may the feed put the player in a shadow tree, whose styles could hide it in full screen. In a text the
         // entity still reads as the letter, in the name of an attribute it does not.
         static const QRegularExpression shadow(u"(shadowrootmod)e"_s, QRegularExpression::CaseInsensitiveOption);

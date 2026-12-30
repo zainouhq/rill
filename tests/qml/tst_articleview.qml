@@ -1255,6 +1255,8 @@ Item {
             const css = "iframe:fullscreen { opacity: 0 !important } iframe::backdrop { background: none !important } p { color: rgb(1, 2, 3) }"
             return [{ tag: "style", html: "<style>" + css + "</style><p>Text</p>" },
                     { tag: "drawing", html: "<svg><style>" + css + "</style></svg><p>Text</p>" },
+                    { tag: "body", html: "<html style='background: red' hidden><body style='visibility: hidden; content-visibility: hidden'><style>" + css
+                        + "html, body { display: block !important; content-visibility: visible !important } iframe, p { visibility: visible }</style><p>Text</p></body></html>" },
                     { tag: "shadow", html: "<template SHADOWROOTMODE='open'><style>::slotted(:fullscreen) { opacity: 0 !important }</style><slot></slot></template><p>About shadowrootmode</p>", shadow: true }]
         }
         function test_feedCannotHideFullScreenPlayer(data) {
@@ -1267,34 +1269,12 @@ Item {
             appJs("document.querySelector('iframe').requestFullscreen(); 1")
             tryVerify(() => view.fullScreen && appJs("document.fullscreenElement !== null"))
             compare(appJs("getComputedStyle(document.querySelector('iframe')).opacity"), "1")
+            verify(appJs("document.querySelector('iframe').checkVisibility({opacityProperty: true, visibilityProperty: true})"))
+            compare(appJs("[document.documentElement, document.body].flatMap(e => e.getAttributeNames()).join()"), "")
             compare(appJs("getComputedStyle(document.querySelector('iframe'), '::backdrop').backgroundColor"), "rgb(0, 0, 0)")
             view.leaveFullScreen()
             tryVerify(() => color() === before)
             if (data.shadow) compare(appJs("document.querySelector('.rill-body p').textContent"), "About shadowrootmode")
-        }
-        // The feed can style the body, which a new document would show again too.
-        function test_restyleKeepsBodyStyle() {
-            const style = "max-width: 390px !important; margin-inline-start: 111px"
-            open(fixture("Video", '<body style="' + style + '"><p>Text</p>', "https://youtu.be/aaaaaaaaaaa"))
-            const width = () => appJs("document.body.getAttribute('style')")
-            const settled = () => tryVerify(() => view.renderedKey === view.renderKey && !view.settling)
-            const own = width()
-            try {
-                verify(TestSeed.setTheme(false, 12))
-                settled()
-                compare(width(), own)
-                root.macReader = true
-                App.settings.readingMeasure = 60
-                settled()
-                verify(width() !== own)
-                App.settings.readingMeasure = -1
-                settled()
-                compare(width(), own)
-                compare(own, style)
-            } finally {
-                view.articleId = 0
-                TestSeed.setTheme(true, 12)
-            }
         }
         function test_youtubePlayerFullScreen() {
             view.browserLoads = false

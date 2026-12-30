@@ -282,7 +282,7 @@ Rectangle {
     // is narrower than the chosen measure. Apply this before restoring scroll.
     readonly property bool macColumn: Style.desktop.macOS && App.settings.readingMeasure > 0
     readonly property string fitColumn: macColumn
-        ? "if(window.rillOwnStyle===undefined)window.rillOwnStyle=document.body.getAttribute('style');document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
+        ? "document.body.style.maxWidth='" + Math.max(1, width / web.zoomFactor - 48) + "px';document.body.style.marginInline='auto';" : ""
     onFitColumnChanged: Qt.callLater(measureColumn)
     // The CSS width limit the web view was last sized for (see fitSurface). Until a document
     // needs a surface of its own, the web view is as wide as the pane.
@@ -548,8 +548,7 @@ Rectangle {
             // Without the width that fitColumn gave the body, as in a new document.
             web.runJavaScript("((d, css) => { document.querySelector('head meta[name=\"rill-document\"]').content = d;"
                 + "document.head.querySelectorAll('style').forEach((s, i) => { s.textContent = css[i] });"
-                + "if (window.rillOwnStyle) document.body.setAttribute('style', window.rillOwnStyle);"
-                + "else if (window.rillOwnStyle === null) document.body.removeAttribute('style') })("
+                + "document.body.removeAttribute('style') })("
                 + renderGeneration + "," + JSON.stringify(styles) + ")", WebEngineScript.ApplicationWorld)
             return
         }
