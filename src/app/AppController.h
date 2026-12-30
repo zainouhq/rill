@@ -280,7 +280,8 @@ public:
     // Store-first like addReadLater. done follows extraction; a failure to store the link fails it.
     bool saveReadLater(const QString& url, rill::Callback<SavedLink> done);
     void extractArticle(qint64 id, rill::Callback<rill::Unit> done);
-    // A direct feed URL only. The result is the new feed's ID, or 0 for a remote feed not listed yet.
+    // A direct feed URL, or a YouTube channel or playlist; no other website. The result is the new feed's ID,
+    // or 0 for a remote feed not listed yet.
     void subscribeFeed(const QString& url, qint64 accountId, const QString& title, rill::FeedDiscovery& discovery,
                        std::function<bool()> cancelled, rill::Callback<qint64> done);
     void unsubscribeFeed(qint64 feedId, std::function<bool()> cancelled, rill::Callback<rill::Store::FeedCounts> done);

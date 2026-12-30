@@ -21,7 +21,7 @@ rill_add_test(tst_webdavclient FakeWebDav.h FakeWebDav.cpp FakeHttpServer.h Fake
 rill_add_test(tst_actionqueue FakeSource.h)
 rill_add_test(tst_localsource FakeHttpServer.h FakeHttpServer.cpp)
 rill_add_test(tst_subscriptionbatch)
-rill_add_test(tst_feeddiscovery FakeHttpServer.h FakeHttpServer.cpp)
+rill_add_test(tst_feeddiscovery YouTubeAt.h FakeHttpServer.h FakeHttpServer.cpp)
 rill_add_test(tst_syncengine FakeHttpServer.h FakeHttpServer.cpp FakeSource.h)
 rill_add_test(tst_themeprovider)
 target_link_libraries(tst_themeprovider PRIVATE rilltheme)

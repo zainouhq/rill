@@ -1694,7 +1694,10 @@ void AppController::sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run) {
 void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const FeedFetchResult& checked) {
     using State = OpmlImport::State;
     auto& row = run->rows[index];
-    const auto subscribed = [this, run, url = row.url, resolved = checked.resolvedUrlHash, legacy = checked.legacyRootHash] {
+    // A YouTube channel's page stands for its feed, which an ID names even if the check failed.
+    const auto feed = youtubeFeed(QUrl(row.url)).toString();
+    const QString address = !checked.requestedUrl.isEmpty() ? checked.requestedUrl : !feed.isEmpty() ? feed : row.url;
+    const auto subscribed = [this, run, url = address, resolved = checked.resolvedUrlHash, legacy = checked.legacyRootHash] {
         return m_store.subscribedFeed(run->accountId, QUrl(url), 0, resolved, legacy).has_value();
     };
     if (run->cancelled) {
@@ -1708,12 +1711,17 @@ void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int inde
     }
     SubscriptionChange change{SubscriptionChange::Kind::Subscribe};
     change.accountId = run->accountId;
-    change.url = row.url;
+    change.url = address;
     change.resolvedUrlHash = checked.resolvedUrlHash;
     change.redirectHashes = checked.redirectHashes;
     change.batch = run->batch;
     change.title = row.entry.feed.title.trimmed();
     change.category = row.category;
+    // The file may hold a channel's page and its feed. The account may not list the first one yet.
+    if (run->batch->added(change)) {
+        row.state = State::Duplicate;
+        return nextOpmlRow(run);
+    }
     run->asked << index;
     run->changes << change;
     const auto sent = run->changes.size() - 1;

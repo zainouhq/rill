@@ -1,6 +1,7 @@
 #include "FeedRequest.h"
 #include "Url.h"
 #include "Version.h"
+#include "YouTube.h"
 #include "parse/FeedParser.h"
 #include "parse/HtmlText.h"
 #include <QMetaEnum>
@@ -51,8 +52,11 @@ void abortWith(QNetworkReply* reply, const QString& reason) {
 QNetworkReply* get(QNetworkAccessManager* nam, const QUrl& url, int timeoutMs, qint64 limit, const FeedRecord* cached) {
     QNetworkRequest req{url};
     req.setTransferTimeout(20000);
-    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, cached ? QNetworkRequest::ManualRedirectPolicy
-                                                                   : QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    if (isYouTube(url)) {
+        req.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+        req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+    }
     req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("Rill/%1").arg(version()));
     if (cached) {
         const bool sameResource = cached->resolvedUrlHash.isEmpty()
@@ -75,6 +79,16 @@ QNetworkReply* get(QNetworkAccessManager* nam, const QUrl& url, int timeoutMs, q
     });
     QObject::connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
     return reply;
+}
+
+std::optional<Redirect> redirect(const QNetworkReply* reply, int hops, const QDeadlineTimer& deadline) {
+    const auto location = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+    if (location.isEmpty() || reply->error() != QNetworkReply::NoError) return {};
+    const auto target = reply->url().resolved(location);
+    if (deadline.hasExpired()) return Redirect{{}, "Timed out"};
+    if (hops >= reply->request().maximumRedirectsAllowed()) return Redirect{{}, "Too many redirects"};
+    if (!isWebUrl(target) || (reply->url().scheme() == u"https" && target.scheme() != u"https")) return Redirect{{}, "Insecure redirect"};
+    return Redirect{target, {}};
 }
 
 FeedFetchResult read(QNetworkReply* reply, std::optional<QString>* nonFeed) {
