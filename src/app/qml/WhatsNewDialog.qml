@@ -12,7 +12,7 @@ Dialog {
     // Qt paints the links of Markdown dark blue in every theme, except where they are HTML.
     readonly property color linkColor: Style.readable(Theme.accent, Theme.darkBackground)
     function coloredLinks(markdown) {
-        return markdown.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, `<a href="$2" style="color: ${linkColor}">$1</a>`)
+        return markdown.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/g, `<a href="$2" style="color: ${linkColor}">$1</a>`)
     }
     readonly property real line: Math.ceil(Style.desktop.label.height) + 10
     Keys.onDownPressed: scrollBy(line)

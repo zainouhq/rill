@@ -138,6 +138,7 @@ Item {
             if (data.keys) keyRelease(Qt.Key_Space); else mouseRelease(button)
             compare(updates.calls, [])
             // The same news again does not get in the way.
+            button.forceActiveFocus()
             if (data.keys) keyPress(Qt.Key_Space); else mousePress(button)
             updates.become("checking", "1.0.1")
             updates.become("ready", "1.0.1")
@@ -360,6 +361,59 @@ Item {
             verify(above.every(button => !button.activeFocusOnTab))
             offer.hide()
             verify(all.every(button => !button.activeFocusOnTab))
+        }
+        // Enter does what it would have done a moment ago, or closes the banner.
+        function test_theFocusStaysWithWhatAButtonDid() {
+            const whatsNew = createTemporaryObject(changesComponent, root, { sinceUpdate: changes("1.0.0") })
+            const after = createTemporaryObject(bannerComponent, root, { updates, whatsNew })
+            const more = findChild(after, "bannerMore"), action = findChild(after, "bannerAction")
+            const requested = spy(after, "changesRequested")
+            tryCompare(after, "y", 0)
+            action.forceActiveFocus()
+            updates.notes = changes("1.0.1")
+            updates.become("available", "1.0.1")
+            verify(more.activeFocus)
+            keyClick(Qt.Key_Return)
+            compare(requested.count, 1)
+            action.forceActiveFocus()
+            updates.become("available", "1.0.2")               // still Install
+            verify(action.activeFocus)
+            updates.become("ready", "1.0.2")
+            verify(after.buttons[2].activeFocus)
+            compare(updates.calls, [])
+        }
+        function test_theMessageFits_data() {
+            return [{ tag: "normal", size: 12, stacked: false }, { tag: "large", size: 16, stacked: true }, { tag: "largest", size: 20, stacked: true }]
+        }
+        function test_theMessageFits(data) {
+            try {
+                verify(TestSeed.setTheme(false, data.size))
+                const win = readers.create(480, 400, true)
+                readers.activate(win)
+                const offer = findChild(win.contentItem, "updateBanner")
+                offer.updates = updates
+                updates.notes = changes("1.0.1")
+                updates.become("ready", "1.0.1")
+                tryCompare(offer, "y", 0)
+                compare(offer.stacked, data.stacked)
+                const message = offer.children.find(child => child.text === offer.text)
+                verify(!message.truncated)
+                for (const button of offer.buttons) {
+                    verify(button.x >= 0 && button.y >= 0 && button.y + button.height <= offer.height)
+                    if (!data.stacked) verify(button.x >= message.x + message.width)
+                }
+                mouseClick(findChild(offer, "bannerAction"))
+                compare(updates.calls, ["restart"])
+                offer.hide()
+                tryVerify(() => !offer.visible)
+                win.width = 1000                               // no line of it comes back
+                verify(!offer.visible && offer.y === -offer.height)
+            } finally { verify(TestSeed.setTheme(true, 12)) }
+        }
+        function test_linksWithParentheses() {
+            const dialog = findChild(readers.create(480, 400, false).contentItem, "whatsNew")
+            verify(dialog.coloredLinks("See [the guide](https://example.org/Reader_(software)) (or [that](a.md)).")
+                   .match(/href="https:\/\/example.org\/Reader_\(software\)".*<\/a> \(or <a href="a.md".*<\/a>\)\.$/))
         }
         function test_checkLeavesTheOfferInPlace() {
             updates.become("ready", "1.0.1")
