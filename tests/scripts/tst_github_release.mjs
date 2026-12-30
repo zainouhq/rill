@@ -175,10 +175,27 @@ test('needs a public release, its tag on GitHub, a token and a version', async (
   await refuses(/usage/, ['1.2.3'])
   assert.equal(github.releases.length, 0)
 })
+test('links to the project on GitHub, also in a release that is already public', async () => {
+  const link = 'https://git.zainou.com/peter/rill/src/tag/v1.2.3/README.md#arch'
+  forgejo.release.body = `[Add it](${link}). [Site](https://rill.zainou.com/)`
+  assert.equal((await run()).status, 0)
+  const [release] = github.releases
+  const right = '[Add it](https://github.com/zainouhq/rill/blob/v1.2.3/README.md#arch). [Site](https://rill.zainou.com/)'
+  assert.equal(release.body, right)
+  release.body = forgejo.release.body
+  const before = structuredClone(release)
+  log = []
+  const { status, output } = await run()
+  assert.equal(status, 0, output)
+  assert.match(output, /has new notes/)
+  assert.deepEqual(release, { ...before, body: right })
+  assert.deepEqual(log.filter(line => !line.startsWith('GET ')), ['PATCH /github/releases/1'])
+})
 test('leaves a public release with other files alone', async () => {
   assert.equal((await run()).status, 0)
   github.releases[0].assets.pop()
   github.releases[0].assets[0].digest = 'sha256:0'
+  forgejo.release.body = 'Other notes'
   log = []
   const { status, output } = await run()
   assert.equal(status, 1)

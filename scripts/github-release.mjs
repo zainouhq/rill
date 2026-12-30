@@ -2,7 +2,7 @@
 // Offers a release published on Forgejo on GitHub too: GITHUB_TOKEN=… node scripts/github-release.mjs v1.2.3
 // The tag has to be on GitHub already, see scripts/mirror.sh. The files must have the checksums that
 // data/update-key.pem signed. The release stays a draft until GitHub has all of them, so after a failure run it again.
-// A release that is already public is only checked.
+// A release that is already public keeps its files, which are only checked, and gets the notes if they changed.
 import { createHash, verify } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -71,12 +71,16 @@ async function publish(tag) {
   }
   if (existing.length > 1) fail(`GitHub has ${existing.length} releases of ${tag}. Delete the drafts`)
   let release = existing[0]
+  // The notes link to files of the project on Forgejo. GitHub has the same ones.
+  const body = source.body.replaceAll(/https:\/\/git\.zainou\.com\/peter\/rill\/src\/(tag|branch)\//g, 'https://github.com/zainouhq/rill/blob/')
+  const text = { name: source.name, body }
   if (release && !release.draft) {
     check(release)
-    return `${release.html_url} already has these ${files.size} files`
+    if (release.name === text.name && release.body === text.body) return `${release.html_url} already has these ${files.size} files`
+    await request('the notes', `${github}/releases/${release.id}`, json('PATCH', text))
+    return `${release.html_url} has new notes`
   }
 
-  const text = { name: source.name, body: source.body }
   // Not asked again: the first try may have made one.
   release ??= await (await request('a new draft', `${github}/releases`, json('POST', { tag_name: tag, draft: true, ...text }), 1)).json()
   // What an earlier run left unfinished keeps its name taken.
