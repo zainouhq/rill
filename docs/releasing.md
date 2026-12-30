@@ -20,7 +20,9 @@ With a tag, the workflow also makes [the release on GitHub](https://github.com/z
 and the files people download themselves: the AppImage, the DMGs, the Windows installer, the licenses and the signed
 `SHA256SUMS`. Rill updates itself from downloads.zainou.com only, so the patches and the repository for Arch are not
 there. `scripts/github-release.mjs` checks the files against the signature and publishes the release once GitHub has
-all of them. If it fails, run the workflow again with the same tag. `node --test tests/scripts/tst_github_release.mjs`
+all of them. Links in the notes to files of the tag or `master` on Forgejo lead to GitHub there. If it fails, run the
+workflow again with the same tag. To correct the title or notes later, edit them on Forgejo and run it again too: it
+replaces the ones on GitHub, including anything edited there. `node --test tests/scripts/tst_github_release.mjs`
 rehearses it offline.
 
 This needs the Actions secret `RILL_GITHUB_RELEASE_TOKEN`: a
