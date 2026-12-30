@@ -1716,6 +1716,11 @@ void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int inde
     change.batch = run->batch;
     change.title = row.entry.feed.title.trimmed();
     change.category = row.category;
+    // The file may hold a channel's page and its feed. The account may not list the first one yet.
+    if (run->batch->added(change)) {
+        row.state = State::Duplicate;
+        return nextOpmlRow(run);
+    }
     run->asked << index;
     run->changes << change;
     const auto sent = run->changes.size() - 1;

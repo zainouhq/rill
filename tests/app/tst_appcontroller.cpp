@@ -1613,7 +1613,8 @@ private slots:
         youtube.routeStatic("/@other", 200, "<link rel='alternate' type='application/rss+xml' title='RSS' href='" + other.toLatin1() + "'>");
         QFile opml(e.dir.filePath("youtube.opml"));
         QVERIFY(opml.open(QIODevice::WriteOnly));
-        opml.write("<opml><body><outline type='rss' text='Other' xmlUrl='https://www.youtube.com/@other'/></body></opml>");
+        opml.write("<opml><body><outline type='rss' text='Other' xmlUrl='https://www.youtube.com/@other'/>"
+                   "<outline type='rss' text='Same' xmlUrl='" + other.toUtf8() + "'/></body></opml>");
         opml.close();
         QSignalSpy imported(&c, &AppController::opmlImportFinished);
         QVERIFY(c.previewOpmlImport(opml.fileName(), remote)["ok"].toBool());
@@ -1621,6 +1622,9 @@ private slots:
         QTRY_COMPARE(imported.size(), 1);
         QCOMPARE(server.subscriptions.size(), 2);
         QCOMPARE(server.subscriptions.last().url, other);
+        const auto summary = imported.first().first().toMap();
+        QCOMPARE(summary["added"].toInt(), 1);
+        QCOMPARE(summary["duplicates"].toInt(), 1);
     }
     void partialFeedCannotCreateSubscription() {
         Env e;
