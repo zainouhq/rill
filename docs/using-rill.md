@@ -50,6 +50,12 @@ advertises RSS, Atom or JSON feeds, choose one with the arrow keys and press Ent
 The chooser lists up to 50 distinct feeds. If yours is missing, paste its URL into
 the same field. Esc cancels the request.
 
+For a YouTube channel, paste the address of its page, such as `youtube.com/@name`, or of any of its tabs. A
+playlist's address works too. Rill finds the feed and subscribes at once. It does so without cookies and never
+answers YouTube's consent page for you. If that page still gets in the way, paste the feed's address:
+`https://www.youtube.com/feeds/videos.xml?channel_id=` followed by the channel's ID. On YouTube, the ID is in the
+channel's description under **Share channel**.
+
 Videos in a YouTube channel's feed show their picture and description. So do entries of other feeds
 that carry only these and no text of their own. The picture needs **Load remote images**.
 

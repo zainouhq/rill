@@ -45,21 +45,14 @@ void LocalSource::fetchOne(const FeedRecord& feed, const QUrl& url, QDeadlineTim
     connect(reply, &QNetworkReply::finished, this, [this, reply, feed, deadline, hops] {
         // Qt forwards conditional headers automatically. Rebuild the request
         // at each hop so only the last successful resource can receive them.
-        const auto redirect = reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
-        FeedFetchResult r;
-        if (!redirect.isEmpty() && reply->error() == QNetworkReply::NoError) {
-            const auto target = reply->url().resolved(redirect);
-            if (deadline.hasExpired()) r.error = "Timed out";
-            else if (hops >= reply->request().maximumRedirectsAllowed()) r.error = "Too many redirects";
-            else if (!isWebUrl(target) || (reply->url().scheme() == u"https" && target.scheme() != u"https"))
-                r.error = "Insecure redirect";
-            else {
-                fetchOne(feed, target, deadline, hops + 1);
-                return;
-            }
-        } else {
-            r = FeedRequest::read(reply);
+        const auto next = FeedRequest::redirect(reply, hops, deadline);
+        if (next && next->error.isEmpty()) {
+            fetchOne(feed, next->target, deadline, hops + 1);
+            return;
         }
+        FeedFetchResult r;
+        if (next) r.error = next->error;
+        else r = FeedRequest::read(reply);
         r.feedId = feed.id;
         // Even a failed or interrupted redirect must be matched to the exact
         // subscription that started it, including legacy URL spellings.

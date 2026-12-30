@@ -1,12 +1,15 @@
 #include "FeedDiscovery.h"
 #include "FeedRequest.h"
 #include "Url.h"
+#include "YouTube.h"
 #include "parse/HtmlText.h"
 #include <QNetworkReply>
 
 namespace rill {
 
 namespace {
+using Outcome = Result<QList<FeedCandidate>>;
+
 QList<FeedCandidate> alternates(const QString& body, const QUrl& pageUrl) {
     constexpr qsizetype maxChoices = 50;
     const auto declared = pageUrl.resolved(QUrl(HtmlText::baseHref(body)));
@@ -60,38 +63,49 @@ void FeedDiscovery::cancel() {
 }
 
 void FeedDiscovery::discover(const QUrl& url, Callback<QList<FeedCandidate>> done) {
-    using Outcome = Result<QList<FeedCandidate>>;
     cancel();
     if (!isWebUrl(url)) {
         done(Outcome::failure("Enter a website or feed URL"));
         return;
     }
-    const auto requested = canonicalFeedUrl(url);
-    auto* reply = FeedRequest::get(m_nam, requested, m_timeoutMs);
+    const auto feed = youtubeFeed(url);
+    const auto requested = feed.isEmpty() ? canonicalFeedUrl(url) : feed;
+    request(requested, {requested, std::move(done), QDeadlineTimer(m_timeoutMs)});
+}
+
+void FeedDiscovery::request(const QUrl& url, Search search) {
+    auto* reply = FeedRequest::get(m_nam, url, int(search.deadline.remainingTime()));
     m_reply = reply;
-    auto redirects = std::make_shared<QList<QByteArray>>();
-    connect(reply, &QNetworkReply::redirected, this, [reply, redirects](const QUrl& target) {
-        redirects->append(subscriptionHash(canonicalFeedUrl(reply->url().resolved(target))));
-    });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, requested, redirects, done = std::move(done)] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, url, search = std::move(search)]() mutable {
         if (reply != m_reply) return;
         m_reply.clear();
+        if (const auto next = FeedRequest::redirect(reply, int(search.redirects.size()), search.deadline)) {
+            if (!next->error.isEmpty()) return search.done(Outcome::failure(next->error));
+            search.redirects.append(subscriptionHash(next->target));
+            return request(next->target, std::move(search));
+        }
         std::optional<QString> body;
         auto fetched = FeedRequest::read(reply, &body);
-        const auto finalUrl = canonicalFeedUrl(reply->url());
+        const auto finalUrl = canonicalFeedUrl(url);
         if (fetched.error.isEmpty() && !fetched.notModified) {
-            fetched.requestedUrl = requested.toString();
-            fetched.redirectHashes = *redirects;
-            done(Outcome::success({{finalUrl, fetched.feed.title, std::move(fetched)}}));
-            return;
+            fetched.requestedUrl = search.requested.toString();
+            fetched.redirectHashes = search.redirects;
+            return search.done(Outcome::success({{finalUrl, fetched.feed.title, std::move(fetched)}}));
         }
-        if (!body) {
-            done(Outcome::failure(fetched.notModified ? QStringLiteral("No feed returned") : fetched.error));
-            return;
-        }
+        if (!body)
+            return search.done(Outcome::failure(fetched.notModified ? QStringLiteral("No feed returned") : fetched.error));
         auto choices = alternates(*body, finalUrl);
-        if (choices.isEmpty()) done(Outcome::failure("No feeds found. Enter a direct feed URL."));
-        else done(Outcome::success(std::move(choices)));
+        if (choices.isEmpty())
+            return search.done(Outcome::failure(finalUrl.host() == u"consent.youtube.com"
+                ? "YouTube answered with its cookie consent page. The channel's feed address still works: "
+                  "https://www.youtube.com/feeds/videos.xml?channel_id=UC…"
+                : "No feeds found. Enter a direct feed URL."));
+        // A channel's page names its one feed, by the bare title "RSS". There is nothing to choose.
+        if (isYouTube(finalUrl) && !search.named) {
+            const auto feed = choices.first().url;
+            return request(feed, {feed, std::move(search.done), search.deadline, {}, true});
+        }
+        search.done(Outcome::success(std::move(choices)));
     });
 }
 

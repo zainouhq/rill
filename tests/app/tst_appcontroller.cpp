@@ -31,6 +31,7 @@
 #include "../core/FakeMinifluxServer.h"
 #include "../core/FakeKeyring.h"
 #include "../core/FakeHttpServer.h"
+#include "../core/YouTubeAt.h"
 #include "Url.h"
 #include "parse/Opml.h"
 #include "../core/FakeSource.h"
@@ -1571,6 +1572,41 @@ private slots:
         QTRY_COMPARE(failed.size(), 2);
         QCOMPARE(e.store.feeds(e.local()).first().title, "My title");
         QCOMPARE(added.size(), 1);
+    }
+    // One step, in any account: the page's address leads to the feed's, which is what gets stored and sent.
+    void youtubeChannelByItsPage() {
+        Env e;
+        FakeHttpServer youtube;
+        const QString page = "https://www.youtube.com/@name", feed = "https://www.youtube.com/feeds/videos.xml?channel_id=UCaaaaaaaaaaaaaaaaaaaaaa";
+        youtube.routeStatic("/@name", 200, "<link rel='alternate' type='application/rss+xml' title='RSS' href='" + feed.toLatin1() + "'>");
+        youtube.routeStatic("/feeds/videos.xml", 200, "<feed xmlns='http://www.w3.org/2005/Atom'><title>Channel</title>"
+                                                      "<entry><title>Video</title><id>one</id></entry></feed>");
+        YouTubeAt network(youtube);
+        FakeGReaderServer server;
+        e.engine.setProviders(appProviders(e.store, network));
+        AccountRecord a; a.kind = "freshrss"; a.name = "One"; a.authToken = server.validToken; a.endpoint = server.baseUrl();
+        const auto remote = rill::AccountFixture::insert(e.store, a);
+        AppController c{e.store, e.engine, e.settings, e.theme, nullptr, &network};
+        QSignalSpy choices(&c, &AppController::feedChoicesReady);
+        QSignalSpy failed(&c, &AppController::feedSubscriptionFailed);
+        QSignalSpy added(&c, &AppController::feedSubscribed);
+        for (const auto account : {e.local(), remote}) {
+            added.clear();
+            failed.clear();
+            c.addFeed(page, {}, false, {}, account);
+            QTRY_VERIFY(added.size() + failed.size() == 1);
+            QVERIFY2(failed.isEmpty(), qPrintable(failed.value(0).value(0).toString()));
+            QTRY_VERIFY(!e.engine.isSyncing());
+            QCOMPARE(e.store.feeds(account).size(), 1);
+            QCOMPARE(e.store.feeds(account).first().url, feed);
+            // Any other address of the same channel is the same subscription.
+            c.addFeed("https://m.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa/videos", {}, false, {}, account);
+            QTRY_COMPARE(failed.size(), 1);
+            QVERIFY(failed.first().first().toString().startsWith("Already subscribed"));
+            QCOMPARE(e.store.feeds(account).size(), 1);
+        }
+        QCOMPARE(e.store.feeds(e.local()).first().title, "Channel");
+        QVERIFY(choices.isEmpty());
     }
     void partialFeedCannotCreateSubscription() {
         Env e;

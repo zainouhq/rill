@@ -181,8 +181,10 @@ Write commands never create a library: open Rill once, or create one with
   yet and prints the article as `article ID` does, with the page's text as
   `body`. If extraction fails, it exits 1 and the stored article is unchanged.
 - `discover URL` lists the feeds a page advertises, or the URL itself if it is
-  a feed. It reads nothing from the library.
-- `subscribe URL` needs a direct feed URL. Run `discover` for a website first.
+  a feed. The address of a YouTube channel or playlist gives its feed. It reads
+  nothing from the library.
+- `subscribe URL` needs a direct feed URL, or the address of a YouTube channel
+  or playlist. Run `discover` for another website first.
   It subscribes Local unless `--account` names a remote account that can
   subscribe. `--title` names the feed. An existing subscription exits 1.
   When the server subscribes but does something differently, such as keeping

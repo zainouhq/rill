@@ -17,6 +17,7 @@
 #include "FaviconFetcher.h"
 #include "store/Store.h"
 #include "../core/FakeHttpServer.h"
+#include "../core/YouTubeAt.h"
 
 using namespace rill;
 
@@ -79,26 +80,6 @@ private:
     }
     static inline QList<std::pair<QtMsgType, QString>> s_messages;
     static inline QtMessageHandler s_previous = nullptr;
-};
-
-// Sends requests for www.youtube.com to a local server.
-class YouTubeAt : public QNetworkAccessManager {
-public:
-    explicit YouTubeAt(const FakeHttpServer& server) : m_server(server.baseUrl()) {}
-
-protected:
-    QNetworkReply* createRequest(Operation op, const QNetworkRequest& request, QIODevice* data) override {
-        QNetworkRequest local(request);
-        QUrl url = request.url();
-        if (url.host() == "www.youtube.com") {
-            url.setScheme(m_server.scheme()); url.setHost(m_server.host()); url.setPort(m_server.port());
-            local.setUrl(url);
-        }
-        return QNetworkAccessManager::createRequest(op, local, data);
-    }
-
-private:
-    QUrl m_server;
 };
 
 class tst_faviconfetcher : public QObject {
