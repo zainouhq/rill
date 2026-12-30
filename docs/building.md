@@ -80,7 +80,8 @@ chmod +x Rill-*.AppImage
 
 The package uses Arch's own Qt, so install it on an up-to-date system. It is built against Omarchy's stable channel,
 which gets Qt after Arch, because Rill does not start with an older Qt than it was built with. The AppImage bundles
-Qt Quick, Qt SVG, WebEngine and SQLite. It targets Linux desktops with
+Qt Quick, Qt SVG, WebEngine and SQLite, without WebEngine's developer tools and translations or the Qt Quick
+Controls styles that Rill never uses. It targets Linux desktops with
 glibc 2.39 or newer and Wayland or X11. Without FUSE, use
 `APPIMAGE_EXTRACT_AND_RUN=1 ./Rill-*.AppImage`.
 

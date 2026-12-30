@@ -120,6 +120,9 @@ class Desktop:
             self.xdotool('key', '--clearmodifiers', k)
             time.sleep(pause)
 
+    def window(self, title):
+        return self.xdotool('search', '--onlyvisible', '--name', title, check=False).stdout.split()
+
     def pixels(self):
         with open(os.path.join(self.work, 'Xvfb_screen0'), 'rb') as f:
             data = f.read()
