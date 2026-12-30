@@ -1,5 +1,6 @@
 #pragma once
 #include "Source.h"
+#include <QDeadlineTimer>
 #include <QPointer>
 #include <QUrl>
 
@@ -24,6 +25,15 @@ public:
     void cancel();
 
 private:
+    struct Search {
+        QUrl requested;
+        Callback<QList<FeedCandidate>> done;
+        QDeadlineTimer deadline;
+        QList<QByteArray> redirects{};
+        bool named = false;      // `requested` is the feed that a YouTube page named
+    };
+    void request(const QUrl& url, Search search);
+
     QNetworkAccessManager* m_nam;
     QPointer<QNetworkReply> m_reply;
     int m_timeoutMs = 15000;
