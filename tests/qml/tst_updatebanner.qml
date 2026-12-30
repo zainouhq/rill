@@ -316,6 +316,51 @@ Item {
             action.clicked()
             compare(updates.calls, [])
         }
+        // A window that is not active keeps the focus of its button for later.
+        function test_whatHappensMeanwhileInAnotherWindow_data() { return [{ tag: "covered", covered: true }, { tag: "without changes", covered: false }] }
+        function test_whatHappensMeanwhileInAnotherWindow(data) {
+            const win = readers.create(1000, 700, true), other = readers.create(480, 400, true)
+            const offer = findChild(win.contentItem, "updateBanner"), dialog = findChild(win.contentItem, "whatsNew")
+            offer.updates = updates
+            updates.notes = changes("1.0.1")
+            updates.become("ready", "1.0.1")
+            readers.activate(win)
+            tryCompare(offer, "y", 0)
+            const button = findChild(offer, data.covered ? "bannerAction" : "bannerMore")
+            button.forceActiveFocus()
+            readers.activate(other)
+            tryVerify(() => !win.activeFocusItem)
+            verify(button.focus)
+            if (data.covered) win.banner.show("Sign-in expired for X", "Sign in again")
+            else {
+                updates.notes = []
+                updates.become("ready", "1.0.2")
+            }
+            win.requestActivate()
+            tryVerify(() => win.activeFocusItem)
+            verify(!button.activeFocus)
+            compare(findChild(offer, "bannerMore").activeFocusOnTab, !data.covered)
+            button.clicked()                                   // whatever may still press it
+            verify(!dialog.open)
+            compare(updates.calls, [])
+        }
+        // The welcome screen leaves Tab to Qt, which asks each button.
+        function test_theWelcomeScreenReachesOnlyTheBannerInView() {
+            const win = readers.create(1000, 700, true)
+            readers.activate(win)
+            const offer = findChild(win.contentItem, "updateBanner")
+            offer.updates = updates
+            updates.become("ready", "1.0.1")
+            win.banner.show("Sign-in expired for X", "Sign in again")
+            const all = Array.from(offer.buttons), above = Array.from(win.banner.buttons)
+            verify(all.every(button => !button.activeFocusOnTab))
+            verify(above.every(button => button.activeFocusOnTab))
+            win.banner.hide()
+            verify(all.every(button => button.activeFocusOnTab))
+            verify(above.every(button => !button.activeFocusOnTab))
+            offer.hide()
+            verify(all.every(button => !button.activeFocusOnTab))
+        }
         function test_checkLeavesTheOfferInPlace() {
             updates.become("ready", "1.0.1")
             updates.become("checking", "1.0.1")

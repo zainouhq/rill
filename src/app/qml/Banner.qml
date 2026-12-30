@@ -9,18 +9,28 @@ Rectangle {
     property string moreLabel: ""                // the second action, before the first
     property bool shown: false
     property bool warning: true
+    property bool covered: false                 // by another banner in the same place
+    // Only then do the buttons work, whatever still has their focus: `focus` outlasts a switch to another window.
+    readonly property bool live: shown && !covered
     signal actionTriggered()
     signal moreTriggered()
+    signal focusReleased()                       // a button had it and works no more
     signal dismissed()                           // by the reader, not by hide()
     function show(message, action, more = "") {
         if (!shown || message !== text || action !== actionLabel || more !== moreLabel) cancelPresses()
-        const focused = [moreButton, actionButton].find(button => button.activeFocus)
+        const focused = [moreButton, actionButton].find(button => button.focus)
         text = message; actionLabel = action; moreLabel = more; shown = true
         if (focused && !focused.glyph) dismissButton.forceActiveFocus(Qt.TabFocusReason)
     }
-    function hide() { cancelPresses(); shown = false }
+    function hide() { shown = false }
+    onLiveChanged: {
+        if (live) return
+        cancelPresses()
+        if (buttons.some(button => button.focus)) focusReleased()
+    }
+    readonly property var buttons: [moreButton, actionButton, dismissButton]
     // A button held while the message changes must not do what it means now.
-    function cancelPresses() { for (const button of [moreButton, actionButton, dismissButton]) ++button.targetGeneration }
+    function cancelPresses() { for (const button of buttons) ++button.targetGeneration }
     anchors { left: parent.left; right: parent.right }
     height: 36
     y: shown ? 0 : -height
@@ -42,13 +52,14 @@ Rectangle {
     component Action: ToolButton {
         anchors.verticalCenter: parent.verticalCenter
         visible: glyph !== ""
+        activeFocusOnTab: banner.live
         width: visible ? Math.ceil(implicitWidth) + 20 : 0
         height: 24
         accentText: true
         font.pixelSize: Style.px(12)
         Rectangle { anchors.fill: parent; z: -1; color: Theme.foreground; opacity: Style.fillHover }
     }
-    Action { id: moreButton; objectName: "bannerMore"; anchors { right: actionButton.left; rightMargin: visible ? 8 : 0 } glyph: banner.moreLabel; onClicked: if (banner.shown) banner.moreTriggered() }
-    Action { id: actionButton; objectName: "bannerAction"; anchors { right: parent.right; rightMargin: 44 } glyph: banner.actionLabel; onClicked: if (banner.shown) banner.actionTriggered() }
-    ToolButton { id: dismissButton; anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: if (banner.shown) { banner.hide(); banner.dismissed() } }
+    Action { id: moreButton; objectName: "bannerMore"; anchors { right: actionButton.left; rightMargin: visible ? 8 : 0 } glyph: banner.moreLabel; onClicked: if (banner.live && glyph) banner.moreTriggered() }
+    Action { id: actionButton; objectName: "bannerAction"; anchors { right: parent.right; rightMargin: 44 } glyph: banner.actionLabel; onClicked: if (banner.live && glyph) banner.actionTriggered() }
+    ToolButton { id: dismissButton; anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; activeFocusOnTab: banner.live; onClicked: if (banner.live) { banner.hide(); banner.dismissed() } }
 }
