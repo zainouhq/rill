@@ -1625,6 +1625,17 @@ private slots:
         const auto summary = imported.first().first().toMap();
         QCOMPARE(summary["added"].toInt(), 1);
         QCOMPARE(summary["duplicates"].toInt(), 1);
+        // An address with the ID stands for the feed even while YouTube does not answer.
+        youtube.routeStatic("/feeds/videos.xml", 503, {});
+        const QString third = QString(feed).replace("UCa", "UCc");
+        QVERIFY(opml.open(QIODevice::WriteOnly));
+        opml.write("<opml><body><outline type='rss' text='Third' xmlUrl='https://www.youtube.com/channel/" + third.section('=', 1).toUtf8() + "'/></body></opml>");
+        opml.close();
+        QVERIFY(c.previewOpmlImport(opml.fileName(), remote)["ok"].toBool());
+        QVERIFY(c.startOpmlImport());
+        QTRY_COMPARE(imported.size(), 2);
+        QCOMPARE(server.subscriptions.size(), 3);
+        QCOMPARE(server.subscriptions.last().url, third);
     }
     void partialFeedCannotCreateSubscription() {
         Env e;

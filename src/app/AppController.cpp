@@ -1694,8 +1694,9 @@ void AppController::sendNextOpmlRow(const std::shared_ptr<OpmlImport>& run) {
 void AppController::sendOpmlRow(const std::shared_ptr<OpmlImport>& run, int index, const FeedFetchResult& checked) {
     using State = OpmlImport::State;
     auto& row = run->rows[index];
-    // A YouTube channel's page stands for its feed.
-    const QString address = checked.requestedUrl.isEmpty() ? row.url : checked.requestedUrl;
+    // A YouTube channel's page stands for its feed, which an ID names even if the check failed.
+    const auto feed = youtubeFeed(QUrl(row.url)).toString();
+    const QString address = !checked.requestedUrl.isEmpty() ? checked.requestedUrl : !feed.isEmpty() ? feed : row.url;
     const auto subscribed = [this, run, url = address, resolved = checked.resolvedUrlHash, legacy = checked.legacyRootHash] {
         return m_store.subscribedFeed(run->accountId, QUrl(url), 0, resolved, legacy).has_value();
     };
