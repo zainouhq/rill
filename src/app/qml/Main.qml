@@ -810,7 +810,7 @@ ApplicationWindow {
     function focusPlayer() { if (watching && activeFocusItem && !articleView.webFocused) articleView.scrollTarget().forceActiveFocus() }
     onWatchingChanged: {
         if (watching) {
-            if (!windowReturn.running) visibilityBefore = visibility
+            if (visibility !== Window.FullScreen || !windowReturn.running) visibilityBefore = visibility
             showFullScreen()
         } else if (visibility === Window.FullScreen && visibilityBefore !== Window.FullScreen) {
             visibility = visibilityBefore

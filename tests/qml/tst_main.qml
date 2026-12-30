@@ -139,6 +139,18 @@ TestCase {
             win.visibility = Window.FullScreen
             left(data.before)
 
+            // The person can change the window in the meantime.
+            const other = data.before === Window.Maximized ? Window.Windowed : Window.Maximized
+            enter()
+            view.leaveFullScreen()
+            left(data.before)
+            win.visibility = other
+            enter()
+            view.leaveFullScreen()
+            left(other)
+            if (data.before === Window.FullScreen) wait(2100)       // until then it counts as the Mac's late report
+            win.visibility = data.before
+
             enter()
             win.openArticle(App.articles.articleIdAt(0))
             tryVerify(() => !view.fullScreen)
