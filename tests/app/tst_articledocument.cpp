@@ -90,7 +90,9 @@ private slots:
         const QUrl url("https://www.youtube.com/watch?v=aaaaaaaaaaa");
         // No frame of the feed stays beside Rill's player: one could show the video again, or start it by itself.
         for (const char* frame : {"<iframe allow=\"autoplay\" src=\"https://www.youtube.com/embed/aaaaaaaaaaa?autoplay=1&amp;mute=1\">x</iframe>",
-                                  "<IFRAME src=\"//example.com/map\">x</IFRAME>", "<iframe srcdoc=\"&lt;iframe>\"></iframe>", "<svg><iframe></iframe></svg>"}) {
+                                  "<IFRAME src=\"//example.com/map\">x</IFRAME>", "<iframe srcdoc=\"&lt;iframe>\"></iframe>", "<svg><iframe></iframe></svg>",
+                                  "<<iframe></iframe>iframe src=\"https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?autoplay=1\">",
+                                  "<svg><<iframe>iframe src=\"//example.com/\"></svg>", "<<noscript></noscript>iframe src=\"//example.com/\">"}) {
             const QString html = articleDocument("<p>Before</p>" + QString(frame) + "<p>After</p>", url, theme, {});
             QCOMPARE(html.count("<iframe", Qt::CaseInsensitive), 1);
             QVERIFY(html.contains("<iframe class=\"rill-player\"") && html.contains("<p>Before</p>") && html.contains("<p>After</p>"));

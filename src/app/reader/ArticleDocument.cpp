@@ -610,6 +610,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
             if (closing && name == u"picture") picture = NoPicture;
             if (embeds && embeds->drop && (name == u"iframe" || (opensText && name.startsWith(u"no")))) {
+                out += u"<!---->";      // what was around it must not become a tag
                 if (opensText) i = textEnd;
                 continue;
             }

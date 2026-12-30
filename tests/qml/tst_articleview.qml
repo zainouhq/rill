@@ -1153,6 +1153,7 @@ Item {
                     { tag: "other page", html: '<iframe src="http://127.0.0.1:9/redirects"></iframe>' },
                     { tag: "drawing", html: '<svg><foreignObject><iframe src="http://127.0.0.1:9/"></iframe></foreignObject></svg>' },
                     { tag: "unclosed", html: '<div><IFRAME src="http://127.0.0.1:9/">' },
+                    { tag: "put together", html: '<<iframe></iframe>iframe src="' + player + 'a_aaaaaaaaa?autoplay=1">' },
                     { tag: "object", html: '<object data="' + player + 'a_aaaaaaaaa"></object><embed src="' + player + 'a_aaaaaaaaa">' }]
         }
         function test_youtubePlayerIsTheOnlyFrame(data) {
