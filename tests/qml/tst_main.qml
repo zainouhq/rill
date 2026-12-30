@@ -58,9 +58,11 @@ TestCase {
         const id = TestSeed.addArticle("Video", "<p>Description</p>", "https://youtu.be/aaaaaaaaaaa")
         const win = makeWin(data.width, true), view = win.parts.view
         view.playerOrigin = ""                 // the article's own page asks here, as no player answers
+        const settle = () => { if (Qt.platform.pluginName === "cocoa") wait(1500) }     // the Mac's animation takes no requests
+        const setWindow = visibility => { win.visibility = visibility; settle() }
         try {
             activate(win)
-            win.visibility = data.before
+            setWindow(data.before)
             win.showArticle(id)
             readers.waitForDocument(view)
             const web = view.scrollTarget(), focused = win.focusedPane, content = win.header.parent
@@ -73,12 +75,12 @@ TestCase {
                 tryCompare(win, "visibility", Window.FullScreen)
                 tryVerify(() => web.width === win.width && web.height === content.height)
                 tryVerify(() => js("document.fullscreenElement !== null"))
-                if (Qt.platform.pluginName === "cocoa") wait(1500)      // the animation takes no requests
+                settle()
                 compare(web.mapToItem(content, 0, 0), Qt.point(0, 0))
                 verify(web.activeFocus)
             }
             const left = visibility => {
-                if (Qt.platform.pluginName === "cocoa") wait(1500)
+                settle()
                 tryVerify(() => !view.fullScreen)
                 tryCompare(win, "visibility", visibility)
                 tryVerify(() => js("document.fullscreenElement === null"))
@@ -132,7 +134,7 @@ TestCase {
             left(Window.Windowed)
 
             // A Mac still on its way in reports full screen after it was asked to leave.
-            win.visibility = data.before
+            setWindow(data.before)
             win.animatesFullScreen = true
             enter()
             view.leaveFullScreen()
@@ -144,12 +146,12 @@ TestCase {
             enter()
             view.leaveFullScreen()
             left(data.before)
-            win.visibility = other
+            setWindow(other)
             enter()
             view.leaveFullScreen()
             left(other)
             if (data.before === Window.FullScreen) wait(2100)       // until then it counts as the Mac's late report
-            win.visibility = data.before
+            setWindow(data.before)
 
             enter()
             win.openArticle(App.articles.articleIdAt(0))
