@@ -1254,6 +1254,8 @@ Item {
         function test_feedCannotHideFullScreenPlayer_data() {
             const css = "iframe:fullscreen { opacity: 0 !important } iframe::backdrop { background: none !important } p { color: rgb(1, 2, 3) }"
             return [{ tag: "style", html: "<style>" + css + "</style><p>Text</p>" },
+                    { tag: "late", html: "<style title='a'>p { color: rgb(1, 2, 3) }</style><style title='b'>p { color: red }</style>"
+                        + "<link title='a' rel='alternate stylesheet' href='HUNG'><style title='a'>@import url(HUNG); " + css + "</style><p>Text</p>" },
                     { tag: "drawing", html: "<svg><style>" + css + "</style></svg><p>Text</p>" },
                     { tag: "body", html: "<html style='background: red' hidden><body style='visibility: hidden; content-visibility: hidden'><style>" + css
                         + "html, body { display: block !important; content-visibility: visible !important } iframe, p { visibility: visible }</style><p>Text</p></body></html>" },
@@ -1261,7 +1263,8 @@ Item {
         }
         function test_feedCannotHideFullScreenPlayer(data) {
             view.playerOrigin = ""
-            open(fixture("Video", data.html, "https://youtu.be/aaaaaaaaaaa"))
+            // Styles from elsewhere could come too late to be switched off. The load would wait for these if it asked for them.
+            open(fixture("Video", data.html.replace(/HUNG/g, () => TestSeed.hungUrl()), "https://youtu.be/aaaaaaaaaaa"))
             const color = () => appJs("getComputedStyle(document.querySelector('.rill-body p')).color"), before = color()
             compare(before === "rgb(1, 2, 3)", !data.shadow)
             mouseClick(web(), 5, web().height - 5)

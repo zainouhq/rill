@@ -53,7 +53,7 @@ Rectangle {
     readonly property bool fullScreen: web.isFullScreen && !refusesFullScreen
     property var windowedPlace: null         // where the reader was: Chromium goes to the top for full screen
     // The feed's styles could hide the player there and show something else in its place. Rill's own are in the head.
-    readonly property string feedStyles: "(off => { for (const s of document.styleSheets) if (!document.head.contains(s.ownerNode)) s.disabled = off })"
+    readonly property string feedStyles: "(off => { for (const s of document.styleSheets) if (!document.head.contains(s.ownerNode) && (off ? !s.disabled : s.rillOff)) s.disabled = s.rillOff = off })"
     onFullScreenChanged: {
         if (!fullScreen) web.runJavaScript(feedStyles + "(false)", WebEngineScript.ApplicationWorld)
         web.forceActiveFocus()               // moving the view there and back takes the focus from it

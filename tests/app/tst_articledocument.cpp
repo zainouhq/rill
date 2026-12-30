@@ -98,10 +98,11 @@ private slots:
             QVERIFY(html.contains("<iframe class=\"rill-player\"") && html.contains("<p>Before</p>") && html.contains("<p>After</p>"));
         }
         QVERIFY(articleDocument("<iframe-wrapper>Text</iframe-wrapper>", url, theme, {}).contains("<iframe-wrapper>Text</iframe-wrapper>"));
-        QVERIFY(articleDocument({}, url, theme, {}).contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa\""));
+        QVERIFY(articleDocument({}, url, theme, {}).contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa; style-src 'unsafe-inline'\""));
         QVERIFY(articleDocument({}, url, theme, {}).contains("object-src 'none'"));
         QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("object-src"));
         QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("frame-src"));
+        QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("style-src"));
         // Other articles keep the players they came with.
         QVERIFY(articleDocument("<iframe src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe>", QUrl("https://example.com/"), theme, {})
                     .contains("<iframe src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe>"));

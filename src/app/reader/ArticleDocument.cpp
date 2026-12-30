@@ -789,6 +789,8 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     QString policy = u"script-src 'none'"_s;
     // Nothing but the player, not even through a redirect or the older ways to put one in a page.
     if (video) policy += u"; object-src 'none'; frame-src https://www.youtube-nocookie.com/embed/"_s + video.id;
+    // Styles from elsewhere could arrive while the player fills the screen, after the feed's were switched off.
+    if (video && opt.remoteImages) policy += u"; style-src 'unsafe-inline'"_s;
     QString hints;
     if (!opt.remoteImages) {
         // Anchors can otherwise resolve their hosts in advance. The article cannot turn this back on.
