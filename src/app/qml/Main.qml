@@ -809,8 +809,25 @@ ApplicationWindow {
     property int visibilityBefore: Window.Windowed
     function focusPlayer() { if (watching && activeFocusItem && !articleView.webFocused) articleView.scrollTarget().forceActiveFocus() }
     onWatchingChanged: {
-        if (watching) { visibilityBefore = visibility; showFullScreen() }
-        else if (visibility === Window.FullScreen) visibility = visibilityBefore
+        if (watching) {
+            if (!windowReturn.running) visibilityBefore = visibility
+            showFullScreen()
+        } else if (visibility === Window.FullScreen && visibilityBefore !== Window.FullScreen) {
+            visibility = visibilityBefore
+            if (animatesFullScreen) windowReturn.begin()
+        }
+    }
+    // A Mac ignores the request while it still animates into full screen, and then says that it is there.
+    property bool animatesFullScreen: Qt.platform.os === "osx"
+    Timer {
+        id: windowReturn
+        property int left: 0
+        function begin() { left = 20; restart() }
+        interval: 100; repeat: true
+        onTriggered: {
+            if (!win.watching && win.visibility === Window.FullScreen) win.visibility = win.visibilityBefore
+            if (win.watching || --left <= 0) stop()
+        }
     }
     // The desktop can end it too. It answers late, so a state it just left can still be reported after a new request.
     Timer { interval: 500; running: win.watching && win.visibility !== Window.FullScreen; onTriggered: articleView.leaveFullScreen() }

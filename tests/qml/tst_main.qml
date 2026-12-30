@@ -73,10 +73,12 @@ TestCase {
                 tryCompare(win, "visibility", Window.FullScreen)
                 tryVerify(() => web.width === win.width && web.height === content.height)
                 tryVerify(() => js("document.fullscreenElement !== null"))
+                if (Qt.platform.pluginName === "cocoa") wait(1500)      // the animation takes no requests
                 compare(web.mapToItem(content, 0, 0), Qt.point(0, 0))
                 verify(web.activeFocus)
             }
             const left = visibility => {
+                if (Qt.platform.pluginName === "cocoa") wait(1500)
                 tryVerify(() => !view.fullScreen)
                 tryCompare(win, "visibility", visibility)
                 tryVerify(() => js("document.fullscreenElement === null"))
@@ -129,7 +131,14 @@ TestCase {
             win.visibility = Window.Windowed                        // the desktop ends it
             left(Window.Windowed)
 
+            // A Mac still on its way in reports full screen after it was asked to leave.
             win.visibility = data.before
+            win.animatesFullScreen = true
+            enter()
+            view.leaveFullScreen()
+            win.visibility = Window.FullScreen
+            left(data.before)
+
             enter()
             win.openArticle(App.articles.articleIdAt(0))
             tryVerify(() => !view.fullScreen)
