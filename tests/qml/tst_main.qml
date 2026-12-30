@@ -2102,6 +2102,40 @@ TestCase {
         }
     }
 
+    function test_searchSettingsFromReader() {
+        const win = makeWin(1280, true)
+        activate(win)
+        const page = win.parts.settings
+        keyClick(Qt.Key_Comma, Qt.ControlModifier)
+        const frame = findChild(page, "settingsFrame")
+        const left = frame.x
+        keyClick(Qt.Key_F, Qt.ControlModifier)
+        const search = findChild(page, "settingsSearch")
+        verify(search.inputFocused && !win.parts.list.searchOpen)
+        for (const letter of "font") keyClick(letter)
+        keyClick(Qt.Key_Down)
+        compare(win.activeFocusItem.glyph, "Article font")
+        keyClick(Qt.Key_Down)
+        compare(win.activeFocusItem.glyph, "Article size")
+        keyClick(Qt.Key_Return)
+        compare(win.activeFocusItem.objectName, "articleSize")
+        compare(frame.x, left)
+        compare(search.text, "")
+        keyClick(Qt.Key_Slash)
+        verify(search.inputFocused)
+        search.text = "refresh"
+        keyClick(Qt.Key_Return)
+        compare(win.activeFocusItem.objectName, "refreshInterval")
+        keyClick(Qt.Key_Space)
+        const picker = findChild(page, "refreshInterval")
+        tryVerify(() => picker.popup.visible)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !picker.popup.visible)
+        verify(page.open && picker.activeFocus)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !page.open && win.parts.list.activeFocus)
+    }
+
     function test_macHeaderFocusAfterSettings() {
         const motion = App.settings.reduceMotion
         const retention = App.settings.retentionDays
@@ -2116,8 +2150,9 @@ TestCase {
                 compare(button.objectName, name)
                 keyClick(Qt.Key_Comma, Qt.ControlModifier)
                 verify(win.modal)
+                verify(!button.visible)
                 keyClick(Qt.Key_Escape)
-                tryVerify(() => !win.modal && button.activeFocus)
+                tryVerify(() => !win.modal && button.visible && button.activeFocus)
             }
             keyClick(Qt.Key_Left)
             keyClick(Qt.Key_Tab)

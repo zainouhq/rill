@@ -1,5 +1,16 @@
 # Changes in Rill
 
+## 0.1.7
+
+- **Search Settings.** Open Settings with `Ctrl+,` (`⌘,` on the Mac). Press `/` and type a few letters, then press `Enter` to jump to a match. Related settings are grouped together, and the reader toolbar stays out of the way.
+- **See how your articles will look.** General shows a sample of the list as you change its density. Reading previews your font and spacing on a short passage. Your place in the article stays the same.
+- **Keep read articles as long as you like.** Choose **Forever** under **General → Keep read articles** to turn off automatic removal.
+- **A fresh start when switching feeds.** Choosing a different feed, folder or account closes the previous article. Choosing the same one again keeps it open.
+
+### Good to know
+
+- **The Windows installer is unsigned.** Windows may show a warning. Smart App Control blocks installation when enabled.
+
 ## 0.1.6
 
 - **Rill for Windows.** There is now an installer for Windows 11 on x64. It needs no administrator, and Rill then updates itself.
