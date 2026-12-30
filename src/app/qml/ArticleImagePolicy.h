@@ -9,7 +9,6 @@
 #include <QWebEngineUrlRequestInterceptor>
 #include <QtQml/qqmlregistration.h>
 #include <atomic>
-#include "YouTube.h"
 #include "reader/OfflineImageCache.h"
 
 // Each rendered article pane owns its guard. Website has a separate, unfiltered profile.
@@ -25,15 +24,14 @@ public:
     }
 
     // `savedAccount`: the Read Later account of the page shown. `copies`: the local addresses its
-    // document names, the only stored copies it may load. `video`: the YouTube video that Rill shows a
-    // player for. Allowing images once also allows that player, and no other player of the video ever loads.
+    // document names, the only stored copies it may load. `video`: allowing images once also allows
+    // YouTube's player.
     Q_INVOKABLE void setImagePolicy(bool automatic, bool once, const QVariant& savedAccount = QVariant(),
-                                    const QStringList& copies = {}, const QString& video = {}) {
-        m_guard->policy = automatic ? Automatic : !once ? Blocked : video.isEmpty() ? ImagesOnly : ImagesAndPlayer;
+                                    const QStringList& copies = {}, bool video = false) {
+        m_guard->policy = automatic ? Automatic : !once ? Blocked : video ? ImagesAndPlayer : ImagesOnly;
         m_guard->savedAccount = savedAccount.toLongLong();
         const QMutexLocker lock(&m_guard->mutex);
         m_guard->copies = QSet<QString>(copies.cbegin(), copies.cend());
-        m_guard->video = video;
     }
 
 private:
@@ -48,7 +46,6 @@ private:
         std::atomic<qint64> savedAccount{0};
         QMutex mutex;
         QSet<QString> copies;
-        QString video;
 
         void interceptRequest(QWebEngineUrlRequestInfo& request) override {
             const Policy mode = policy.load();
@@ -68,19 +65,10 @@ private:
                 request.block(!(mode == Automatic && own && fromPage && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage));
                 return;
             }
-            // The feed can bring players of the same video, which could start by themselves. However it writes
-            // their address, here it is as Chromium understood it.
-            const bool player = isPlayer(request.initiator());
-            bool ours = false;
-            if (request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeSubFrame && !player) {
-                const QMutexLocker lock(&mutex);
-                ours = !video.isEmpty() && url == rill::youtubePlayer(video);
-                const bool same = !video.isEmpty() && url.path().startsWith(u"/embed/") && rill::youtubeVideo(url).id == video;
-                if (same && !ours) return request.block(true);
-            }
             if (mode == Automatic) return;
             if (scheme == u"data" || scheme == u"about") return;
-            if (mode == ImagesAndPlayer && (player || ours)) return;
+            if (mode == ImagesAndPlayer && (isPlayer(request.initiator())
+                || (request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeSubFrame && isPlayer(url)))) return;
             if (mode != Blocked && request.resourceType() == QWebEngineUrlRequestInfo::ResourceTypeImage
                 && (scheme == u"http" || scheme == u"https")) return;
             request.block(true);

@@ -3955,7 +3955,7 @@ private slots:
         QVERIFY(e.store.setReaderHtml(id, a.url, "<p>Before you continue to YouTube</p>"));
         QVERIFY(e.c.hasReaderHtml(id));
         QCOMPARE(e.c.articleContent(id, true).value("body").toString(), a.contentHtml);
-        QCOMPARE(e.c.articleContent(id, true).value("video").toString(), "aaaaaaaaaaa");
+        QVERIFY(e.c.articleContent(id, true).value("video").toBool());
         QVERIFY(e.store.setReaderHtml(id, a.url, {}));
         QSignalSpy ready(&e.c, &AppController::readerReady);
         e.c.requestReader(id);

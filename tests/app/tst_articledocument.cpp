@@ -88,22 +88,17 @@ private slots:
         ThemeProvider theme(dir.path());
         theme.setFontResolver([](const QString&) { return "TestSans"; });
         const QUrl url("https://www.youtube.com/watch?v=aaaaaaaaaaa");
-        const auto frames = [&](const QString& body) { return articleDocument(body, url, theme, {}).count("<iframe"); };
-        // The feed's own player of the video, which could start by itself, gives way to Rill's.
-        for (const char* host : {"https://www.youtube.com", "//www.youtube-nocookie.com", "https://youtube.com"}) {
-            const QString body = QString("<p>Before</p><iframe allow=\"autoplay\" src=\"%1/embed/aaaaaaaaaaa?autoplay=1&amp;mute=1\">x</iframe><p>After</p>").arg(host);
-            QCOMPARE(frames(body), 1);
-            const QString html = articleDocument(body, url, theme, {});
-            QVERIFY(html.contains("<iframe class=\"rill-player\"") && !html.contains("autoplay") && html.contains("<p>After</p>"));
+        // No frame of the feed stays beside Rill's player: one could show the video again, or start it by itself.
+        for (const char* frame : {"<iframe allow=\"autoplay\" src=\"https://www.youtube.com/embed/aaaaaaaaaaa?autoplay=1&amp;mute=1\">x</iframe>",
+                                  "<IFRAME src=\"//example.com/map\">x</IFRAME>", "<iframe srcdoc=\"&lt;iframe>\"></iframe>", "<svg><iframe></iframe></svg>"}) {
+            const QString html = articleDocument("<p>Before</p>" + QString(frame) + "<p>After</p>", url, theme, {});
+            QCOMPARE(html.count("<iframe", Qt::CaseInsensitive), 1);
+            QVERIFY(html.contains("<iframe class=\"rill-player\"") && html.contains("<p>Before</p>") && html.contains("<p>After</p>"));
         }
-        QCOMPARE(frames("<iframe src=\"https://www.youtube-nocookie.com/embed/aaaaa\naaaaaa?autoplay=1\"></iframe>"), 1);
-        for (const char* other : {"<iframe src=\"https://www.youtube.com/embed/bbbbb\nbbbbbb\"></iframe>", "<iframe></iframe>",
-                                  "<iframe src=\"https://example.com/map?a=1&amp;\nb=2\"></iframe>",
-                                  "<iframe src=\"\" data-src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe>",
-                                  "<!-- <iframe src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe> -->"})
-            QCOMPARE(frames(other), 2);
+        QVERIFY(articleDocument({}, url, theme, {}).contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa\""));
         QVERIFY(articleDocument({}, url, theme, {}).contains("object-src 'none'"));
         QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("object-src"));
+        QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("frame-src"));
         // Other articles keep the players they came with.
         QVERIFY(articleDocument("<iframe src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe>", QUrl("https://example.com/"), theme, {})
                     .contains("<iframe src=\"https://www.youtube.com/embed/aaaaaaaaaaa\"></iframe>"));
@@ -126,7 +121,7 @@ private slots:
         opt.loadImagesOnce = true;
         const QString once = articleDocument("<p>Text</p>", url, theme, opt);
         QVERIFY(once.contains("<iframe class=\"rill-player\""));
-        QVERIFY(once.contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa\""));
+        QVERIFY(once.contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa;"));
         QVERIFY(!articleDocument("<p>Text</p>", QUrl("https://example.com/"), theme, opt).contains("frame-src"));
     }
     void cssUsesThemeTokensAndOptions() {

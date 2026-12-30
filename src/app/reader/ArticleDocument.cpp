@@ -542,18 +542,9 @@ private:
 };
 
 struct Embeds {
-    QUrl base;
-    YouTubeVideo video;       // the one Rill shows a player for: the article's own players of it are left out
-    bool textOnly = false;    // leave out every frame, and what is there for browsers without frames or scripts
-    QSet<QString> rules;      // the proportions of the others, in CSS
+    bool drop = false;       // leave out every frame, and what is there for browsers without frames or scripts
+    QSet<QString> rules;     // the proportions of those kept, in CSS
 };
-
-// A player of the video that this does not recognize stays, but ArticleImagePolicy lets it load nothing.
-bool plays(const Attributes& iframe, const Embeds& embeds) {
-    static const QRegularExpression breaks(u"[\\t\\r\\n]"_s);      // Chromium reads past them
-    const QUrl url = embeds.base.resolved(QUrl(attribute(iframe, u"src").trimmed().remove(breaks)));
-    return embeds.video && url.path().startsWith(u"/embed/") && youtubeVideo(url).id == embeds.video.id;
-}
 
 // Qt 6.9 WebEngine cannot use typed CSS attr() values in aspect-ratio. Keep
 // author styles and percentage heights intact. Only digits can enter the CSS.
@@ -585,7 +576,7 @@ void removeRanges(QString& text, const QList<std::pair<qsizetype, qsizetype>>& r
 QString transformHtml(const QString& html, bool bionic, bool blockLinks, const ImageSources* images = nullptr,
                       Embeds* embeds = nullptr) {
     if (images && !html.contains(u"<img"_s, Qt::CaseInsensitive)) images = nullptr;
-    if (embeds && !embeds->textOnly && !html.contains(u"<iframe", Qt::CaseInsensitive)) embeds = nullptr;
+    if (embeds && !embeds->drop && !html.contains(u"<iframe", Qt::CaseInsensitive)) embeds = nullptr;
     if (!bionic && !images && !embeds && !(blockLinks && html.contains(u"<link"_s, Qt::CaseInsensitive))) return html;
     QString out;
     out.reserve(html.size() + html.size() / 4);
@@ -618,12 +609,11 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             if (tag[1] == u'!' || tag[1] == u'?') { out += tag; continue; }
             const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
             if (closing && name == u"picture") picture = NoPicture;
-            if (embeds && embeds->textOnly && opensText && (name == u"iframe" || name.startsWith(u"no"))) { i = textEnd; continue; }
-            if (embeds && !closing && name == u"iframe") {
-                const Attributes attrs = attributes(tag, k);
-                if (opensText && plays(attrs, *embeds)) { i = textEnd; continue; }
-                addEmbedRatio(attrs, embeds->rules);
+            if (embeds && embeds->drop && (name == u"iframe" || (opensText && name.startsWith(u"no")))) {
+                if (opensText) i = textEnd;
+                continue;
             }
+            if (embeds && !closing && name == u"iframe") addEmbedRatio(attributes(tag, k), embeds->rules);
             if (images && !closing && !markup.inInertTemplate()) {
                 if (name == u"img") {
                     const Attributes attrs = attributes(tag, k);
@@ -746,7 +736,7 @@ QList<QUrl> documentImages(const QString& bodyHtml, const QUrl& baseUrl) {
 }
 
 bool showsText(const QString& html) {
-    Embeds text{{}, {}, true, {}};
+    Embeds text{true, {}};
     return !HtmlText::toPlainText(transformHtml(html, false, false, nullptr, &text)).isEmpty();
 }
 
@@ -758,8 +748,9 @@ QUrl documentUrl(const QUrl& baseUrl) {
 namespace {
 
 QString playerHtml(const YouTubeVideo& video) {
-    return u"<iframe class=\"rill-player%1\" title=\"YouTube\" src=\"%2\"></iframe>"_s
-        .arg(video.upright ? u" rill-upright"_s : QString(), youtubePlayer(video.id).toString());
+    // The view has no full screen, so neither has the player.
+    return u"<iframe class=\"rill-player%1\" title=\"YouTube\" src=\"https://www.youtube-nocookie.com/embed/%2?fs=0\"></iframe>"_s
+        .arg(video.upright ? u" rill-upright"_s : QString(), video.id);
 }
 
 // The picture FeedParser put before a video's description. The player shows it itself.
@@ -774,7 +765,7 @@ QString withoutPicture(const QString& html, const YouTubeVideo& video) {
 QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const ThemeProvider& theme, const ArticleDocumentOptions& opt) {
     const ImageSources local{baseUrl, opt.localImage, opt.shownCopies};
     const YouTubeVideo video = opt.remoteImages || opt.loadImagesOnce ? youtubeVideo(baseUrl) : YouTubeVideo();
-    Embeds embeds{baseUrl, video, false, {}};
+    Embeds embeds{bool(video), {}};
     QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embeds);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     if (video) body = playerHtml(video) + withoutPicture(body, video);
@@ -785,7 +776,8 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     QString css = articleCss(theme, opt);
     for (const auto& rule : std::as_const(embeds.rules)) css += rule;
     QString policy = u"script-src 'none'"_s;
-    if (video) policy += u"; object-src 'none'"_s;       // the older way to put a player in a page
+    // Nothing but the player, not even through a redirect or the older ways to put one in a page.
+    if (video) policy += u"; object-src 'none'; frame-src https://www.youtube-nocookie.com/embed/"_s + video.id;
     QString hints;
     if (!opt.remoteImages) {
         // Anchors can otherwise resolve their hosts in advance. The article cannot turn this back on.
@@ -798,7 +790,6 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
 img:not([src^="data:" i]):not([alt=""]) { min-height: 1.5em; min-width: 4em; outline: 1px dashed currentColor; }
 img:not([alt])::after { content: "Image blocked"; }
 )CSS"_s;
-        if (video) policy += u"; frame-src https://www.youtube-nocookie.com/embed/"_s + video.id;
     }
     return QStringLiteral("<!doctype html><html><head><meta charset=\"utf-8\">"
                           "<meta http-equiv=\"Content-Security-Policy\" content=\"%4\">%5"

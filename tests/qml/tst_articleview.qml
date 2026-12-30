@@ -1115,7 +1115,7 @@ Item {
         function test_youtubePlayer() {
             view.browserLoads = false
             const link = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
-            const id = fixture("Video", '<p>Description</p><a href="/about">About</a><iframe src="http://127.0.0.1:9/map"></iframe>', link)
+            const id = fixture("Video", '<p>Description</p><a href="/about">About</a>', link)
             const requests = TestSeed.playerRequests()
             open(id)
             compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
@@ -1124,12 +1124,12 @@ Item {
             compare(appJs("document.URL"), "https://org.rill.rill/")
             compare(appJs("document.links[0].href"), "https://www.youtube.com/about")
             // The document stays behind the web page. Its player must be gone at once, not when a new one answers.
-            appJs("(() => { [window.playing, window.map] = [...document.querySelectorAll('iframe')].map(f => f.contentWindow) })()")
-            compare(appJs("[playing.closed, map.closed].join()"), "false,false")
+            appJs("(() => { window.playing = document.querySelector('iframe').contentWindow })()")
+            compare(appJs("playing.closed"), false)
             verify(view.openBrowser())
-            tryVerify(() => appJs("[playing.closed, map.closed].join()") === "true,false", 5000)   // the map has nothing to stop
+            tryVerify(() => appJs("playing.closed") === true, 5000)
             view.closeBrowser()
-            compare(appJs("document.querySelectorAll('iframe').length"), 2)
+            compare(appJs("document.querySelectorAll('iframe').length"), 1)
             compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
 
             const story = fixture("Story", '<p>Text</p>', "https://example.test/story")
@@ -1139,31 +1139,35 @@ Item {
 
             // So does a pane left without an article, as when another feed is chosen: its view is only hidden.
             open(id)
-            compare(appJs("document.querySelectorAll('iframe').length"), 2)
+            compare(appJs("document.querySelectorAll('iframe').length"), 1)
             expectLoad(() => { view.articleId = 0 })
             verify(!web().visible)
             compare(appJs("document.querySelectorAll('iframe').length"), 0)
         }
-        // However a feed writes the address of a player of the same video, it could start by itself.
-        function test_youtubePlayerIsTheOnlyOne_data() {
+        // A feed's own frame could show the same video again, or start it by itself, however it leads there.
+        function test_youtubePlayerIsTheOnlyFrame_data() {
             const player = "https://www.youtube-nocookie.com/embed/"
-            return [{ tag: "autoplay", html: '<iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>', loads: false },
-                    { tag: "entity", html: '<iframe src="' + player + 'a&UnderBar;aaaaaaaaa?autoplay=1"></iframe>', loads: false },
-                    { tag: "backslashes", html: '<iframe src="https:\\\\www.youtube-nocookie.com\\embed\\a_aaaaaaaaa"></iframe>', loads: false },
-                    { tag: "nested", html: '<iframe srcdoc="<iframe src=\'' + player + 'a_aaaaaaaaa?mute=1\'></iframe>"></iframe>', loads: false },
-                    { tag: "Rill's", html: '<iframe src="' + player + 'a_aaaaaaaaa?fs=0"></iframe>', loads: true },
-                    { tag: "other video", html: '<iframe src="' + player + 'bbbbbbbbbbb?autoplay=1"></iframe>', loads: true }]
+            return [{ tag: "autoplay", html: '<iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>' },
+                    { tag: "entity", html: '<iframe src="' + player + 'a&UnderBar;aaaaaaaaa?fs=0"></iframe>' },
+                    { tag: "nested", html: '<iframe srcdoc="<iframe src=\'' + player + 'a_aaaaaaaaa?fs=0\'></iframe>"></iframe>' },
+                    { tag: "other page", html: '<iframe src="http://127.0.0.1:9/redirects"></iframe>' },
+                    { tag: "drawing", html: '<svg><foreignObject><iframe src="http://127.0.0.1:9/"></iframe></foreignObject></svg>' },
+                    { tag: "unclosed", html: '<div><IFRAME src="http://127.0.0.1:9/">' },
+                    { tag: "object", html: '<object data="' + player + 'a_aaaaaaaaa"></object><embed src="' + player + 'a_aaaaaaaaa">' }]
         }
-        function test_youtubePlayerIsTheOnlyOne(data) {
+        function test_youtubePlayerIsTheOnlyFrame(data) {
             view.browserLoads = false
-            open(fixture("Video", "<p>Description</p>", "https://youtu.be/a_aaaaaaaaa"))
-            expectLoad(() => web().loadHtml("<p>Nothing</p>", "https://org.rill.rill/"))
-            wait(200)
-            const requests = TestSeed.playerRequests()
-            expectLoad(() => web().loadHtml(data.html, "https://org.rill.rill/"))
-            if (data.loads) return tryVerify(() => TestSeed.playerRequests() > requests, 5000)
-            wait(500)
-            compare(TestSeed.playerRequests(), requests)
+            const alone = () => {
+                compare(appJs("window.length"), 1)
+                compare(appJs("document.querySelector('iframe').src"), "https://www.youtube-nocookie.com/embed/a_aaaaaaaaa?fs=0")
+                verify(appJs("document.querySelector('.rill-body').innerText").includes("Before"))
+            }
+            App.settings.remoteImages = false
+            open(fixture("Video", "<p>Before</p>" + data.html, "https://youtu.be/a_aaaaaaaaa"))
+            expectLoad(() => mouseClick(findChild(view, "loadImagesOnce")))
+            alone()
+            expectLoad(() => { App.settings.remoteImages = true })
+            alone()
         }
         function test_youtubePlayerWaitsForPermission() {
             App.settings.remoteImages = false

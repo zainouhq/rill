@@ -24,7 +24,6 @@ YouTubeVideo youtubeVideo(const QUrl& url) {
     return {id, kind == u"shorts"};
 }
 
-QUrl youtubePlayer(const QString& id) { return QUrl("https://www.youtube-nocookie.com/embed/" + id + "?fs=0"); }
 QUrl youtubePage(const YouTubeVideo& video) { return QUrl("https://www.youtube.com/watch?v=" + video.id); }
 
 }

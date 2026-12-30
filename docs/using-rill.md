@@ -39,6 +39,7 @@ that carry only these and no text of their own. The picture needs **Load remote 
 
 An article that links to a YouTube video starts with its player. Click it to play. The video stops when you
 leave the article or open its web page. `J`, `K`, `Space` and `Esc` keep working after a click in the player.
+Other embedded players and frames in such an article are left out.
 Some owners allow their videos only on YouTube. The player then offers a button that opens the video in your browser.
 Reader View keeps the player and the description. The player comes from `youtube-nocookie.com` and loads with the
 article. With **Load remote images** off, it loads only after you choose **Load video and images once**.
