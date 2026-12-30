@@ -48,7 +48,7 @@ Rectangle {
         font.pixelSize: Style.px(12)
         Rectangle { anchors.fill: parent; z: -1; color: Theme.foreground; opacity: Style.fillHover }
     }
-    Action { id: moreButton; objectName: "bannerMore"; anchors { right: actionButton.left; rightMargin: visible ? 8 : 0 } glyph: banner.moreLabel; onClicked: banner.moreTriggered() }
-    Action { id: actionButton; objectName: "bannerAction"; anchors { right: parent.right; rightMargin: 44 } glyph: banner.actionLabel; onClicked: banner.actionTriggered() }
-    ToolButton { id: dismissButton; anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: { banner.hide(); banner.dismissed() } }
+    Action { id: moreButton; objectName: "bannerMore"; anchors { right: actionButton.left; rightMargin: visible ? 8 : 0 } glyph: banner.moreLabel; onClicked: if (banner.shown) banner.moreTriggered() }
+    Action { id: actionButton; objectName: "bannerAction"; anchors { right: parent.right; rightMargin: 44 } glyph: banner.actionLabel; onClicked: if (banner.shown) banner.actionTriggered() }
+    ToolButton { id: dismissButton; anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: if (banner.shown) { banner.hide(); banner.dismissed() } }
 }

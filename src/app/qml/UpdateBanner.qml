@@ -7,6 +7,7 @@ Banner {
     property var updates: App.updates            // null for a copy that something else updates
     property var whatsNew: App.whatsNew
     property string offer: ""                    // what the action does: restart, install, download or changes
+    property string offered: ""                  // its version. During a check, updates.version may be a newer one.
     property string dismissedOffer: ""
     property var notes: []                       // the changes in the offered version
     signal changesRequested(var changes)
@@ -14,15 +15,16 @@ Banner {
     function refresh() {
         const status = updates ? updates.status : ""
         if (status === "checking") return                          // a check leaves the last answer in place
-        const name = updates ? "Rill " + updates.version : ""
         offer = status === "ready" ? "restart" : status === "failed" ? "download"
               : status === "available" ? (updates.canInstall ? "install" : "download") : ""
-        if (!offer || offer + updates.version === dismissedOffer) {
+        offered = updates ? updates.version : ""
+        if (!offer || offer + offered === dismissedOffer) {
             offer = whatsNew.sinceUpdate.length ? "changes" : ""
             if (offer) show("Rill was updated to " + whatsNew.version, "What's new")
             else hide()
             return
         }
+        const name = "Rill " + offered
         notes = [...updates.notes]                                 // a list from C++ would follow the property
         const more = notes.length ? "What's new" : ""
         if (updates.restarting) show("Rill restarts when the feeds are up to date", "")
@@ -33,7 +35,7 @@ Banner {
     }
     function dismiss() {
         if (offer === "changes") whatsNew.seen()
-        else dismissedOffer = offer + updates.version
+        else dismissedOffer = offer + offered
         refresh()
     }
     onUpdatesChanged: refresh()

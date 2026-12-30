@@ -180,7 +180,7 @@ ApplicationWindow {
         return [shown.includes(0) ? [accountsPane] : [], shown.includes(1) ? [sidebar] : [],
                 Style.tabStops(macToolbar.navigation).concat(Style.tabStops(sidebar)),
                 ...(shown.includes(2) ? articleList.tabGroups() : []), ...(shown.includes(3) ? articleView.tabGroups() : []),
-                Style.tabStops(updateBanner), Style.tabStops(banner), syncNotice.visible ? [syncNotice] : []]
+                topBanner ? Style.tabStops(topBanner) : [], syncNotice.visible ? [syncNotice] : []]
             .filter(group => group.length)
     }
     function focusStep(step, from) {
@@ -253,8 +253,9 @@ ApplicationWindow {
         else if (paneControl && paneControl.visible && paneControl.enabled) paneControl.forceActiveFocus(Qt.TabFocusReason)
         else focusPane(focusedPane)
     }
-    // A banner that goes away must not take the keys with it.
-    function leaveBanner(item) { if (Style.tabStops(item).some(button => button.activeFocus)) restoreFocus() }
+    // The sign-in banner covers the other one. One that slides away takes no more keys.
+    readonly property Banner topBanner: banner.shown ? banner : updateBanner.shown ? updateBanner : null
+    function leaveBanner(item) { item.cancelPresses(); if (Style.tabStops(item).some(button => button.activeFocus)) restoreFocus() }
     function popStack() {
         if (browserOpen) { closeBrowser(); return true }        // Escape, the stack's back swipe
         if (mode === 1 && stackDepth > (accountsVisible ? 0 : 1)) { stackDepth--; focusPane(stackDepth); return true }
@@ -744,7 +745,7 @@ ApplicationWindow {
         enabled: !win.modal
         property var accountId: 0
         onActionTriggered: { win.relogin(banner.accountId); banner.hide() }
-        onShownChanged: if (!shown) win.leaveBanner(banner)
+        onShownChanged: win.leaveBanner(shown ? updateBanner : banner)
     }
     // A manual view change closes the web page. J/K keep following the article across feeds and folders.
     Connections { target: App

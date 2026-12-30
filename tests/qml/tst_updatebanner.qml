@@ -269,6 +269,53 @@ Item {
             updates.become("ready", "1.0.2")
             verify(banner.shown)
         }
+        // The updater knows the next version before the banner offers it.
+        function test_dismissingAnOldOfferKeepsTheNextOne() {
+            updates.become("ready", "1.0.1")
+            tryCompare(banner, "y", 0)
+            updates.become("checking", "1.0.2")
+            mouseClick(banner, banner.width - 8 - 14, 18)
+            verify(!banner.shown)
+            updates.become("ready", "1.0.2")
+            verify(banner.shown)
+            compare(banner.text, "Rill 1.0.2 is ready")
+        }
+        function test_onlyTheBannerInViewTakesTheKeys() {
+            const win = readers.create(1000, 700, true)
+            readers.activate(win)
+            const offer = findChild(win.contentItem, "updateBanner")
+            offer.updates = updates
+            updates.become("ready", "1.0.1")
+            tryCompare(offer, "y", 0)
+            const action = findChild(offer, "bannerAction")
+            action.forceActiveFocus()
+            keyPress(Qt.Key_Space)
+            win.banner.show("Sign-in expired for X", "Sign in again")
+            keyRelease(Qt.Key_Space)
+            verify(!action.activeFocus)
+            tryCompare(win.banner, "y", 0)
+            const covered = Style.tabStops(offer), above = Style.tabStops(win.banner)
+            let reached = false
+            for (let i = 0; i < 24; ++i) {
+                keyClick(Qt.Key_Tab)
+                verify(!covered.includes(win.activeFocusItem))
+                reached = reached || above.includes(win.activeFocusItem)
+            }
+            verify(reached)
+            compare(updates.calls, [])
+            // The one below is back at once. A banner on its way out is not.
+            win.banner.hide()
+            verify(win.banner.visible)
+            for (let i = 0; i < 24 && !action.activeFocus; ++i) {
+                keyClick(Qt.Key_Tab)
+                verify(!above.includes(win.activeFocusItem))
+            }
+            verify(action.activeFocus)
+            offer.hide()
+            verify(offer.visible)
+            action.clicked()
+            compare(updates.calls, [])
+        }
         function test_checkLeavesTheOfferInPlace() {
             updates.become("ready", "1.0.1")
             updates.become("checking", "1.0.1")
