@@ -69,6 +69,7 @@ private slots:
             QVERIFY(found.validated);
             QCOMPARE(found.validated->requestedUrl, feed);
             QCOMPARE(network.asked.size(), readsPage ? 4 : 1);
+            QCOMPARE(network.asked.first(), readsPage ? address : feed);
             QCOMPARE(network.asked.last(), feed);
         }
         for (const auto& request : std::as_const(server.requests)) QVERIFY(!request.headers.contains("cookie"));
@@ -122,6 +123,22 @@ private slots:
         const auto again = page("<link rel='alternate' type='application/rss+xml' href='" + channelFeed.toLatin1() + "'>", 200);
         QVERIFY(!again.ok || !again.value.first().validated);
         QCOMPARE(network.asked.size(), 4);
+    }
+    void youtubePageNamesAnotherSite() {
+        FakeHttpServer server;
+        YouTubeAt network(server);
+        FeedDiscovery discovery(&network);
+        for (const QString feed : {"http://127.0.0.1/feed", "https://user:secret@www.youtube.com/feeds/videos.xml", "http://www.youtube.com/feeds/videos.xml"}) {
+            server.routeStatic("/@name", 200, "<link rel='alternate' type='application/rss+xml' href='" + feed.toLatin1() + "'>");
+            network.asked.clear();
+            std::optional<Candidates> result;
+            discovery.discover(QUrl("https://www.youtube.com/@name"), [&](Candidates r) { result = r; });
+            QTRY_VERIFY(result);
+            QVERIFY(result->ok);
+            QCOMPARE(result->value.first().url.toString(), feed);
+            QVERIFY(!result->value.first().validated);
+            QCOMPARE(network.asked.size(), 1);
+        }
     }
     void cookiesDuringRedirects() {
         FakeHttpServer server;

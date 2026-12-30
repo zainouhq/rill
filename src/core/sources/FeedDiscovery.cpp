@@ -101,10 +101,10 @@ void FeedDiscovery::request(const QUrl& url, Search search) {
                   "https://www.youtube.com/feeds/videos.xml?channel_id=UC…"
                 : "No feeds found. Enter a direct feed URL."));
         // A channel's page names its one feed, by the bare title "RSS". There is nothing to choose.
-        if (isYouTube(finalUrl) && !search.named) {
-            const auto feed = choices.first().url;
+        // Any other link on it is only offered, as on every website.
+        const auto feed = choices.first().url;
+        if (!search.named && isYouTube(finalUrl) && isYouTube(feed) && feed.scheme() == u"https" && feed.userInfo().isEmpty())
             return request(feed, {feed, std::move(search.done), search.deadline, {}, true});
-        }
         search.done(Outcome::success(std::move(choices)));
     });
 }

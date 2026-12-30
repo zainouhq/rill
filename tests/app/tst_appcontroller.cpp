@@ -1607,6 +1607,20 @@ private slots:
         }
         QCOMPARE(e.store.feeds(e.local()).first().title, "Channel");
         QVERIFY(choices.isEmpty());
+
+        // An import sends a server the feed as well.
+        const QString other = QString(feed).replace("UCa", "UCb");
+        youtube.routeStatic("/@other", 200, "<link rel='alternate' type='application/rss+xml' title='RSS' href='" + other.toLatin1() + "'>");
+        QFile opml(e.dir.filePath("youtube.opml"));
+        QVERIFY(opml.open(QIODevice::WriteOnly));
+        opml.write("<opml><body><outline type='rss' text='Other' xmlUrl='https://www.youtube.com/@other'/></body></opml>");
+        opml.close();
+        QSignalSpy imported(&c, &AppController::opmlImportFinished);
+        QVERIFY(c.previewOpmlImport(opml.fileName(), remote)["ok"].toBool());
+        QVERIFY(c.startOpmlImport());
+        QTRY_COMPARE(imported.size(), 1);
+        QCOMPARE(server.subscriptions.size(), 2);
+        QCOMPARE(server.subscriptions.last().url, other);
     }
     void partialFeedCannotCreateSubscription() {
         Env e;
