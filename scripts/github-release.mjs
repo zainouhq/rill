@@ -71,8 +71,9 @@ async function publish(tag) {
   }
   if (existing.length > 1) fail(`GitHub has ${existing.length} releases of ${tag}. Delete the drafts`)
   let release = existing[0]
-  // The notes link to files of the project on Forgejo. GitHub has the same ones.
-  const body = source.body.replaceAll(/https:\/\/git\.zainou\.com\/peter\/rill\/src\/(tag|branch)\//g, 'https://github.com/zainouhq/rill/blob/')
+  // The notes link to files of the project on Forgejo. GitHub has the same ones for this tag and master.
+  const body = source.body.replaceAll(`https://git.zainou.com/peter/rill/src/tag/${tag}/`, `https://github.com/zainouhq/rill/blob/${tag}/`)
+    .replaceAll('https://git.zainou.com/peter/rill/src/branch/master/', 'https://github.com/zainouhq/rill/blob/master/')
   const text = { name: source.name, body }
   if (release && !release.draft) {
     check(release)

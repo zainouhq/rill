@@ -177,18 +177,20 @@ test('needs a public release, its tag on GitHub, a token and a version', async (
 })
 test('links to the project on GitHub, also in a release that is already public', async () => {
   const link = 'https://git.zainou.com/peter/rill/src/tag/v1.2.3/README.md#arch'
-  forgejo.release.body = `[Add it](${link}). [Site](https://rill.zainou.com/)`
+  // GitHub has the release's tag and master only.
+  const other = '[Branch](https://git.zainou.com/peter/rill/src/branch/release/1.2.3/README.md). [Site](https://rill.zainou.com/)'
+  forgejo.release.body = `[Add it](${link}). [Guide](https://git.zainou.com/peter/rill/src/branch/master/docs/a.md). ${other}`
   assert.equal((await run()).status, 0)
   const [release] = github.releases
-  const right = '[Add it](https://github.com/zainouhq/rill/blob/v1.2.3/README.md#arch). [Site](https://rill.zainou.com/)'
+  const right = `[Add it](https://github.com/zainouhq/rill/blob/v1.2.3/README.md#arch). [Guide](https://github.com/zainouhq/rill/blob/master/docs/a.md). ${other}`
   assert.equal(release.body, right)
-  release.body = forgejo.release.body
+  Object.assign(release, { name: 'Edited on GitHub', body: forgejo.release.body })
   const before = structuredClone(release)
   log = []
   const { status, output } = await run()
   assert.equal(status, 0, output)
   assert.match(output, /has new notes/)
-  assert.deepEqual(release, { ...before, body: right })
+  assert.deepEqual(release, { ...before, name: 'Rill 1.2.3', body: right })
   assert.deepEqual(log.filter(line => !line.startsWith('GET ')), ['PATCH /github/releases/1'])
 })
 test('leaves a public release with other files alone', async () => {
