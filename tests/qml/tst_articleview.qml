@@ -1144,6 +1144,27 @@ Item {
             verify(!web().visible)
             compare(appJs("document.querySelectorAll('iframe').length"), 0)
         }
+        // However a feed writes the address of a player of the same video, it could start by itself.
+        function test_youtubePlayerIsTheOnlyOne_data() {
+            const player = "https://www.youtube-nocookie.com/embed/"
+            return [{ tag: "autoplay", html: '<iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>', loads: false },
+                    { tag: "entity", html: '<iframe src="' + player + 'a&UnderBar;aaaaaaaaa?autoplay=1"></iframe>', loads: false },
+                    { tag: "backslashes", html: '<iframe src="https:\\\\www.youtube-nocookie.com\\embed\\a_aaaaaaaaa"></iframe>', loads: false },
+                    { tag: "nested", html: '<iframe srcdoc="<iframe src=\'' + player + 'a_aaaaaaaaa?mute=1\'></iframe>"></iframe>', loads: false },
+                    { tag: "Rill's", html: '<iframe src="' + player + 'a_aaaaaaaaa?fs=0"></iframe>', loads: true },
+                    { tag: "other video", html: '<iframe src="' + player + 'bbbbbbbbbbb?autoplay=1"></iframe>', loads: true }]
+        }
+        function test_youtubePlayerIsTheOnlyOne(data) {
+            view.browserLoads = false
+            open(fixture("Video", "<p>Description</p>", "https://youtu.be/a_aaaaaaaaa"))
+            expectLoad(() => web().loadHtml("<p>Nothing</p>", "https://org.rill.rill/"))
+            wait(200)
+            const requests = TestSeed.playerRequests()
+            expectLoad(() => web().loadHtml(data.html, "https://org.rill.rill/"))
+            if (data.loads) return tryVerify(() => TestSeed.playerRequests() > requests, 5000)
+            wait(500)
+            compare(TestSeed.playerRequests(), requests)
+        }
         function test_youtubePlayerWaitsForPermission() {
             App.settings.remoteImages = false
             view.browserLoads = false

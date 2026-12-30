@@ -465,7 +465,8 @@ Rectangle {
     property var displayedContent: null
     // A saved page's Read Later account: its images may load from their stored copies.
     readonly property var savedAccount: displayedContent && displayedContent.savedAccount ? displayedContent.savedAccount : 0
-    readonly property bool hasVideo: !!displayedContent && displayedContent.video === true
+    readonly property string video: displayedContent && displayedContent.video ? displayedContent.video : ""       // its YouTube ID
+    readonly property bool hasVideo: video !== ""
     function selectContent(reader) {
         readerView = reader
         const content = articleId > 0 ? App.articleContent(articleId, reader) : null
@@ -500,7 +501,7 @@ Rectangle {
         imagesOnce = once
         const html = displayedContent ? App.renderArticle(displayedContent, once) : ""
         shownCopies = displayedContent ? App.renderedCopies() : []
-        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies, hasVideo)
+        imagePolicy.setImagePolicy(!!displayedContent && automaticImages, once, savedAccount, shownCopies, video)
         renderedKey = renderKey
         restyleQueued = false
         highlights = null

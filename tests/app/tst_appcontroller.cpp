@@ -3955,7 +3955,7 @@ private slots:
         QVERIFY(e.store.setReaderHtml(id, a.url, "<p>Before you continue to YouTube</p>"));
         QVERIFY(e.c.hasReaderHtml(id));
         QCOMPARE(e.c.articleContent(id, true).value("body").toString(), a.contentHtml);
-        QVERIFY(e.c.articleContent(id, true).value("video").toBool());
+        QCOMPARE(e.c.articleContent(id, true).value("video").toString(), "aaaaaaaaaaa");
         QVERIFY(e.store.setReaderHtml(id, a.url, {}));
         QSignalSpy ready(&e.c, &AppController::readerReady);
         e.c.requestReader(id);
@@ -3976,7 +3976,8 @@ private slots:
         int calls = 1;
         for (const char* only : {"<p><img src=\"https://i2.ytimg.com/vi/ccccccccccc/hqdefault.jpg\"></p>",
                                  "<iframe src=\"https://www.youtube-nocookie.com/embed/ccccccccccc\"></iframe>",
-                                 "<iframe src=\"https://www.youtube.com/embed/ccccccccccc\">Your browser has no <b>frames</b>.</iframe>"}) {
+                                 "<iframe src=\"https://www.youtube.com/embed/ccccccccccc\">Your browser has no <b>frames</b>.</iframe>"
+                                 "<noscript><a href=\"https://youtu.be/ccccccccccc\">Watch on YouTube</a></noscript>"}) {
             a.guid = only; a.url = "https://www.youtube.com/watch?v=ccccccccccc"; a.contentHtml = only;
             const qint64 video = e.store.insertRemoteArticle(a);
             QVERIFY(!e.c.hasReaderHtml(video));

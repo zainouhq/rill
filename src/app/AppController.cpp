@@ -1907,7 +1907,7 @@ QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {
     const bool saved = account && account->kind == "readlater";
     const QString reader = readerView ? readerText(*a) : QString();
     return {{"id", itemKey(a->id)}, {"body", reader.isEmpty() ? a->contentHtml : reader}, {"baseUrl", base},
-            {"documentUrl", documentUrl(base)}, {"video", bool(youtubeVideo(base))},
+            {"documentUrl", documentUrl(base)}, {"video", youtubeVideo(base).id},
             {"savedAccount", saved ? itemKey(account->id) : QVariant(0)}};
 }
 
