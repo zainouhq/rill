@@ -30,6 +30,18 @@ cmake --install "$build" --prefix "$appdir/usr"
 # Qt writes an absolute staging path for the WebEngine child. Its prefix
 # relative to libexec is the same as the application's relative to bin.
 cp "$appdir/usr/bin/qt.conf" "$appdir/usr/libexec/qt.conf"
+# Leave out what Rill never uses, as scripts/macos-slim.sh does. A name that a new Qt changes fails the build.
+rm "$appdir/usr/resources/qtwebengine_devtools_resources.pak"
+# Rill is in English, and so are the engine's own few messages. Sites still see the language of the desktop.
+locales=$appdir/usr/translations/qtwebengine_locales
+test -s "$locales/en-US.pak"
+find "$locales" -type f ! -name en-US.pak -delete
+# Qt deploys every style of Qt Quick Controls. Rill uses Basic, and so do Qt's own dialogs in it, whatever style the
+# desktop asks for. Fusion stays, as it is what Qt falls back on under Linux.
+for style in FluentWinUI3 Imagine Material Universal; do
+    rm "$appdir/usr/lib/libQt6QuickControls2$style.so".* "$appdir/usr/lib/libQt6QuickControls2${style}StyleImpl.so".*
+    rm -r "$appdir/usr/qml/QtQuick/Controls/$style"
+done
 install -Dm644 -t "$appdir/usr/share/licenses/Qt" /usr/share/common-licenses/{LGPL-3,GPL-3} third_party/qt/NOTICE.txt
 # Qt's Linux kit brings this library.
 test -s "$appdir/usr/lib/libicudata.so.73"

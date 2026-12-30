@@ -44,4 +44,5 @@ bash packaging/first-start.sh "$app"
 
 apt-get install -y -qq --no-install-recommends xvfb xdotool python3 >/dev/null
 no_qt
-runuser -u reader -- python3 -B packaging/tst_desktop.py "$app" /check/nested.opml /check/v7.db /check/screenshots
+# In another language than the only one of Chromium's that the AppImage has. first-start.sh used the default.
+runuser -u reader -- env LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8 python3 -B packaging/tst_desktop.py "$app" /check/nested.opml /check/v7.db /check/screenshots
