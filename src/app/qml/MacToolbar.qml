@@ -13,6 +13,7 @@ Rectangle {
     required property bool sidebarShown
     required property bool listShown
     required property bool readerShown
+    property bool settingsOpen: false
     property alias navigation: navigation
     property alias refreshHost: refresh
     property alias listHost: list
@@ -63,6 +64,7 @@ Rectangle {
 
     Item {
         id: controls
+        visible: !bar.settingsOpen
         anchors {
             fill: parent
             leftMargin: bar.SafeArea.margins.left

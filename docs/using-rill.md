@@ -26,6 +26,22 @@ all read. Use the Undo button or `Ctrl+Z` to undo the last bulk read in this ses
 Later read changes are preserved. Press `?` for the full list, which is also in
 Settings (`Ctrl+,`) → Shortcuts.
 
+## Settings
+
+Open Settings with `Ctrl+,`. Press `/` or `Ctrl+F` to search for a setting, then
+`Enter` to jump to the first match. Use the up and down arrows to choose another
+match. `Esc` clears the search, then closes Settings. In narrow windows, the back
+arrow returns to the categories.
+
+Use `Ctrl+Page Up` and `Ctrl+Page Down` to switch categories. `Tab` moves between
+controls. On a row of choices, `Left` and `Right` change the selection. Changes
+apply immediately. Press `Enter` to apply a custom font name.
+
+**General** previews list density on a sample article. Choose **Manually** under
+**Refresh feeds** to refresh only when you press `R` or click Refresh. Set
+**Keep read articles** to **Forever** to turn off automatic removal of read articles.
+**Reading** shows how your typography looks on a sample passage.
+
 ## Subscribe
 
 Press `Ctrl+N` (`⌘N` on macOS), paste a website or a direct feed URL,
@@ -112,8 +128,8 @@ patterns and patterns too slow to run on every article. Hidden articles stay unr
 on a FreshRSS server, and are left out of lists, search, counts and Mark all read. Starred and
 Read Later articles are never hidden. Switch a rule off or edit it to bring its articles back,
 or turn on **Show hidden articles** to list them, marked “Hidden”. While shown, they count and
-are marked read like other articles. Because hidden articles stay unread, “Keep read articles
-for” never removes them; show them and mark them read to let them go.
+are marked read like other articles. Because hidden articles stay unread, **Keep read articles**
+never removes them. Show them and mark them read to let them go.
 
 ## Web page view
 

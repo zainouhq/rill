@@ -7,6 +7,8 @@ Rectangle {
     property alias echoMode: input.echoMode
     property string feedback: ""
     property string placeholder: ""
+    property int leading: 8
+    property int trailing: 8
     readonly property bool inputFocused: input.activeFocus
     signal accepted()
     height: Math.max(32, Math.ceil(Style.desktop.title.height) + 10)
@@ -17,7 +19,7 @@ Rectangle {
     function focusInput() { input.forceActiveFocus() }
     TextInput {
         id: input
-        anchors { fill: parent; leftMargin: 8; rightMargin: 8 }
+        anchors { fill: parent; leftMargin: field.leading; rightMargin: field.trailing }
         verticalAlignment: TextInput.AlignVCenter
         activeFocusOnTab: true
         Accessible.description: field.feedback
