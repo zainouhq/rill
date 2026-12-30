@@ -1154,6 +1154,9 @@ Item {
                     { tag: "drawing", html: '<svg><foreignObject><iframe src="http://127.0.0.1:9/"></iframe></foreignObject></svg>' },
                     { tag: "unclosed", html: '<div><IFRAME src="http://127.0.0.1:9/">' },
                     { tag: "put together", html: '<<iframe></iframe>iframe src="' + player + 'a_aaaaaaaaa?autoplay=1">' },
+                    { tag: "put together from a link", html: '<<link>iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>' },
+                    { tag: "hidden in a script", html: '<script><!--<script></scr' + 'ipt><textarea></scr' + 'ipt><iframe src="' + player + 'a_aaaaaaaaa?autoplay=1"></iframe>' },
+                    { tag: "frameset", html: '<frameset><frame src="' + player + 'a_aaaaaaaaa?autoplay=1"></frameset>' },
                     { tag: "object", html: '<object data="' + player + 'a_aaaaaaaaa"></object><embed src="' + player + 'a_aaaaaaaaa">' }]
         }
         function test_youtubePlayerIsTheOnlyFrame(data) {

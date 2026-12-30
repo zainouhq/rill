@@ -542,7 +542,8 @@ private:
 };
 
 struct Embeds {
-    bool drop = false;       // leave out every frame, and what is there for browsers without frames or scripts
+    bool drop = false;       // leave out every frame, and text that is never shown: for browsers without frames or
+                             // scripts, or in a template
     QSet<QString> rules;     // the proportions of those kept, in CSS
 };
 
@@ -610,7 +611,6 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
             if (closing && name == u"picture") picture = NoPicture;
             if (embeds && embeds->drop && (name == u"iframe" || (opensText && name.startsWith(u"no")))) {
-                out += u"<!---->";      // what was around it must not become a tag
                 if (opensText) i = textEnd;
                 continue;
             }
@@ -654,6 +654,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             }
             continue;
         }
+        if (embeds && embeds->drop && markup.inInertTemplate()) { ++i; continue; }
         if (!bionic || !skipping.isEmpty() || markup.inForeignSubtree()) { out += c; ++i; continue; }
         if (c == u'&') {                            // an entity is copied whole and ends a word
             qsizetype j = i + 1;
@@ -769,7 +770,11 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     Embeds embeds{bool(video), {}};
     QString body = transformHtml(bodyHtml, opt.bionic, !opt.remoteImages, opt.remoteImages && opt.localImage ? &local : nullptr, &embeds);
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
-    if (video) body = playerHtml(video) + withoutPicture(body, video);
+    if (video) {
+        // A frame that the scan took for text, or that came together where it removed something, must not load either.
+        body = withoutPicture(body, video).replace(u"<iframe"_s, u"&lt;iframe"_s, Qt::CaseInsensitive);
+        body.prepend(playerHtml(video));
+    }
     QString base;
     if (rill::isWebUrl(baseUrl)) base = "<base href=\"" + baseUrl.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">";
     // Page scripts are blocked by CSP; the reader's own script runs from the ApplicationWorld via
