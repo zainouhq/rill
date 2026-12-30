@@ -1,16 +1,18 @@
 import QtQuick
 import Rill
 
-// Non-modal banner under the top edge: message + one action.
+// Non-modal banner under the top edge: message + one or two actions.
 Rectangle {
     id: banner
     property string text: ""
     property string actionLabel: ""
+    property string moreLabel: ""                // the second action, before the first
     property bool shown: false
     property bool warning: true
     signal actionTriggered()
+    signal moreTriggered()
     signal dismissed()                           // by the reader, not by hide()
-    function show(message, action) { text = message; actionLabel = action; shown = true }
+    function show(message, action, more = "") { text = message; actionLabel = action; moreLabel = more; shown = true }
     function hide() { shown = false }
     anchors { left: parent.left; right: parent.right }
     height: 36
@@ -26,19 +28,20 @@ Rectangle {
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: icon.color }
     Icon { id: icon; x: 16; anchors.verticalCenter: parent.verticalCenter; source: banner.warning ? Icons.warning : Icons.refresh; color: banner.warning ? Theme.red : Theme.accent }
     Text {
-        anchors { left: icon.right; leftMargin: 8; right: action.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
+        anchors { left: icon.right; leftMargin: 8; right: more.left; rightMargin: 12; verticalCenter: parent.verticalCenter }
         elide: Text.ElideRight; text: banner.text; textFormat: Text.PlainText
         color: Theme.foreground; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12)
     }
-    Rectangle {
-        id: action
-        visible: banner.actionLabel !== ""
-        anchors { right: parent.right; rightMargin: 44; verticalCenter: parent.verticalCenter }
-        width: actionText.implicitWidth + 20; height: 24
-        color: Theme.foreground; opacity: hover.hovered ? Style.fillSelected : Style.fillHover
-        HoverHandler { id: hover }
-        TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds; onTapped: banner.actionTriggered() }
+    component Action: ToolButton {
+        anchors.verticalCenter: parent.verticalCenter
+        visible: glyph !== ""
+        width: visible ? Math.ceil(implicitWidth) + 20 : 0
+        height: 24
+        accentText: true
+        font.pixelSize: Style.px(12)
+        Rectangle { anchors.fill: parent; z: -1; color: Theme.foreground; opacity: Style.fillHover }
     }
-    Text { id: actionText; anchors.centerIn: action; text: banner.actionLabel; textFormat: Text.PlainText; color: Theme.accent; font.family: Style.desktop.uiFamily; font.pixelSize: Style.px(12) }
+    Action { id: more; objectName: "bannerMore"; anchors { right: action.left; rightMargin: visible ? 8 : 0 } glyph: banner.moreLabel; onClicked: banner.moreTriggered() }
+    Action { id: action; objectName: "bannerAction"; anchors { right: parent.right; rightMargin: 44 } glyph: banner.actionLabel; onClicked: banner.actionTriggered() }
     ToolButton { anchors { right: parent.right; rightMargin: 8; verticalCenter: parent.verticalCenter } iconSource: Icons.close; label: "Dismiss"; onClicked: { banner.hide(); banner.dismissed() } }
 }

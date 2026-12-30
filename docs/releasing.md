@@ -72,6 +72,10 @@ Back up the private key offline. Without it, nobody's Rill can update itself, an
 next version by hand. To change the key, first release a version that contains the new one and is still signed
 with the old one.
 
+The script adds `CHANGELOG.md` from this checkout, so run it on the release's tag. Copies of Rill show the changes since
+their version from it before they update. It stops unless the first version in the file is the one you release. Rill also
+updates to a release without that file, but then can't say what is new.
+
 The script also makes the pacman repository that Arch and Omarchy install Rill from: `rill.db`, `rill.files`, the
 signatures of both and of the package, and `rill-package-key.asc`. People add
 `https://downloads.zainou.com/rill/latest` as its server, so every release needs these files. Pacman stops a whole system

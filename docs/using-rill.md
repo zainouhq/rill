@@ -40,6 +40,7 @@ apply immediately. Press `Enter` to apply a custom font name.
 **General** previews list density on a sample article. Choose **Manually** under
 **Refresh feeds** to refresh only when you press `R` or click Refresh. Set
 **Keep read articles** to **Forever** to turn off automatic removal of read articles.
+**What's new** shows what each version of Rill changed. Rill also offers it once after an update.
 **Reading** shows how your typography looks on a sample passage.
 
 ## Subscribe

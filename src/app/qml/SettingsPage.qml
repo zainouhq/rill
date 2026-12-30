@@ -13,6 +13,7 @@ FocusScope {
     signal editHideRule(var rule)          // null adds a rule
     signal importRequested(string path)    // the OPML file to preview before importing
     signal fileCancelled()
+    signal changesRequested(var changes)   // in versions of Rill
     signal syncSetUpRequested()
     signal syncSignInRequested()
     signal syncDisconnectRequested()
@@ -413,7 +414,7 @@ FocusScope {
                     icon: Icons.settings
                     entries: [[refreshRow, "interval minutes manual"], [retentionRow, "retention days forever"],
                               [densityRow, "standard compact summaries"], [motionRow, "animations"]]
-                             .concat(page.updates ? [[autoRow, ""], [updateRow, "version check for updates"]] : [])
+                             .concat(page.updates ? [[autoRow, ""], [updateRow, "version check for updates"]] : [], [[whatsNewRow, "changelog changes version updates"]])
                     Heading { text: "Feeds" }
                     Panel {
                         SettingRow {
@@ -472,11 +473,11 @@ FocusScope {
                             Toggle { label: motionRow.label; checked: App.settings.reduceMotion; onToggled: c => App.settings.reduceMotion = c }
                         }
                     }
-                    Heading { text: "Updates"; visible: page.updates !== null; topPadding: 12 }
+                    Heading { text: "Updates"; topPadding: 12 }
                     Panel {
-                        visible: page.updates !== null
                         SettingRow {
                             id: autoRow
+                            visible: page.updates !== null
                             label: "Automatic updates"
                             hint: "Download updates in the background and install on next launch."
                             Toggle { objectName: "automaticUpdates"; label: "Automatic updates"; checked: App.settings.automaticUpdates; onToggled: function(c) { App.settings.automaticUpdates = c } }
@@ -484,6 +485,7 @@ FocusScope {
                         SettingRow {
                             id: updateRow
                             objectName: "updateRow"
+                            visible: page.updates !== null
                             readonly property string status: page.updates ? page.updates.status : ""
                             readonly property string offered: page.updates ? "Rill " + page.updates.version : ""
                             readonly property bool busy: status === "checking" || status === "downloading"
@@ -510,6 +512,21 @@ FocusScope {
                                     else if (install) page.updates.install()
                                     else if (updateRow.status === "available") page.updates.openDownloads()
                                     else page.updates.check()
+                                }
+                            }
+                        }
+                        SettingRow {
+                            id: whatsNewRow
+                            objectName: "whatsNewRow"
+                            label: "What's new"
+                            hint: "What each version of Rill changed."
+                            SettingAction {
+                                objectName: "whatsNewAction"
+                                glyph: "Show changes"
+                                label: glyph
+                                onClicked: {
+                                    forceActiveFocus()
+                                    page.changesRequested([...(page.updates ? page.updates.notes : []), ...App.whatsNew.all])
                                 }
                             }
                         }

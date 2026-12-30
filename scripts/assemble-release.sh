@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Puts the checked downloads of all systems together as the files of one release, and signs their checksums, which
-# copies of Rill verify before they update themselves. Adds the pacman repository that Arch and Omarchy update from:
+# copies of Rill verify before they update themselves. Adds CHANGELOG.md, which they show before an update, and the
+# pacman repository that Arch and Omarchy update from:
 #   RILL_UPDATE_SIGNING_KEY=FILE RILL_PACKAGE_SIGNING_KEY=FILE scripts/assemble-release.sh LINUX_DIR MACOS_DIR [WINDOWS_DIR] OUT
 # The folders are the unpacked artifacts Rill-linux-x86_64, Rill-macos and Rill-windows-x64 of one tag. A release may
 # come without the Windows one. The files are the private keys to data/update-key.pem and data/package-key.asc. Run it
@@ -40,6 +41,10 @@ for dir in "${windows[@]}"; do
     [[ $setup == "Rill-$version-windows-x64.exe" ]] || fail "expected only Rill-$version-windows-x64.exe, not: $setup"
 done
 
+changelog=$scripts/../CHANGELOG.md
+newest=$(sed -n '/^## /{p;q}' "$changelog")
+[[ $newest == "## $version" ]] || fail "CHANGELOG.md begins with '$newest', not '## $version'"
+
 out=$(realpath -m "${!#}")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -53,6 +58,7 @@ cat "$linux/SHA256SUMS" "$macos/SHA256SUMS-macos" "${windows[@]/%//SHA256SUMS-wi
     fail "the folders hold other files than their checksums name"
 # shellcheck disable=SC2154 # linux_downloads sets package
 "$scripts/pacman-repo.sh" "$package" .
+cp "$changelog" CHANGELOG.md
 rm SHA256SUMS
 sha256sum -- * > ../SHA256SUMS
 mv ../SHA256SUMS .
