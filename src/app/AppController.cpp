@@ -1938,11 +1938,13 @@ void AppController::cacheSavedPage(const QVariant& id) {
 // A video's page has no text but the description its feed already gives, and may be a cookie notice instead.
 // A saved link has only what its page gave.
 QString AppController::readerText(const ArticleRecord& article) const {
-    // A picture or a player alone is no text either: Rill's player replaces both.
-    if (!youtubeVideo(QUrl(article.url)) || HtmlText::toPlainText(article.contentHtml).isEmpty()) return article.readerHtml;
+    if (!youtubeVideo(QUrl(article.url))) return article.readerHtml;
     const auto feed = m_store.feed(article.feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
-    return account && account->kind == "readlater" ? article.readerHtml : article.contentHtml;
+    if (account && account->kind == "readlater") return article.readerHtml;
+    // A picture or a player alone is no text either: Rill's player replaces both.
+    if (!HtmlText::toPlainText(article.contentHtml).isEmpty()) return article.contentHtml;
+    return isVideoText(article.readerHtml) ? article.readerHtml : QString();
 }
 
 bool AppController::hasReaderHtml(const QVariant& id) {
@@ -2080,9 +2082,11 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
     m_extractor->extract(target, [this, id, done](ExtractResult r) {
         if (r.ok) {
             auto save = [this, id, done, r = std::move(r)] {
-                if (!m_store.article(id)) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
+                const auto saved = m_store.article(id);
+                if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
                 const auto before = savedPageImages(id);
-                m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+                // A page without text this time leaves the text it gave earlier.
+                m_store.setReadLaterContent(id, r.title, r.byline, r.noText && !saved->readerHtml.isEmpty() ? QString() : r.contentHtml);
                 savedPageChanged(id, before);
                 done(Result<SavedLink>::success({id, true, false, {}}));
             };

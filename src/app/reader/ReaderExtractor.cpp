@@ -127,10 +127,15 @@ ExtractResult videoResult(const QString& html, const QUrl& page) {
     r.byline = details.value("author").toString();
     // Many videos have no description. Their link is the text then, as on a saved link without a page.
     const QString text = details.value("shortDescription").toString().trimmed();
-    r.contentHtml = QStringLiteral("<p>") + HtmlText::linkedTextToHtml(text.isEmpty() ? page.toString() : text) + QStringLiteral("</p>");
+    r.noText = text.isEmpty();
+    r.contentHtml = videoText(r.noText ? page.toString() : text);
     return r;
 }
 }
+
+static const QString kVideoText = QStringLiteral("<p class=\"rill-video\">");
+QString videoText(const QString& text) { return kVideoText + HtmlText::linkedTextToHtml(text) + QStringLiteral("</p>"); }
+bool isVideoText(const QString& html) { return html.startsWith(kVideoText); }
 
 ReaderExtractor::ReaderExtractor(QNetworkAccessManager* nam, QObject* parent) : AddressGuard(parent), m_nam(nam) {
     // The QWebEngineProfile is created lazily in ensureProfile() (called when the first page is

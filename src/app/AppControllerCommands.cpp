@@ -1,5 +1,6 @@
 #include "AppController.h"
 #include "Url.h"
+#include "YouTube.h"
 #include <QDateTime>
 #include <QPointer>
 #include <QTimer>
@@ -82,7 +83,8 @@ void AppController::extractArticle(qint64 id, Callback<Unit> done) {
     const auto feed = article ? m_store.feed(article->feedId) : std::nullopt;
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     if (!account) return done(R::failure("No article with that ID."));
-    if (!article->readerHtml.isEmpty()) return done(R::success({}));
+    const bool stale = account->kind != "readlater" && youtubeVideo(QUrl(article->url)) && !isVideoText(article->readerHtml);
+    if (!article->readerHtml.isEmpty() && !stale) return done(R::success({}));
     if (!m_extractor || !isWebUrl(QUrl(article->url)))   // feed-supplied: never fetch file: or other schemes
         return done(R::failure("Reader View is unavailable for this article."));
     const bool readLater = account->kind == "readlater";

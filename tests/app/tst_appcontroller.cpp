@@ -3947,7 +3947,7 @@ private slots:
     }
     void readerViewKeepsVideoDescription() {
         FakeEnv e;
-        e.extractor.result = ExtractResult{true, "T", "", "<p>Before you continue to YouTube</p>", QString()};
+        e.extractor.result = ExtractResult{true, "T", "", videoText("From YouTube"), QString()};
         const qint64 feed = e.addFeedWithArticles("https://x/feed", 1);
         ArticleRecord a; a.feedId = feed; a.guid = "v"; a.url = "https://www.youtube.com/watch?v=aaaaaaaaaaa"; a.title = "v"; a.contentHtml = "<p>Description</p>";
         const qint64 id = e.store.insertRemoteArticle(a);
@@ -3984,11 +3984,52 @@ private slots:
             QCOMPARE(e.extractor.calls, ++calls);
             QCOMPARE(e.c.articleContent(video, true).value("body").toString(), e.extractor.result.contentHtml);
         }
+        // Nor is what an earlier version kept of YouTube's page.
+        a.guid = "stale"; a.url = "https://www.youtube.com/watch?v=ddddddddddd"; a.contentHtml.clear();
+        const qint64 stale = e.store.insertRemoteArticle(a);
+        QVERIFY(e.store.setReaderHtml(stale, a.url, "<div id=\"readability-page-1\"><p>Before you continue to YouTube</p></div>"));
+        QVERIFY(!e.c.hasReaderHtml(stale));
+        QVERIFY(e.c.articleContent(stale, true).value("body").toString().isEmpty());
+        e.c.requestReader(stale);
+        ++calls;
+        QTRY_COMPARE(e.extractor.calls, calls);
+        QTRY_COMPARE(e.c.articleContent(stale, true).value("body").toString(), e.extractor.result.contentHtml);
+        // The command line asks for the same text.
+        QVERIFY(e.store.setReaderHtml(stale, a.url, "<p>Before you continue to YouTube</p>"));
+        for (int i = 0; i < 2; ++i) {          // once is enough
+            bool extracted = false;
+            e.c.extractArticle(stale, [&](Result<Unit> r) { extracted = r.ok; });
+            QTRY_VERIFY(extracted);
+        }
+        QCOMPARE(e.extractor.calls, ++calls);
+        QCOMPARE(e.store.article(stale)->readerHtml, e.extractor.result.contentHtml);
         // A saved link has only what its page gave.
         const qint64 saved = e.store.saveReadLater(e.store.feeds(e.store.accountByKind("readlater")->id)[0].id, a.url, 1);
         QVERIFY(!e.c.hasReaderHtml(saved));
         e.store.setReadLaterContent(saved, "Title", "", "<p>From the page</p>");
         QCOMPARE(e.c.articleContent(saved, true).value("body").toString(), "<p>From the page</p>");
+    }
+    void savingVideoAgainKeepsItsDescription() {
+        FakeEnv e;
+        const QString link = "https://www.youtube.com/watch?v=aaaaaaaaaaa";
+        const auto save = [&](const QString& text, bool noText) {
+            e.extractor.result = ExtractResult{true, "Title", "", text, QString(), noText};
+            QSignalSpy toast(&e.c, &AppController::toast);
+            QVERIFY(e.c.addReadLater(link));
+            QTRY_COMPARE(toast.count(), 1);
+            QCOMPARE(toast[0][0].toString(), "Saved to Read Later");
+        };
+        const auto stored = [&] { return e.store.articles({ViewKind::Feed, e.store.feeds(e.store.accountByKind("readlater")->id)[0].id}); };
+        const QString placeholder = videoText(link);
+        save(placeholder, true);                   // no description: its link stands in
+        QCOMPARE(e.store.article(stored()[0].id)->readerHtml, placeholder);
+        save(videoText("Description"), false);
+        save(placeholder, true);                   // YouTube left it out this time
+        QCOMPARE(stored().size(), 1);
+        QCOMPARE(e.store.article(stored()[0].id)->readerHtml, videoText("Description"));
+        QCOMPARE(e.store.article(stored()[0].id)->contentHtml, videoText("Description"));
+        save(videoText("Edited"), false);
+        QCOMPARE(e.store.article(stored()[0].id)->readerHtml, videoText("Edited"));
     }
     void articleHtmlBaseUrlOnlyForWebLinks() {
         Env e;
@@ -6735,9 +6776,11 @@ private slots:
         const auto videoId = e.store.insertRemoteArticle(video);
         const auto sent = server.requests.size();
         const int extracted = e.extractor.calls;
+        const auto usual = std::exchange(e.extractor.result.contentHtml, videoText("From YouTube"));
         e.c.requestReader(itemKey(videoId));
         QTRY_COMPARE(ready.size(), 2);
-        QCOMPARE(e.store.article(videoId)->readerHtml, "<p>Local copy</p>");
+        QCOMPARE(e.store.article(videoId)->readerHtml, videoText("From YouTube"));
+        e.extractor.result.contentHtml = usual;
         QCOMPARE(e.extractor.calls, extracted + 1);
         QCOMPARE(server.requests.size(), sent);
         // When both fail, the local extractor's reason is shown.

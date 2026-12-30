@@ -40,8 +40,9 @@ Rectangle {
         if (imagesOnce) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
         else if (hasVideo) web.runJavaScript(stopVideo, WebEngineScript.ApplicationWorld)
     }
-    // The document outlives its place on the screen, so a video in it would play on unseen. Its player starts over.
-    readonly property string stopVideo: "document.querySelectorAll('iframe[src]').forEach(f => { f.src = f.src })"
+    // The document outlives its place on the screen, so a video in it would play on unseen. A new player takes the
+    // place of the old one, which would play until the new page arrived if it were only told to load again.
+    readonly property string stopVideo: "document.querySelectorAll('iframe[src]').forEach(f => f.replaceWith(f.cloneNode()))"
     onAutomaticImagesChanged: if (displayedContent) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
     property bool readerLoading: false
     property bool textLoading: false         // a saved page that came through sync is getting its text

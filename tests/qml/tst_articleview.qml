@@ -1116,20 +1116,21 @@ Item {
             view.browserLoads = false
             const link = "https://www.youtube.com/watch?v=aaaaaaaaaaa"
             const id = fixture("Video", '<p>Description</p><a href="/about">About</a>', link)
-            let requests = TestSeed.playerRequests()
+            const requests = TestSeed.playerRequests()
             open(id)
             compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
             tryVerify(() => TestSeed.playerRequests() > requests, 5000)
             // YouTube refuses to play in a page of its own site. Links still belong to it.
             compare(appJs("document.URL"), "https://org.rill.rill/")
             compare(appJs("document.links[0].href"), "https://www.youtube.com/about")
-            // The document stays behind the web page, so its player has to start over to fall silent.
-            wait(300)
-            requests = TestSeed.playerRequests()
+            // The document stays behind the web page. Its player must be gone at once, not when a new one answers.
+            appJs("(() => { window.playing = document.querySelector('iframe').contentWindow; return playing.closed })()")
+            compare(appJs("playing.closed"), false)
             verify(view.openBrowser())
-            tryVerify(() => TestSeed.playerRequests() > requests, 5000)
+            tryVerify(() => appJs("playing.closed") === true, 5000)
             view.closeBrowser()
             compare(appJs("document.querySelectorAll('iframe').length"), 1)
+            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
 
             const story = fixture("Story", '<p>Text</p>', "https://example.test/story")
             open(story)

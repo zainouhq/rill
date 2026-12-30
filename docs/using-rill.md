@@ -43,6 +43,7 @@ Some owners allow their videos only on YouTube. The player then offers a button 
 Reader View keeps the player and the description. The player comes from `youtube-nocookie.com` and loads with the
 article. With **Load remote images** off, it loads only after you choose **Load video and images once**.
 If the feed gives no description, choosing Reader View fetches it from YouTube. Saving a video to Read Later does too.
+Both ask YouTube for the text alone, also with **Load remote images** off.
 
 ## Organize Local
 
