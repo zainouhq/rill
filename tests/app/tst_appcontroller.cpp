@@ -3978,7 +3978,7 @@ private slots:
                                  "<iframe src=\"https://www.youtube-nocookie.com/embed/ccccccccccc\"></iframe>",
                                  "<iframe src=\"https://www.youtube.com/embed/ccccccccccc\">Your browser has no <b>frames</b>.</iframe>"
                                  "<noscript><a href=\"https://youtu.be/ccccccccccc\">Watch on YouTube</a></noscript>",
-                                 "<template><p>Watch here</p></template>"}) {
+                                 "<template><p>Watch here</p><textarea>https://youtu.be/ccccccccccc</textarea></template>"}) {
             a.guid = only; a.url = "https://www.youtube.com/watch?v=ccccccccccc"; a.contentHtml = only;
             const qint64 video = e.store.insertRemoteArticle(a);
             QVERIFY(!e.c.hasReaderHtml(video));

@@ -610,7 +610,7 @@ QString transformHtml(const QString& html, bool bionic, bool blockLinks, const I
             if (tag[1] == u'!' || tag[1] == u'?') { out += tag; continue; }
             const auto [name, k, closing, opens, opensText, textEnd] = markup.read(html, from, ends);
             if (closing && name == u"picture") picture = NoPicture;
-            if (embeds && embeds->drop && (name == u"iframe" || (opensText && name.startsWith(u"no")))) {
+            if (embeds && embeds->drop && (name == u"iframe" || (opensText && (name.startsWith(u"no") || markup.inInertTemplate())))) {
                 if (opensText) i = textEnd;
                 continue;
             }
@@ -772,7 +772,8 @@ QString articleDocument(const QString& bodyHtml, const QUrl& baseUrl, const Them
     if (!opt.remoteImages) body = neutralizeConnectionHints(body);
     if (video) {
         // A frame that the scan took for text, or that came together where it removed something, must not load either.
-        body = withoutPicture(body, video).replace(u"<iframe"_s, u"&lt;iframe"_s, Qt::CaseInsensitive);
+        static const QRegularExpression frame(u"<(?=iframe[\\s/>])"_s, QRegularExpression::CaseInsensitiveOption);
+        body = withoutPicture(body, video).replace(frame, u"&lt;"_s);
         body.prepend(playerHtml(video));
     }
     QString base;

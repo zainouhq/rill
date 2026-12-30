@@ -97,6 +97,7 @@ private slots:
             QCOMPARE(html.count("<iframe", Qt::CaseInsensitive), 1);
             QVERIFY(html.contains("<iframe class=\"rill-player\"") && html.contains("<p>Before</p>") && html.contains("<p>After</p>"));
         }
+        QVERIFY(articleDocument("<iframe-wrapper>Text</iframe-wrapper>", url, theme, {}).contains("<iframe-wrapper>Text</iframe-wrapper>"));
         QVERIFY(articleDocument({}, url, theme, {}).contains("; frame-src https://www.youtube-nocookie.com/embed/aaaaaaaaaaa\""));
         QVERIFY(articleDocument({}, url, theme, {}).contains("object-src 'none'"));
         QVERIFY(!articleDocument({}, QUrl("https://example.com/"), theme, {}).contains("object-src"));
