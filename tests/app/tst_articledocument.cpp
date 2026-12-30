@@ -78,7 +78,7 @@ private slots:
         const QUrl url(link);
         const QString html = articleDocument("<p>Text</p>", url, theme, {});
         const QString player = "<iframe class=\"rill-player" + QString(upright ? " rill-upright" : "") + "\" title=\"YouTube\" "
-            "src=\"https://www.youtube-nocookie.com/embed/" + video + "?fs=0\"></iframe>";
+            "src=\"https://www.youtube-nocookie.com/embed/" + video + "\" allow=\"fullscreen\"></iframe>";
         QVERIFY(html.contains("<div class=\"rill-body\">" + (video.isEmpty() ? QString() : player) + "<p>Text</p></div>"));
         QCOMPARE(documentUrl(url), video.isEmpty() ? url : QUrl("https://org.rill.rill/"));
         if (link.startsWith("http")) QVERIFY(html.contains("<base href=\"" + url.toString(QUrl::FullyEncoded).toHtmlEscaped() + "\">"));

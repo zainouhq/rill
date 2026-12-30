@@ -27,15 +27,18 @@ Item {
 
         property int fixtureFeed: 0
         property var statuses: []
+        // Also while the website covers it. It moves to another place for full screen.
         function web() {
-            for (let i = 0; i < view.children.length; ++i) {
-                const body = view.children[i]
-                for (let j = 0; j < body.children.length; ++j) if (typeof body.children[j].loadHtml === "function") return body.children[j]
+            const find = item => {
+                if (typeof item.loadHtml === "function" && item !== view.browser) return item
+                for (let i = 0; i < item.children.length; ++i) { const found = find(item.children[i]); if (found) return found }
+                return null
             }
-            return null
+            return find(view)
         }
+        function webX() { return web().mapToItem(view, 0, 0).x }
         function snapshot() {
-            const body = web().parent
+            const body = findChild(view, "articleHeadline").parent.parent.parent
             for (let j = 0; j < body.children.length; ++j) if (body.children[j].sourceSize !== undefined) return body.children[j]
             return null
         }
@@ -1013,8 +1016,8 @@ Item {
                 }
                 const drawn = web().height
                 view.anchors.bottomMargin = 0
-                const left = Math.max(0, web().x), right = Math.min(view.width, web().x + web().width)
-                const top = web().y + drawn + 2                // the header moves it in a high pane
+                const left = Math.max(0, webX()), right = Math.min(view.width, webX() + web().width)
+                const top = web().mapToItem(view, 0, 0).y + drawn + 2                // the header moves it in a high pane
                 const added = view.mapToItem(null, left, top, right - left, view.height - top)
                 compare(TestSeed.otherPixels(root.Window.window, added, Theme.background), 0)
                 tryVerify(() => TestSeed.otherPixels(root.Window.window, added, Theme.background) > 0)   // Chromium's own text
@@ -1118,7 +1121,7 @@ Item {
             const id = fixture("Video", '<p>Description</p><a href="/about">About</a>', link)
             const requests = TestSeed.playerRequests()
             open(id)
-            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
+            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa")
             tryVerify(() => TestSeed.playerRequests() > requests, 5000)
             // YouTube refuses to play in a page of its own site. Links still belong to it.
             compare(appJs("document.URL"), "https://org.rill.rill/")
@@ -1130,7 +1133,7 @@ Item {
             tryVerify(() => appJs("playing.closed") === true, 5000)
             view.closeBrowser()
             compare(appJs("document.querySelectorAll('iframe').length"), 1)
-            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa?fs=0")
+            compare(appJs("document.querySelector('.rill-body').firstElementChild.src"), "https://www.youtube-nocookie.com/embed/aaaaaaaaaaa")
 
             const story = fixture("Story", '<p>Text</p>', "https://example.test/story")
             open(story)
@@ -1163,7 +1166,7 @@ Item {
             view.browserLoads = false
             const alone = () => {
                 compare(appJs("window.length"), 1)
-                compare(appJs("document.querySelector('iframe').src"), "https://www.youtube-nocookie.com/embed/a_aaaaaaaaa?fs=0")
+                compare(appJs("document.querySelector('iframe').src"), "https://www.youtube-nocookie.com/embed/a_aaaaaaaaa")
                 verify(appJs("document.querySelector('.rill-body').innerText").includes("Before"))
             }
             App.settings.remoteImages = false
@@ -1172,6 +1175,108 @@ Item {
             alone()
             expectLoad(() => { App.settings.remoteImages = true })
             alone()
+        }
+        // Playing on is only possible in the same document: a new one, or a moved frame, starts the player again.
+        function test_youtubePlayerSurvivesRestyle_data() {
+            return [{ tag: "images on", images: true }, { tag: "allowed once", images: false }]
+        }
+        function test_youtubePlayerSurvivesRestyle(data) {
+            const settled = () => tryVerify(() => view.renderedKey === view.renderKey && !view.settling && view.shownDocument === String(view.renderGeneration), 5000)
+            const css = (selector, name) => appJs("getComputedStyle(document.querySelector('" + selector + "'))." + name)
+            App.settings.remoteImages = data.images
+            root.macReader = true                                   // its column has a width of its own in the document
+            try {
+                verify(TestSeed.setTheme(true, 12))
+                open(fixture("Video", "<p>" + "Some text to read. ".repeat(40) + "</p>" + "<p>More text to read here.</p>".repeat(60), "https://youtu.be/aaaaaaaaaaa"))
+                if (!data.images) { expectLoad(() => mouseClick(findChild(view, "loadImagesOnce"))); settled() }
+                appJs("(() => { window.playing = document.querySelector('iframe').contentWindow; document.querySelectorAll('p')[20].scrollIntoView() })()")
+                const plays = () => appJs("window.playing !== undefined && !playing.closed && playing === document.querySelector('iframe').contentWindow")
+                const top = () => appJs("document.querySelectorAll('p')[20].getBoundingClientRect().top")
+                verify(plays())
+                const dark = css("html", "backgroundColor"), size = css("p", "fontSize"), requests = TestSeed.playerRequests()
+                verify(TestSeed.setTheme(false, 12))
+                settled()
+                verify(plays())
+                verify(css("html", "backgroundColor") !== dark)
+                compare(css("html", "colorScheme"), "light")
+                verify(Math.abs(top()) < 3, top())
+
+                App.settings.readingFontSize += 4
+                settled()
+                verify(css("p", "fontSize") !== size)
+                verify(Math.abs(top()) < 3, top())
+                App.settings.readingMeasure = 60
+                settled()
+                verify(css("body", "maxWidth") !== "none")
+                App.settings.readingMeasure = -1                    // as wide as the pane again
+                settled()
+                compare(css("body", "maxWidth"), "none")
+                verify(plays())
+                compare(TestSeed.playerRequests(), requests)
+                compare(view.imagesOnce, !data.images)
+
+                // Another text needs another document, and so does another article.
+                App.settings.bionic = !App.settings.bionic
+                settled()
+                verify(!plays())
+                compare(appJs("document.querySelectorAll('b.rb').length > 0"), App.settings.bionic)
+            } finally {
+                App.settings.bionic = false
+                view.articleId = 0
+                TestSeed.setTheme(true, 12)
+            }
+        }
+        function test_youtubePlayerFullScreen() {
+            view.browserLoads = false
+            const id = fixture("Video", "<p>Some text.</p>".repeat(80), "https://youtu.be/aaaaaaaaaaa")
+            const enter = () => {
+                mouseClick(web(), 5, web().height - 5)              // Chromium wants a press first
+                tryVerify(() => appJs("navigator.userActivation.isActive"))
+                appJs("document.querySelector('iframe').requestFullscreen(); 1")
+                tryVerify(() => view.fullScreen)
+                tryVerify(() => web().width === root.width && web().height === root.height && web().mapToItem(root, 0, 0).y === 0)
+                tryVerify(() => appJs("document.fullscreenElement === document.querySelector('iframe') && Math.abs(innerHeight - " + root.height + ") <= 1"))
+                verify(web().activeFocus)
+            }
+            const left = () => {
+                tryVerify(() => !view.fullScreen)
+                tryVerify(() => appJs("document.fullscreenElement === null"))
+                verify(web().height < root.height)
+                verify(web().mapToItem(root, 0, 0).y > 0)
+            }
+            open(id)
+            appJs("(() => { window.playing = document.querySelector('iframe').contentWindow; scrollTo(0, 100) })()")
+            enter()
+            verify(TestSeed.setTheme(false, 12))                     // the video plays on in full screen too
+            tryVerify(() => !view.settling && view.renderedKey === view.renderKey)
+            verify(view.fullScreen)
+            verify(TestSeed.setTheme(true, 12))
+            tryVerify(() => !view.settling && view.renderedKey === view.renderKey)
+            view.leaveFullScreen()
+            left()
+            compare(appJs("playing === document.querySelector('iframe').contentWindow"), true)
+            tryVerify(() => Math.abs(appJs("scrollY") - 100) <= 1)   // Chromium goes to the top for full screen
+            enter()
+            appJs("document.exitFullscreen(); 1")                   // the player's own button
+            left()
+            // Put away before the page has filled the screen.
+            const hasty = () => { if (view.fullScreen) Qt.callLater(view.leaveFullScreen) }
+            view.fullScreenChanged.connect(hasty)
+            mouseClick(web(), 5, web().height - 5)
+            tryVerify(() => appJs("navigator.userActivation.isActive"))
+            appJs("document.querySelector('iframe').requestFullscreen(); 1")
+            wait(300)
+            view.fullScreenChanged.disconnect(hasty)
+            left()
+            enter()
+            verify(view.openBrowser())
+            view.closeBrowser()
+            left()
+            enter()
+            open(fixture("Story", "<p>Text</p>", "https://example.test/story"))
+            left()
+            // Only a video has something to show there.
+            compare(appJs("document.fullscreenEnabled"), false)
         }
         function test_youtubePlayerWaitsForPermission() {
             App.settings.remoteImages = false
@@ -1432,13 +1537,13 @@ Item {
                 for (const w of [1400, 960, 1180, 1420, 1024]) {
                     root.width = w
                     compare(web().width, fixed)
-                    verify(Math.abs(web().x * 2 + fixed - w) <= 1)
+                    verify(Math.abs(webX() * 2 + fixed - w) <= 1)
                 }
                 for (const w of [480, 540, 480]) {
                     root.width = w
                     compare(web().width, fixed)
                     tryVerify(() => Math.abs(view.column.width - (w - 48)) <= 2)
-                    verify(Math.abs(web().x + view.column.left - 24) <= 2)
+                    verify(Math.abs(webX() + view.column.left - 24) <= 2)
                 }
                 root.width = 1200
                 tryCompare(web(), "width", fixed)
@@ -1447,7 +1552,7 @@ Item {
                 compare(view.articleId, id)
                 compare(appJs("document.querySelectorAll('.rill-body img').length"), 1)
                 const title = findChild(view, "articleHeadline")
-                verify(Math.abs(title.mapToItem(view, 0, 0).x - web().x - view.column.left) < 1)
+                verify(Math.abs(title.mapToItem(view, 0, 0).x - webX() - view.column.left) < 1)
                 compare(title.font.pixelSize, 32)
                 compare(appJs("document.images[0].naturalWidth"), 120)
                 open(fixture("Next article", "<p>Next story</p>", "https://example.test/next"))
@@ -1855,7 +1960,7 @@ Item {
                 verify(appJs("!!document.querySelector('b.rb') && !document.images[0].complete"))
                 const title = findChild(view, "articleHeadline")
                 // On macOS the web view is only as wide as the column, centered in the pane.
-                const left = web().x + appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
+                const left = webX() + appJs("document.querySelector('.rill-body').getBoundingClientRect().left")
                 view.updateColumn(saved, old.document, old)  // late reply for the previous render of this story
                 verify(Math.abs(title.mapToItem(view, 0, 0).x - left) <= 1)
 
@@ -2346,7 +2451,6 @@ Item {
             appJs("document.getElementById('p30').scrollIntoView(); 1")
             tryVerify(() => topParagraph() === "p30", 3000)
             statuses = []
-            wait(1500)                                          // past the position timeout
             compare(statuses, [])
             compare(topParagraph(), "p30")
             compare(view.articleId, second)

@@ -89,6 +89,8 @@ ApplicationWindow {
     // Tab can cross panes without going through moveFocus. Keep the button's
     // own Enter/Space handling, but send navigation keys to its pane.
     onActiveFocusItemChanged: {
+        // Tab can leave the player, for something behind it.
+        if (watching) { Qt.callLater(focusPlayer); return }
         if (modal || !activeFocusItem) return
         if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
             paneControl = null
@@ -394,6 +396,7 @@ ApplicationWindow {
         ArticleView {
             id: articleView
             toolbarHost: Style.desktop.macOS ? macToolbar.articleHost : null
+            screenHost: win.header.parent
             enabled: panes.exposed.includes(3)
             x: articlePlace.x; width: articlePlace.width
             height: parent.height - (footer.fullWidth ? 0 : footer.height)
@@ -800,10 +803,24 @@ ApplicationWindow {
         PointHandler { acceptedButtons: Qt.AllButtons; onActiveChanged: if (active) win.paneLine = false }
     }
 
+    // ---- a video in full screen -------------------------------------------------
+    readonly property bool watching: articleView.fullScreen
+    property int visibilityBefore: Window.Windowed
+    function focusPlayer() { if (watching && activeFocusItem && !articleView.webFocused) articleView.scrollTarget().forceActiveFocus() }
+    onWatchingChanged: {
+        if (watching) { visibilityBefore = visibility; showFullScreen() }
+        else if (visibility === Window.FullScreen) visibility = visibilityBefore
+    }
+    // The desktop can end it too. It answers late, so a state it just left can still be reported after a new request.
+    Timer { interval: 500; running: win.watching && win.visibility !== Window.FullScreen; onTriggered: articleView.leaveFullScreen() }
+    // A dialog has to be seen.
+    onModalChanged: if (modal) articleView.leaveFullScreen()
+
     // ---- keyboard map -----------------------------------------------------------
     // An open context menu takes the keys: arrows walk its items, and letters must not act behind it.
     readonly property bool menuOpen: sidebar.menuOpen || articleList.menuOpen || articleView.menuOpen
-    readonly property bool readerEnabled: !welcome && !modal && !menuOpen
+    // So does a video in full screen, whose player has its own keys for pause, sound and moving in it.
+    readonly property bool readerEnabled: !welcome && !modal && !menuOpen && !watching
     readonly property bool keysEnabled: readerEnabled && !typing
     readonly property bool arrowsEnabled: keysEnabled
     Shortcut { sequences: ["Left"]; enabled: win.arrowsEnabled; onActivated: win.moveByKey(() => win.stepInGroup(-1) || win.moveFocus(-1)) }
@@ -866,7 +883,7 @@ ApplicationWindow {
     // Shift+/ on most layouts and platforms differ in whether the event keeps the Shift, so both
     // are bound (and a platform that matches both reports the press as ambiguous).
     function toggleShortcuts() { if (shortcutsDlg.open) shortcutsDlg.close(); else shortcutsDlg.show() }
-    Shortcut { autoRepeat: false; sequences: ["?", "Shift+?"]; enabled: !win.typing && (!dialogs.dialogOpen || shortcutsDlg.open)
+    Shortcut { autoRepeat: false; sequences: ["?", "Shift+?"]; enabled: !win.typing && !win.watching && (!dialogs.dialogOpen || shortcutsDlg.open)
                onActivated: win.toggleShortcuts(); onActivatedAmbiguously: win.toggleShortcuts() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { autoRepeat: false; sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: win.toggleSettings() }
@@ -878,6 +895,8 @@ ApplicationWindow {
         else if (articleList.searchOpen) { articleList.closeSearch(); win.ensureFocusVisible(2) }
         else if (win.typing) win.focusPane(win.focusedPane)
         else win.popStack() } }
+
+    Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: win.watching; onActivated: articleView.leaveFullScreen() }
 
     Component.onCompleted: {
         // App starts on the top row of the remembered mode, its sidebar already built in that mode;

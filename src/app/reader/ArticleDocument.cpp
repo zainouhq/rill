@@ -750,8 +750,7 @@ QUrl documentUrl(const QUrl& baseUrl) {
 namespace {
 
 QString playerHtml(const YouTubeVideo& video) {
-    // The view has no full screen, so neither has the player.
-    return u"<iframe class=\"rill-player%1\" title=\"YouTube\" src=\"https://www.youtube-nocookie.com/embed/%2?fs=0\"></iframe>"_s
+    return u"<iframe class=\"rill-player%1\" title=\"YouTube\" src=\"https://www.youtube-nocookie.com/embed/%2\" allow=\"fullscreen\"></iframe>"_s
         .arg(video.upright ? u" rill-upright"_s : QString(), video.id);
 }
 

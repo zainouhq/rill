@@ -37,12 +37,22 @@ Rectangle {
     // Both take effect on the image policy at once, then re-render the same article in place.
     onAwayFromArticleChanged: {
         if (!awayFromArticle) return
+        leaveFullScreen()
         if (imagesOnce) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
         else if (hasVideo) web.runJavaScript(stopVideo, WebEngineScript.ApplicationWorld)
     }
     // The document outlives its place on the screen, so a video in it would play on unseen. A new player takes the
     // place of the old one, which would play until the new page arrived if it were only told to load again.
     readonly property string stopVideo: "document.querySelectorAll('.rill-body > iframe.rill-player').forEach(f => f.replaceWith(f.cloneNode()))"
+    // The player can fill the screen: the web view then covers the window, which Main.qml makes full screen.
+    property Item screenHost: null           // an item as large as the window
+    readonly property bool fullScreen: web.isFullScreen
+    property var windowedPlace: null         // where the reader was: Chromium goes to the top for full screen
+    onFullScreenChanged: {
+        web.forceActiveFocus()               // moving the view there and back takes the focus from it
+        if (!fullScreen && windowedPlace && shownDocument !== "" && !rendererStopped) render(imagesOnce, windowedPlace, true)
+    }
+    function leaveFullScreen() { if (web.isFullScreen) web.fullScreenCancelled() }
     onAutomaticImagesChanged: if (displayedContent) { revokeImagesNow(); keepPlace(function(p) { pane.render(false, p) }) }
     property bool readerLoading: false
     property bool textLoading: false         // a saved page that came through sync is getting its text
@@ -218,7 +228,9 @@ Rectangle {
         // waits until the shown document is the latest render's (see settling), then restyles once
         // to the latest settings from the place it was brought back to.
         if (settling && settle.running) { restyleQueued = true; return }
-        crossFade(true)
+        // A video goes on only in the document it plays in (see render).
+        if (hasVideo && (automaticImages || imagesOnce) && shownDocument !== "") keepPlace(function(p) { pane.render(pane.imagesOnce, p, true) })
+        else crossFade(true)
     }
     // Re-rendering the same article (a restyle, T, Reader ready, an image setting or grant) keeps
     // the reader's place: `then` gets the place read from the shown document (see readingPosition),
@@ -405,7 +417,8 @@ Rectangle {
         // A newly parsed page can still have a zero-sized or previous viewport.
         // A hidden article can be parsed without a viewport, but must never
         // consume a saved position until it can lay out at the current width.
-        const viewport = web.readerVisible || position ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : ""
+        const viewport = (position && !fullScreen ? "if(document.fullscreenElement)return false;" : "")
+            + (web.readerVisible || position ? "if(!innerWidth||!innerHeight||Math.abs(innerWidth-" + cssViewport + ")>" + viewportTolerance + ")return false;" : "")
         return "(function(p,d){const m=document.querySelector('head meta[name=\"rill-document\"]');"
              + "if(!m||m.content!==String(d)||document.readyState==='loading')return false;"
              + viewport + fitColumn
@@ -492,8 +505,12 @@ Rectangle {
         + "fill(getComputedStyle(body).backgroundColor)}"
         + "c.globalCompositeOperation='destination-over';fill(/dark/.test(s)&&!(/light/.test(s)&&matchMedia('(prefers-color-scheme:light)').matches)?'#121212':'white');"
         + "console.log(key,...pixel())})"
-    function render(once = false, position = null) {
+    // The shown page without its styles, which are all that most of the reading settings and the theme change.
+    property string renderedPage: ""
+    // With `restyle`, a page that differs from the shown one only in its styles gets them without being loaded again.
+    function render(once = false, position = null, restyle = false) {
         if (!profileReady) return
+        const inPlace = restyle && shownDocument !== "" && !loadFailed && !rendererStopped
         ++renderGeneration
         transitioning = false
         positionTimeout.stop()
@@ -509,11 +526,22 @@ Rectangle {
         settling = displayedContent ? { id: articleId, document: renderGeneration, position: articleId > 0 ? position : null,
                                         shot: snapshot.opacity > 0 ? snapshotId : -1, ticks: 0 } : null
         if (settling) settle.restart(); else { settle.stop(); snapshotFade.restart() }
+        const page = html.replace("<head>", "<head>" + growingPage), end = page.indexOf("</head>"), styles = []
+        const before = renderedPage
+        renderedPage = hasVideo ? page.slice(0, end).replace(/<style>([^]*?)<\/style>/g, (match, css) => { styles.push(css); return "" }) + page.slice(end) : ""
+        if (inPlace && renderedPage !== "" && renderedPage === before) {
+            // Without the width that fitColumn gave the body, as in a new document.
+            web.runJavaScript("((d, css) => { document.querySelector('head meta[name=\"rill-document\"]').content = d;"
+                + "document.head.querySelectorAll('style').forEach((s, i) => { s.textContent = css[i] });"
+                + "document.body.style.maxWidth = document.body.style.marginInline = '' })(" + renderGeneration + "," + JSON.stringify(styles) + ")",
+                WebEngineScript.ApplicationWorld)
+            return
+        }
+        leaveFullScreen()
         if (!displayedContent) { web.loadHtml("", ""); return }
         // The rill-document mark tells settle which render's document is shown: until Chromium has
         // replaced it, the previous one still is.
-        web.loadHtml(html.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">' + growingPage),
-                     displayedContent.documentUrl)
+        web.loadHtml(page.replace("<head>", '<head><meta name="rill-document" content="' + renderGeneration + '">'), displayedContent.documentUrl)
     }
 
     // Theme, reading font, size, line spacing, column width and Bionic changes re-render the open article (spec §15).
@@ -806,20 +834,32 @@ Rectangle {
                 pane.keepPlace(function(p) { pane.render(!pane.awayFromArticle, p) })
             }
         }
+        Rectangle {
+            id: screen
+            parent: pane.screenHost || pane
+            anchors.fill: parent
+            z: 900                               // above everything but Main's own watch on presses
+            color: pane.fullScreen ? "black" : "transparent"
+        }
         // Chromium moves Tab between links by itself, and then on to the item beside its view.
         Item { activeFocusOnTab: true; onActiveFocusChanged: if (activeFocus) pane.webLeft(-1) }
-        WebEngineView {
-            id: web
-            // Chromium includes potentially private resource URLs in CSP diagnostics.
-            onJavaScriptConsoleMessage: function(level, message, line, source) {}
+        Item {
+            id: webPlace
             // Move a centered surface during live Mac resizes. Resizing Chromium
             // for every extra pixel of empty margin can expose stale image tiles.
             // Use Chromium's own computed ch width plus the CSS body padding
             // and scrollbar space. Narrow panes and Fluid still reflow normally.
-            width: pane.ownSurface ? Math.ceil((pane.surfaceLimit + 48 + 20) * zoomFactor) : parent.width
+            width: pane.ownSurface ? Math.ceil((pane.surfaceLimit + 48 + 20) * web.zoomFactor) : parent.width
             x: pane.surfaceX(width)
-            clip: Style.desktop.macOS
             anchors { top: pane.articleId > 0 && !pane.articleRemoved ? loadImages.bottom : parent.top; bottom: parent.bottom }
+        }
+        WebEngineView {
+            id: web
+            parent: pane.fullScreen ? screen : webPlace
+            anchors.fill: parent
+            // Chromium includes potentially private resource URLs in CSP diagnostics.
+            onJavaScriptConsoleMessage: function(level, message, line, source) {}
+            clip: Style.desktop.macOS
             // Without an article this would be an empty page as large as the pane, and on a Mac Chromium leaves
             // part of it black for a moment when the window grows. A rejected loadHtml can leave the previous
             // article in Chromium.
@@ -836,6 +876,15 @@ Rectangle {
             settings.localStorageEnabled: false
             settings.pluginsEnabled: false
             settings.showScrollBars: false
+            settings.fullScreenSupportEnabled: pane.hasVideo
+            onFullScreenRequested: function(request) {
+                if (request.toggleOn && !pane.hasVideo) { request.reject(); return }
+                if (request.toggleOn) {
+                    pane.windowedPlace = null
+                    runJavaScript(pane.readingPosition, WebEngineScript.ApplicationWorld, function(place) { pane.windowedPlace = place || null })
+                }
+                request.accept()
+            }
             // A pane animation can still resize a hidden or closing window.
             // Measure again on return, including when a Website closes.
             readonly property bool readerVisible: visible && !!Window.window && Window.window.visible
@@ -864,6 +913,7 @@ Rectangle {
             onRenderProcessTerminated: function(status, exitCode) {
                 if (!pane.stopped(status, exitCode)) return
                 pane.rendererStopped = true
+                pane.leaveFullScreen()
                 if (pane.settling) pane.endPolling(pane.settling)   // no answer will come: drop the snapshot now
             }
             onLoadingChanged: function(change) {
@@ -888,13 +938,13 @@ Rectangle {
             property real surface: 0
             width: surface || parent.width
             x: pane.surfaceX(width)
-            anchors { top: web.top; bottom: web.bottom }
+            anchors { top: webPlace.top; bottom: webPlace.bottom }
             opacity: 0
             visible: opacity > 0 && !pane.browserOpen && !pane.loadFailed
             NumberAnimation { id: snapshotFade; target: snapshot; property: "opacity"; to: 0; duration: Style.d(200); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
         }
         Text {
-            anchors.centerIn: web
+            anchors.centerIn: webPlace
             width: Math.min(420, parent.width - 48)
             visible: pane.loadFailed && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
@@ -903,7 +953,7 @@ Rectangle {
         }
         Text {
             objectName: "articleRemoved"
-            anchors.centerIn: web
+            anchors.centerIn: webPlace
             width: Math.min(420, parent.width - 48)
             visible: pane.articleRemoved && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
@@ -912,7 +962,7 @@ Rectangle {
         }
         Text {
             objectName: "rendererStopped"
-            anchors.centerIn: web
+            anchors.centerIn: webPlace
             width: Math.min(420, parent.width - 48)
             visible: pane.rendererStopped && !pane.browserOpen
             horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
