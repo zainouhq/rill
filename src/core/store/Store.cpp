@@ -1602,16 +1602,28 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     struct Arrival { qint64 id; QList<qint64> rules; QString otherGuid; };
     QList<Arrival> arrived;      // new articles and the rules to act on them
     QSet<qint64> seen, earlier;  // articles in this response, and the revisions of those known from another address
-    // Notes the other address, if any, whose record of deleted articles has this entry with its link,
-    // or with its date when it has no link.
-    const auto deletedElsewhere = [&](const ParsedItem& it) {
+    // An article from another address, stored or deleted, shows the same publisher when an entry has its
+    // identifier and link, or its link and date. Without a link it takes the identifier and the date.
+    const auto noteOtherAddresses = [&](const ParsedItem& it) {
+        if (!revision) return true;   // the address has never changed
+        static const QString sql = [] {
+            QStringList parts;
+            for (const auto& [table, byDate] : {std::pair{"articles", "articles_feed_pub"}, std::pair{"pruned_articles", "pruned_articles_published"}})
+                parts << QStringLiteral("SELECT address_revision FROM %1 WHERE feed_id = :feed AND guid IN (:guid, :split, :repeated) "
+                                        "AND url IS :url AND (url IS NOT NULL OR published_at = :date)").arg(table)
+                      << QStringLiteral("SELECT address_revision FROM %1 INDEXED BY %2 WHERE feed_id = :feed AND published_at = :date "
+                                        "AND url = :url").arg(table, byDate);
+            return parts.join(" UNION ");
+        }();
         QSqlQuery q(m_db);
-        q.prepare("SELECT address_revision FROM pruned_articles WHERE feed_id=? AND guid IN (?, ?) AND address_revision<>? "
-                  "AND url IS ? AND (url IS NOT NULL OR published_at=?)");
-        q.addBindValue(feedId); q.addBindValue(it.guid); q.addBindValue(it.splitGuid); q.addBindValue(revision);
-        q.addBindValue(nullIfEmpty(it.url)); q.addBindValue(it.publishedAt.isValid() ? QVariant(it.publishedAt.toSecsSinceEpoch()) : QVariant());
-        if (!exec(q, "upsertArticles/deletedElsewhere")) return false;
-        if (q.next()) { earlier << q.value(0).toLongLong(); samePublisher = true; }
+        q.prepare(sql);
+        q.bindValue(":feed", feedId); q.bindValue(":url", nullIfEmpty(it.url));
+        q.bindValue(":guid", it.guid); q.bindValue(":split", it.splitGuid); q.bindValue(":repeated", it.repeatedGuid);
+        q.bindValue(":date", it.publishedAt.isValid() ? QVariant(it.publishedAt.toSecsSinceEpoch()) : QVariant());
+        if (!exec(q, "upsertArticles/otherAddresses")) return false;
+        while (q.next()) {
+            if (const auto other = q.value(0).toLongLong(); other != revision) { earlier << other; samePublisher = true; }
+        }
         return !q.lastError().isValid();
     };
     for (const auto& it : items) {
@@ -1674,7 +1686,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
             if (matchRevision != revision) {
                 earlier << matchRevision;
                 // An address in between left its own record when it proved to be the same publisher.
-                if (!deletedElsewhere(it)) return false;
+                if (!noteOtherAddresses(it)) return false;
             }
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET reader_html=CASE WHEN url IS ? THEN reader_html END, "
@@ -1699,7 +1711,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         pruned.addBindValue(revision);
         if (!exec(pruned, "upsertArticles/pruned")) return false;
         if (pruned.numRowsAffected() > 0) { samePublisher = true; continue; }
-        if (!deletedElsewhere(it)) return false;
+        if (!noteOtherAddresses(it)) return false;
         // Leave the original row intact. Only conflicting rows need a separate
         // storage key for UNIQUE(feed_id, guid). Look them up by source_guid.
         const auto guid = conflict ? QUuid::createUuid().toString(QUuid::WithoutBraces) : it.guid;

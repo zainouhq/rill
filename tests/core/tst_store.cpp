@@ -3909,6 +3909,7 @@ private slots:
             return QString("<item><guid>same</guid><title>%1</title><link>https://x/%3</link>"
                            "<pubDate>0%2 Jan 2026 10:00:00 GMT</pubDate></item>").arg(title).arg(day).arg(link);
         };
+        const QString moved = "<!-- another address -->";
         const auto run = [&](const QList<std::pair<QString, int>>& fetches, int pruneAfter, int pause = 10) {
             Store s;
             if (!s.open(":memory:")) return false;
@@ -3917,6 +3918,10 @@ private slots:
             FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.star = true; rule.feedId = f.feedA;
             if (!s.saveFilterRule(rule).error.isEmpty() || !s.upsertArticles(f.feedA, {}, 1).ok) return false;
             for (int i = 0; i < fetches.size(); ++i) {
+                if (fetches[i].first.startsWith(moved)) {
+                    auto feed = *s.feed(f.feedA); feed.url += "/moved";
+                    if (!s.updateFeed(feed)) return false;
+                }
                 const auto parsed = FeedParser::parse(("<rss version=\"2.0\"><channel><title>F</title>" + fetches[i].first + "</channel></rss>").toUtf8(), QUrl("https://x/feed"));
                 if (!parsed.ok || !s.upsertArticles(f.feedA, parsed.feed.items, now + pause * (i + 1)).ok) return false;
                 const auto done = s.runArrivalRules(f.acc);
@@ -3945,6 +3950,13 @@ private slots:
         QVERIFY(run({{unlinked(one + two), 2}, {unlinked(one + corrected), 0}}, -1));
         // A batch that shares one time: the deleted entry does not stand for the new one.
         QVERIFY(run({{one, 1}, {one + entry("Two", 1, "2"), 1}}, 0));
+        // At another address, any of these still shows the same publisher: only what is new acts.
+        for (int pruneAfter : {-1, 0}) {
+            QVERIFY(run({{one, 1}, {moved + one + two, 1}}, pruneAfter));
+            QVERIFY(run({{one + two, 2}, {moved + corrected + three, 1}}, pruneAfter));
+            QVERIFY(run({{unlinked(three), 1}, {moved + unlinked(three).replace("Three", "Corrected") + two, 1}}, pruneAfter));
+        }
+        QVERIFY(run({{one, 1}, {moved + three, 0}}, -1));
     }
     void aNewServerArticleAndItsRulesAreStoredTogether() {
         Store s; QVERIFY(s.open(":memory:"));
