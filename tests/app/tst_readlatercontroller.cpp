@@ -54,9 +54,10 @@ public:
         r.contentHtml = "<p>TEXT-OF " + request.url + "</p>" + more;
         request.done(r);
     }
-    void fail(bool answered = true) {
+    void fail(bool answered = true, const QString& title = {}) {
         auto request = held.takeFirst();
         ExtractResult r;
+        r.title = title;
         r.error = answered ? QStringLiteral("HTTP 404") : QStringLiteral("timed out");
         r.answered = answered;
         request.done(r);
@@ -948,6 +949,19 @@ private slots:
         a.extractor.fail();
         QCOMPARE(finished.count(), 1);
         QCOMPARE(finished.first().at(1).toString(), QString());
+    }
+
+    // A video without a description is no text, but it has a title.
+    void aPageWithoutATextStillNamesItsLink() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "(untitled)");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.fail(true, "The video's title");
+        QCOMPARE(a.peer.store.article(a.peer.article(kOne))->title, QStringLiteral("The video's title"));
+        QVERIFY(a.text(kOne).isEmpty());
+        QCOMPARE(a.attempts(kOne), 1);
     }
 
     // Attempts belong to the article they were made for, not to another one that has its uid by now. Earlier

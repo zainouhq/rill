@@ -1635,9 +1635,9 @@ private slots:
             QSignalSpy done(&engine, &SyncEngine::finished);
             engine.refreshAll(true);
             if (!done.count()) done.wait();
-            return checked.count() == 1 ? checked.first().first() : QVariant(int(checked.count()));
+            return checked.count() == 1 ? checked.first().first() : QVariant(QStringLiteral("%1 signals").arg(checked.count()));
         };
-        QCOMPARE(online(), QVariant(0));                                   // no feed was asked
+        QCOMPARE(online(), QVariant("0 signals"));                                   // no feed was asked
         errors = {"timeout", "timeout"};
         QCOMPARE(online(), QVariant(false));
         errors << "HTTP 404";                                              // a website that says no is there

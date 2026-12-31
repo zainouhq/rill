@@ -2331,7 +2331,9 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
 bool Store::saveForRule(const ArticleRecord& article, int& saved) {
     // Feed-supplied: an address without a scheme is not completed to one, as it is for a person.
     if (!isWebUrl(QUrl(article.url))) return true;
-    const auto url = readLaterUrl(article.url).toString();
+    auto target = readLaterUrl(article.url);
+    target.setUserInfo({});                             // a relative link has the feed's own login, which must not sync
+    const auto url = target.toString();
     const auto feed = readLaterFeed();
     if (!feed) return false;
     QSqlQuery find(m_db);

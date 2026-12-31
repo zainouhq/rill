@@ -28,10 +28,10 @@ If the state cannot be fetched or Rill quits in between, the matches stay for th
 then, a rule that is removed, switched off or given another pattern, field or limit no longer acts on
 them.
 
-Saving stores only the link, in the same transaction, with the article's title and author. An article without a
-title gets the one its page has. `saved_items.text_wanted`
-marks the link for good: its title stays, and while it has no text its page is to be fetched. `ArrivedPages` does that, as for links from another computer: one at
-a time, only from public addresses, with each attempt written down first. A website
+Saving stores only the link, in the same transaction, with the article's title and author, and without a login in
+its address. An article without a title gets the one its page has. `saved_items.text_wanted` marks the link for
+good: its title stays, and while it has no text its page is to be fetched. `ArrivedPages` does that, as for links
+from another computer: one at a time, only from public addresses, with each attempt written down first. A website
 that does not answer may be gone, or the computer is offline. So such an attempt counts only when something
 has answered since the last one: a refresh, a sync or another page. After three pages in a row without an
 answer it rests for an hour, or until a refresh or sync goes through. A website that did not answer is asked again

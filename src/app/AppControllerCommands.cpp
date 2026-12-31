@@ -111,7 +111,8 @@ void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened
     auto extracted = [self = QPointer(this), page, opened, done = std::move(done)](ExtractResult r) {
         if (!self) return;
         // The other request for this page, by itself or by a person, may have stored the text meanwhile.
-        if (!r.ok && !self->hasReaderHtml(page.id)) return done({false, r.error, r.answered});
+        const bool named = page.byRule && !r.title.isEmpty();       // a video without a description has a title
+        if (!r.ok && !named && !self->hasReaderHtml(page.id)) return done({false, r.error, r.answered});
         auto save = [self, page, opened, done, r = std::move(r)] {
             if (!self) return;
             const auto article = self->m_store.article(page.id);
@@ -124,7 +125,7 @@ void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened
             self->m_store.setReadLaterContent(page.id, page.byRule ? r.title : QString(), r.byline, r.contentHtml);
             // The addresses of its images are the website's choice, so they wait until the page is opened.
             if (opened) self->savedPageChanged(page.id, images);
-            done({self->hasReaderHtml(page.id), QStringLiteral("could not write the library"), true});
+            done({self->hasReaderHtml(page.id), r.ok ? QStringLiteral("could not write the library") : r.error, r.ok || r.answered});
         };
         if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));
         else save();

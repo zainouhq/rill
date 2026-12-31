@@ -373,4 +373,21 @@ TestCase {
         compare(App.articleDetails(id).title, "Saved elsewhere")
         readers.waitForDocument(view)
     }
+
+    // The person's own request fails, and then the one Rill made by itself brings the text.
+    function test_aTextThatArrivesAfterAnErrorIsShown() {
+        const base = TestSeed.servePage("x").replace(/\/page\d+$/, "")
+        const id = TestSeed.arrivePage(base + "/held/twice", "Saved elsewhere")
+        verify(id)
+        App.selectView(4, 0)
+        const win = open(1280, 800), view = win.parts.view
+        TestSeed.openArticle(id)
+        tryVerify(() => TestSeed.heldReaders() === 1)
+        verify(TestSeed.releaseReader(false, ""))
+        tryVerify(() => !view.textLoading)
+        TestSeed.storePageText(id, "<p>The text that came later.</p>")
+        App.readLater.pageFinished(id, "")
+        tryVerify(() => view.displayedContent.body.indexOf("came later") > 0)
+        readers.waitForDocument(view)
+    }
 }

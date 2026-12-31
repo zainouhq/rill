@@ -639,6 +639,8 @@ public:
         for (const auto& a : m_store.articles({rill::ViewKind::ReadLater})) if (a.guid == url) return a.id;
         return 0;
     }
+    // The text of a saved page, as when it was fetched without anyone asking.
+    Q_INVOKABLE void storePageText(qint64 id, const QString& html) { m_store.setReadLaterContent(id, {}, {}, html); }
     // Notes another device wrote on a page before it heard that the page was deleted here.
     Q_INVOKABLE bool addRecoveredNotes(const QString& url, const QStringList& notes) {
         const auto id = arrivePage(url, QStringLiteral("Deleted here"));

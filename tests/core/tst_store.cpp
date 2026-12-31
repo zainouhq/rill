@@ -3794,7 +3794,7 @@ private slots:
             auto section = item("b1", "Rust elsewhere", 2), again = item("a5", "Rust again", 2), none = item("a2", "Rust without an address", 3),
                  strange = item("a3", "Rust at a strange address", 3), hidden = item("a4", "Daily Rust", 4), kept = item("mine", "Rust kept", 5);
             section.url = "https://x/page#part"; section.author = "Ada"; again.url = "https://x/page";
-            none.url.clear(); strange.url = "javascript:alert(1)"; kept.url = "https://x/mine#top";
+            again.url = "https://reader:secret@x/page"; none.url.clear(); strange.url = "javascript:alert(1)"; kept.url = "https://x/mine#top";
             QVERIFY(s.upsertArticles(f.feedA, {none, strange, hidden, kept, item("a6", "Garden", 6)}, 20).ok);
             QVERIFY(s.upsertArticles(f.feedB, {section, again}, 20).ok);
             QSignalSpy changed(&s, &Store::articlesChanged);
