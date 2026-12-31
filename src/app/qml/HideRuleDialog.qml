@@ -163,7 +163,11 @@ Dialog {
                 width: Math.min(Style.fit(220), whereRow.width)
                 texts: dlg.scopes.map(s => s.name + (s.kind === "account" || s.kind === "folder" ? " (" + s.kind + ")" : ""))
                 indent: index => dlg.scopes[index].depth
-                onActivated: index => { dlg.scopeKey = dlg.scopes[index].key; dlg.changed() }
+                onActivated: index => {
+                    if (index < 0) return            // Enter in the list while the chosen place is missing from it
+                    dlg.scopeKey = dlg.scopes[index].key
+                    dlg.changed()
+                }
                 popup.onClosed: Qt.callLater(dlg.refreshScopes)
             }
         }

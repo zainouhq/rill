@@ -2953,6 +2953,21 @@ private slots:
             key("account", first) + "|Work · me@a.example|account|0|Work · me@a.example",
             key("account", second) + "|Work · me@b.example|account|0|Work · me@b.example"}));
     }
+    void numberedPlacesNeverShareAName() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local();
+        folder.title = "Tmp";
+        const auto tmp = e.store.upsertFolder(folder);
+        for (const auto* title : {"News", "News (2)"}) { folder.title = title; QVERIFY(e.store.upsertFolder(folder)); }
+        folder.title = "News"; folder.parentId = tmp;
+        QVERIFY(e.store.upsertFolder(folder));
+        QVERIFY(e.c.removeFolder(tmp));                       // its News moves next to the other one
+        QStringList names;
+        for (const auto& scope : e.c.ruleScopes())
+            if (scope.toMap()["kind"] == "folder") names << scope.toMap()["name"].toString();
+        names.sort();
+        QCOMPARE(names, QStringList({"News", "News (2)", "News (3)"}));
+    }
     void removalSaysHowManyRulesGoWithIt() {
         Env e;
         FolderRecord folder; folder.accountId = e.local(); folder.title = "News";

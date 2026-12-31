@@ -2393,30 +2393,46 @@ QVariantList AppController::ruleScopes() {
         scopes << QVariantMap{{"key", scopeKey(kind, id)}, {"name", name}, {"kind", kind}, {"depth", depth}, {"path", path}};
         return path;
     };
-    const auto unique = [](QHash<QString, int>& seen, const QString& name) {
-        const int n = ++seen[name];
-        return n > 1 ? QStringLiteral("%1 (%2)").arg(name).arg(n) : name;
+    // Neighbors of the same name are told apart by number, never by one that another of them has as its name.
+    const auto numbered = [](const QStringList& names) {
+        const QSet<QString> taken(names.cbegin(), names.cend());
+        QSet<QString> used;
+        QStringList out;
+        for (const auto& name : names) {
+            auto label = name;
+            for (int n = 2; used.contains(label) || (label != name && taken.contains(label)); ++n)
+                label = QStringLiteral("%1 (%2)").arg(name).arg(n);
+            used.insert(label);
+            out << label;
+        }
+        return out;
     };
-    const auto accounts = m_store.accounts();
-    QHash<QString, int> names, labels;
-    for (const auto& account : accounts) ++names[account.name];
-    for (const auto& account : accounts) {
-        if (account.kind == "readlater") continue;
-        const auto tree = m_store.subscriptions(account.id);
+    // First by what tells them apart in other ways: accounts and feeds have an address.
+    const auto labels = [&](const auto& items, const auto& name, const auto& detailed) {
+        QHash<QString, int> count;
+        for (const auto& item : items) ++count[name(item)];
+        QStringList out;
+        for (const auto& item : items) out << (count[name(item)] > 1 ? detailed(item) : name(item));
+        return numbered(out);
+    };
+    auto accounts = m_store.accounts();
+    accounts.removeIf([](const AccountRecord& account) { return account.kind == "readlater"; });
+    const auto accountNames = labels(accounts, [](const AccountRecord& account) { return account.name; }, accountLabel);
+    for (qsizetype a = 0; a < accounts.size(); ++a) {
+        const auto tree = m_store.subscriptions(accounts[a].id);
         const auto inside = [&](auto& self, qint64 parent, int depth, const QString& path) -> void {
-            // Neighbors of the same name are told apart: feeds by address, then all by number, as in folderChoices().
-            QHash<QString, int> folderNames, feedNames, addressed;
-            for (const auto& folder : tree.folders.value(parent))
-                self(self, folder.id, depth + 1, add("folder", folder.id, unique(folderNames, folder.title), depth, path));
+            const auto title = [](const FolderRecord& folder) { return folder.title; };
+            const auto folders = tree.folders.value(parent);
+            const auto folderNames = labels(folders, title, title);
+            for (qsizetype i = 0; i < folders.size(); ++i)
+                self(self, folders[i].id, depth + 1, add("folder", folders[i].id, folderNames[i], depth, path));
             const auto feeds = tree.feeds.value(parent);
-            for (const auto& feed : feeds) ++feedNames[displayTitle(feed)];
-            for (const auto& feed : feeds) {
-                auto name = displayTitle(feed);
-                if (feedNames[name] > 1) name += " · " + QUrl(feed.url).toDisplayString(QUrl::RemoveUserInfo);
-                add("feed", feed.id, unique(addressed, name), depth, path);
-            }
+            const auto feedNames = labels(feeds, displayTitle, [](const FeedRecord& feed) {
+                return displayTitle(feed) + " · " + QUrl(feed.url).toDisplayString(QUrl::RemoveUserInfo);
+            });
+            for (qsizetype i = 0; i < feeds.size(); ++i) add("feed", feeds[i].id, feedNames[i], depth, path);
         };
-        inside(inside, 0, 1, add("account", account.id, unique(labels, names[account.name] > 1 ? accountLabel(account) : account.name), 0, {}));
+        inside(inside, 0, 1, add("account", accounts[a].id, accountNames[a], 0, {}));
     }
     return scopes;
 }

@@ -1000,6 +1000,11 @@ Item {
                 TestSeed.removeFolder(folder)
                 tryVerify(() => hint() === "This place was removed.", 1000, hint())
                 compare(where.displayText, "")
+                failOnWarning(/TypeError/)
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                keyClick(Qt.Key_Return)                                   // without choosing another one
+                tryVerify(() => !where.popup.visible)
                 compare(ruleDialog.current().scope, "folder:" + folder)
                 press("saveRule", Qt.Key_Return)
                 verify(ruleDialog.open)
