@@ -106,7 +106,7 @@ and keeps them in the file.
 
 ## Library and upgrades
 
-Rill upgrades compatible version 1, 2, 3, 4, 5, 6, 7 and 8 databases to version 9 on first open.
+Rill upgrades compatible version 1, 2, 3, 4, 5, 6, 7, 8 and 9 databases to version 10 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
@@ -120,11 +120,12 @@ gives every saved link a lasting ID; an upgraded library starts with no tags and
 changes no articles, flags or queued edits. Version 7 adds highlights and notes on
 saved articles; an upgraded library starts with none and changes nothing else.
 Versions 8 and 9 add what [Read Later sync](read-later-sync.md) needs; sync stays off,
-and the upgrade changes no articles, tags, highlights or flags.
-The query commands also read version 4, 5, 6, 7 and 8 libraries (version 4 more slowly),
+and the upgrade changes no articles, tags, highlights or flags. Version 10 prepares rules that
+mark new articles read or star them; the rules you have hide the same articles as before.
+The query commands also read version 4, 5, 6, 7, 8 and 9 libraries (version 4 more slowly),
 so they keep working while an older Rill
 window is still open after a package upgrade. Quit that window and open Rill once
-to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 9
+to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 10
 database: their window reports an incompatible development database, and their
 `rill` query commands report one created by a newer version. Use this build, or
 restore the backup you made before upgrading as described below.

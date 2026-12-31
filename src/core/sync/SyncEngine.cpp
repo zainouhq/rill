@@ -431,6 +431,7 @@ void SyncEngine::runAccount(const Job& job) {
                         finishAccount(source, account, state.error);
                         return;
                     }
+                    // Without the flags, rules for new articles wait for a refresh that brings them.
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
                         if (!state.value.byFeed && !source->capabilities().accountWideArticleIds) {
@@ -449,11 +450,16 @@ void SyncEngine::runAccount(const Job& job) {
                             return;
                         }
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds, state.value.byFeed);
-                        if (!m_store.endBulk(r.ok)) {
+                        // Rules act last: applying these flags after them would undo what they changed.
+                        if (!m_store.endBulk(r.ok && runArrivalRules(account, state.value))) {
                             finishAccount(source, account, "Cannot save article state");
                             return;
                         }
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
+                    }
+                    else if (!runArrivalRules(account, state.value)) {   // no flags to wait for, as with local feeds
+                        finishAccount(source, account, "Cannot save article state");
+                        return;
                     }
                     if (state.ok) m_pruneAccounts.insert(account.id);
                     finishAccount(source, account, QString(), fetchStartedAt);
@@ -484,6 +490,7 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
                 const bool saved = importer.reconcile(account, subs, true, error)
                     && importer.applyBatch(account, batch, true)
                     && db.applyRemoteState(account.id, flags.unreadRemoteIds, flags.starredRemoteIds).ok
+                    && importer.runArrivalRules(account, flags)
                     && db.setAccountSyncResult(account.id, batch.checkpoint.value_or(startedAt), {});
                 return saved ? QString() : error;
             };
@@ -589,6 +596,22 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
         if (!folder.remoteId.isEmpty() && !folderIds.contains(folder.remoteId) && !m_store.removeFolder(folder.id))
             return m_store.endBulk(false);
     return m_store.endBulk();
+}
+
+// What rules mark or star reaches a server the same way as an edit made by hand.
+bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapshot& state) {
+    if (!m_store.hasArrivedArticles(account.id)) return true;
+    if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
+    std::optional<QSet<QString>> covered;
+    if (state.byFeed) covered = QSet<QString>(state.byFeed->keyBegin(), state.byFeed->keyEnd());
+    const auto done = m_store.runArrivalRules(account.id, covered);
+    bool queued = done.has_value();
+    if (queued && account.kind != "local") {
+        const qint64 now = m_now();
+        queued = m_queue.recordReads(account.id, done->read, now);
+        for (auto id : done->starred) m_queue.record(account.id, id, "star", now);
+    }
+    return m_store.endBulk(queued);
 }
 
 bool SyncEngine::applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds) {
