@@ -127,9 +127,8 @@ The query commands also read version 4, 5, 6, 7, 8, 9 and 10 libraries (version 
 so they keep working while an older Rill
 window is still open after a package upgrade. Quit that window and open Rill once
 to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 11
-database: their window reports an incompatible development database, and their
-`rill` query commands report one created by a newer version. Use this build, or
-restore the backup you made before upgrading as described below.
+database: their window and their query commands say that a newer version has
+used it. Use this build, or restore the backup you made before upgrading as described below.
 
 When this build can't open a library, a window says why and names the file. It
 leaves incompatible and newer libraries intact. Use a fresh path with
