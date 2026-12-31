@@ -21,8 +21,12 @@ bool holdsAddress(QString name, const QStringList& own) {
         // FreshRSS replaces some punctuation by full-width characters.
         name = name.normalized(QString::NormalizationForm_KC);
         if (const auto match = address.match(name); match.hasMatch() || !match.isValid()) return true;
-        for (const auto& text : own)
-            if (const QUrl url(text); !url.userInfo().isEmpty() && name.contains(u'@' + url.host(), Qt::CaseInsensitive)) return true;
+        for (const auto& text : own) {
+            const QUrl url(text);
+            const auto secret = (url.password().isEmpty() ? url.userName(QUrl::FullyDecoded) : url.password(QUrl::FullyDecoded))
+                                    .normalized(QString::NormalizationForm_KC);
+            if (!secret.isEmpty() && name.contains(secret + u'@')) return true;
+        }
         const auto decoded = QUrl::fromPercentEncoding(name.toUtf8());
         if (decoded == name) return false;
         name = decoded;
@@ -67,17 +71,23 @@ void Announcements::announce(const QList<RuleNotice>& notices) {
     if (!m_settings.notifications() || !m_notifier->available() || m_windowActive()) return;
     struct News { qint64 id; QString title, feed; };
     QList<News> news;
-    QHash<qint64, QString> feeds;
+    struct Feed { QString name; QStringList addresses; };
+    QHash<qint64, Feed> feeds;
     for (const auto& [id, readByRule] : notices) {
         // As it is now: another rule, the server or the person may have read it since it was stored.
         const auto a = m_store.article(id);
         if (!a || (a->isRead && !readByRule) || (a->filtered && !a->isStarred)) continue;
         if (!feeds.contains(a->feedId)) {
             const auto feed = m_store.feed(a->feedId);
-            feeds[a->feedId] = !feed ? QString() : nameOrHost(displayTitle(*feed), isWebUrl(QUrl(feed->siteUrl))
-                                            ? QStringList{feed->siteUrl, feed->url} : QStringList{feed->url});
+            auto& known = feeds[a->feedId];
+            if (feed) {
+                if (isWebUrl(QUrl(feed->siteUrl))) known.addresses << feed->siteUrl;
+                known.addresses << feed->url;
+                known.name = nameOrHost(displayTitle(*feed), known.addresses);
+            }
         }
-        news.append({id, nameOrHost(a->title, {a->url}), feeds[a->feedId]});
+        const auto& feed = feeds[a->feedId];
+        news.append({id, nameOrHost(a->title, QStringList{a->url} + feed.addresses), feed.name});
     }
     if (news.size() <= kOneByOne) {
         for (const auto& n : std::as_const(news)) m_notifier->show(n.feed.isEmpty() ? QStringLiteral("Rill") : n.feed, n.title, n.id);

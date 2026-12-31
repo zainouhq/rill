@@ -3051,6 +3051,15 @@ private slots:
         const auto token = n.arrive({"Token"});
         QCOMPARE(token.size(), 1);
         QCOMPARE(token.first().title, "x");
+        // The feed's login in an article's title, and a host with another spelling than Qt's.
+        for (const auto& [title, url, host] : {std::tuple{"secret@private.example", "https://blog.example/a", "blog.example"},
+                                               std::tuple{"token@xn--bcher-kva.de", "https://token@xn--bcher-kva.de/b", "bücher.de"}}) {
+            ParsedItem it; it.guid = it.title = title; it.url = url; it.publishedAt = QDateTime::currentDateTimeUtc();
+            n.items << it;
+            const auto one = n.arrive({});
+            QCOMPARE(one.size(), 1);
+            QCOMPARE(one.first().text, QString::fromUtf8(host));
+        }
     }
     void aNotificationOpensItsArticle() {
         News n;
