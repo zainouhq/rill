@@ -1,5 +1,19 @@
 # Changes in Rill
 
+## 0.1.8
+
+- **Rules that do the work for you.** A rule can now mark new articles as read, star them or save them to Read Later, as well as hide articles. It can look at the author, text and link too, and apply everywhere or only in one account, folder or feed. The editor in **Settings → Rules** shows which articles match before you save.
+- **Notifications on Linux.** Choose **Notify about new articles** in the menu of a feed or folder, or add **Notify** to a rule. Rill announces new articles while it is open, and a click on a notification opens its article.
+- **YouTube videos play in the article.** Click the player at the top of the article to watch, also in full screen. If the owner allows a video only on YouTube, a button opens it in your browser.
+- **Subscribe to a YouTube channel by its address.** Paste the address of the channel's page, such as `youtube.com/@name`, and Rill finds its feed.
+- **See what's new.** From this version on, Rill shows what an update changes before you install it, and offers the same list once afterwards. You can open it at any time in **Settings → General → What's new**.
+- **A smaller AppImage.** The download for other Linux systems is about 26 MB smaller.
+
+### Good to know
+
+- **Your library is upgraded when you first open this version.** Rill 0.1.7 and older can't open it afterwards.
+- **The Windows installer is unsigned.** Windows may show a warning. Smart App Control blocks installation when enabled.
+
 ## 0.1.7
 
 - **Search Settings.** Open Settings with `Ctrl+,` (`⌘,` on the Mac). Press `/` and type a few letters, then press `Enter` to jump to a match. Related settings are grouped together, and the reader toolbar stays out of the way.
