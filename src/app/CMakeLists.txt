@@ -10,7 +10,7 @@ qt_add_library(rillapp STATIC
     Settings.h Settings.cpp
     LibraryPath.h SingleInstance.h SingleInstance.cpp
     WhatsNew.h WhatsNew.cpp
-    Notifier.h Announcements.h Announcements.cpp
+    Notifier.h Announcements.h Announcements.cpp Logins.h Logins.cpp
     update/Installer.h update/Updater.h update/Updater.cpp
 )
 qt_add_resources(rillapp changelog PREFIX /rill BASE ${CMAKE_SOURCE_DIR} FILES ${CMAKE_SOURCE_DIR}/CHANGELOG.md)

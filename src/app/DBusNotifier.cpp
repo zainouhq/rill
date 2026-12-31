@@ -1,5 +1,4 @@
 #include "DBusNotifier.h"
-#include <QDBusMessage>
 #include <QDBusPendingCallWatcher>
 #include <QDBusPendingReply>
 #include <QRegularExpression>
@@ -37,11 +36,11 @@ DBusNotifier::DBusNotifier(const QDBusConnection& bus, QObject* parent)
     connect(&m_watcher, &QDBusServiceWatcher::serviceOwnerChanged, this, [this](const QString&, const QString&, const QString& owner) {
         // Another service, or the same one started again: it knows none of the earlier notifications.
         ++m_owner;
-        m_running = !owner.isEmpty();
+        m_name = owner;
         m_markup.reset();
         m_targets.clear();
         m_tokens.clear();
-        if (!m_running) {
+        if (m_name.isEmpty()) {
             m_waiting.clear();                          // asking again could start a service that crashes over and over
             return look();
         }
@@ -55,12 +54,14 @@ DBusNotifier::DBusNotifier(const QDBusConnection& bus, QObject* parent)
 }
 
 void DBusNotifier::look() {
-    auto owned = QDBusMessage::createMethodCall(kBus, "/org/freedesktop/DBus", kBus, "NameHasOwner");
+    auto owned = QDBusMessage::createMethodCall(kBus, "/org/freedesktop/DBus", kBus, "GetNameOwner");
     owned << kService;
-    ask<bool>(this, m_bus, owned, [this, owner = m_owner](const QDBusPendingReply<bool>& reply) {
+    ask<QString>(this, m_bus, owned, [this, owner = m_owner](const QDBusPendingReply<QString>& reply) {
         if (owner != m_owner) return;                   // it came or went meanwhile
-        m_running = reply.isValid() && reply.value();
-        if (m_running) return setAvailable(true);
+        if (reply.isValid()) {
+            m_name = reply.value();
+            return setAvailable(true);
+        }
         const auto startable = QDBusMessage::createMethodCall(kBus, "/org/freedesktop/DBus", kBus, "ListActivatableNames");
         ask<QStringList>(this, m_bus, startable, [this, owner](const QDBusPendingReply<QStringList>& reply) {
             if (owner == m_owner) setAvailable(reply.isValid() && reply.value().contains(kService));
@@ -81,29 +82,33 @@ void DBusNotifier::show(const QString& title, const QString& text, qint64 target
     if (m_waiting.size() == 1) askForMarkup();
 }
 
+QDBusMessage DBusNotifier::call(const QString& method) const {
+    return QDBusMessage::createMethodCall(m_name.isEmpty() ? kService : m_name, kPath, kService, method);
+}
+
 void DBusNotifier::askForMarkup() {
-    // A service that hangs must not bring up later what was new now.
-    constexpr int kTimeoutMs = 2000;
-    const auto question = QDBusMessage::createMethodCall(kService, kPath, kService, "GetCapabilities");
-    ask<QStringList>(this, m_bus, question, [this, owner = m_owner](const QDBusPendingReply<QStringList>& reply) {
+    // A service that hangs must not bring up later what was new now. One that has to start gets the usual time.
+    const int timeoutMs = m_name.isEmpty() ? -1 : 2000;
+    ask<QStringList>(this, m_bus, call("GetCapabilities"), [this, owner = m_owner](const QDBusPendingReply<QStringList>& reply) {
         if (owner != m_owner) return;                   // the next one has been asked
+        if (!reply.isValid() && m_name.isEmpty()) {     // it could not be started
+            qCWarning(rillReader) << "no notification service:" << reply.error().message();
+            m_waiting.clear();
+            return setAvailable(false);
+        }
         // Without an answer, text shown with its escapes is better than text read as markup.
         m_markup = !reply.isValid() || reply.value().contains("body-markup");
         for (const auto& notification : std::exchange(m_waiting, {})) send(notification);
-    }, kTimeoutMs);
+    }, timeoutMs);
 }
 
 void DBusNotifier::send(const Waiting& n) {
-    auto call = QDBusMessage::createMethodCall(kService, kPath, kService, "Notify");
-    call << QStringLiteral("Rill") << uint(0) << QStringLiteral("rill") << n.title << (m_markup.value_or(true) ? withoutMarkup(n.text) : n.text)
+    auto notify = call("Notify");
+    notify << QStringLiteral("Rill") << uint(0) << QStringLiteral("rill") << n.title << (m_markup.value_or(true) ? withoutMarkup(n.text) : n.text)
          << QStringList{"default", "Open"} << QVariantMap{{"desktop-entry", "rill"}} << -1;
-    ask<uint>(this, m_bus, call, [this, target = n.target, owner = m_owner](const QDBusPendingReply<uint>& reply) {
-        if (reply.isValid()) {
-            if (owner == m_owner) m_targets.insert(reply.value(), target);
-            return;
-        }
-        qCWarning(rillReader) << "no notification:" << reply.error().message();
-        if (owner == m_owner && !m_running) setAvailable(false);    // it could not be started
+    ask<uint>(this, m_bus, notify, [this, target = n.target, owner = m_owner](const QDBusPendingReply<uint>& reply) {
+        if (!reply.isValid()) qCWarning(rillReader) << "no notification:" << reply.error().message();
+        else if (owner == m_owner) m_targets.insert(reply.value(), target);
     });
 }
 

@@ -222,6 +222,24 @@ private slots:
         QCOMPARE(next.shown.size() + hanging.shown.size(), 1);
     }
 
+    // A notification written for one service never reaches another that has just taken its place.
+    void whatIsWrittenForOneServiceStaysWithIt() {
+        Service plain(m_address, connection()), markup(m_address, connection());
+        markup.capabilities = QStringList{"body-markup"};
+        QVERIFY(plain.come());
+        DBusNotifier notifier(client());
+        QTRY_VERIFY(notifier.available());
+        notifier.show("F", "One", 1);
+        QTRY_COMPARE(plain.shown.size(), 1);
+        QVERIFY(markup.replace(plain));                                    // and the notifier has not heard of it
+        notifier.show("F", "a & b", 2);
+        settle();
+        QCOMPARE(markup.shown.size(), 0);
+        notifier.show("F", "a & b", 3);
+        QTRY_COMPARE(markup.shown.size(), 1);
+        QCOMPARE(markup.shown.first().text, "a &amp; b");
+    }
+
     // Most desktops start the service with the first notification.
     void aServiceThatHasToStartIsAskedForItself() {
         QFile entry(m_dir.filePath("services/notify.service"));
@@ -232,14 +250,17 @@ private slots:
         init();
         DBusNotifier notifier(client());
         QTRY_VERIFY(notifier.available());
+        QSignalSpy chosen(&notifier, &Notifier::chosen);
         notifier.show("F", "a & b", 1);
-        settle();
+        QTest::qWait(2300);                                                // longer than a running one may take to answer
         Service service(m_address, connection());
         QVERIFY(service.come());
         QTRY_COMPARE(service.shown.size(), 1);
         settle();
         QCOMPARE(service.shown.size(), 1);
         QCOMPARE(service.shown.first().text, "a & b");
+        service.click(service.shown.first().id);
+        QTRY_COMPARE(chosen.count(), 1);
         QVERIFY(entry.remove());
     }
     void aServiceThatDoesNotStartIsUnavailable() {

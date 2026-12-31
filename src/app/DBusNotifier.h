@@ -1,5 +1,6 @@
 #pragma once
 #include <QDBusConnection>
+#include <QDBusMessage>
 #include <QDBusServiceWatcher>
 #include <QHash>
 #include <optional>
@@ -25,10 +26,12 @@ private:
     void askForMarkup();                                // and then send what waits for it
     void setAvailable(bool available);
     void send(const Waiting& notification);
+    QDBusMessage call(const QString& method) const;     // to the service that was asked, never to its successor
 
     QDBusConnection m_bus;
     QDBusServiceWatcher m_watcher;
-    bool m_available = false, m_running = false;        // it may be available without running: the first call starts it
+    bool m_available = false;
+    QString m_name;                                     // the service's own name on the bus. Empty while it does not run: the first call may start it
     int m_owner = 0;                                    // counts the services seen: answers of an earlier one do not count
     std::optional<bool> m_markup;                       // whether the text is read as markup; unknown until first needed
     QList<Waiting> m_waiting;                           // for that answer

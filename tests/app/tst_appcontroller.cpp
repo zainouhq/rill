@@ -3010,7 +3010,20 @@ private slots:
         QVERIFY(texts.contains("site.example"));                           // never what an address may carry
         const QString smile = QString::fromUtf8("\xF0\x9F\x98\x80");
         QCOMPARE(Announcements::plainLine(QString(198, 'x') + smile + smile), QString(198, 'x') + u'…');
-        QCOMPARE(Announcements::plainLine("Via https://user:secret@x.example/@ada and a@b"), "Via https://x.example/@ada and a@b");
+        const auto keys = n.arrive({"Private x.example/rss?token=secret", "https://x.example/a.xml?b=c&key=secret#d", "What's new? A/B=C"});
+        QCOMPARE(keys.size(), 3);
+        texts.clear();
+        for (const auto& s : keys) texts << s.text;
+        texts.sort();
+        QCOMPARE(texts, (QStringList{"Private x.example/rss", "What's new? A/B=C", "https://x.example/a.xml"}));
+        // Nor a name that holds such an address.
+        const auto logins = n.arrive({"Via https://user:secret@x.example/@ada and a@b", "Rust //user:secret@example.com/feed",
+                                      "https://user:se cret@site.example/a"});
+        QCOMPARE(logins.size(), 3);
+        texts.clear();
+        for (const auto& s : logins) texts << s.text;
+        QVERIFY2(!texts.join(' ').contains("cret"), qPrintable(texts.join('|')));
+        QVERIFY2(texts.contains("Via https://x.example/@ada and a@b"), qPrintable(texts.join('|')));
         // A feed without a name of its own.
         auto feed = *n.e.store.feed(n.feed);
         feed.title.clear();

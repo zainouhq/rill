@@ -2,6 +2,7 @@
 #include <QLocale>
 #include <QRegularExpression>
 #include <QUrl>
+#include "Logins.h"
 #include "Settings.h"
 #include "models/FeedTitle.h"
 
@@ -25,9 +26,7 @@ QString Announcements::plainLine(const QString& text) {
         // Marks that turn the direction of what follows could show a title as another one.
         else if (!(c >= u'\u202A' && c <= u'\u202E') && !(c >= u'\u2066' && c <= u'\u2069')) line += c;
     }
-    // An address in a name may carry a login.
-    static const QRegularExpression login(QStringLiteral("(?<=://)[^\\s/]*@"));
-    line = line.remove(login).simplified();
+    line = line.simplified();
     if (line.size() <= kMax) return line;
     line.truncate(kMax - 1);
     if (line.back().isHighSurrogate()) line.chop(1);
@@ -39,15 +38,20 @@ void Announcements::announce(const QList<RuleNotice>& notices) {
     struct News { qint64 id; QString title, feed; };
     QList<News> news;
     QHash<qint64, QString> feeds;
+    // An address in a name may carry a login or a key. Far more than is shown is enough to find them.
+    const auto name = [](const QString& title, const QStringList& addresses) {
+        static const QRegularExpression query(QStringLiteral("([^\\s?#]*[/.][^\\s?#]*)[?#]\\S*=\\S*"));
+        return plainLine(titleWithoutLogin(title.left(2000), addresses).replace(query, QStringLiteral("\\1")));
+    };
     for (const auto& [id, readByRule] : notices) {
         // As it is now: another rule, the server or the person may have read it since it was stored.
         const auto a = m_store.article(id);
         if (!a || (a->isRead && !readByRule) || (a->filtered && !a->isStarred)) continue;
         if (!feeds.contains(a->feedId)) {
             const auto feed = m_store.feed(a->feedId);
-            feeds[a->feedId] = plainLine(feed ? displayTitle(*feed) : QString());
+            feeds[a->feedId] = feed ? name(displayTitle(*feed), {feed->url, feed->siteUrl}) : QString();
         }
-        const auto title = plainLine(a->title);
+        const auto title = name(a->title, {a->url});
         news.append({id, title.isEmpty() ? QUrl(a->url).host() : title, feeds[a->feedId]});
     }
     if (news.size() <= kOneByOne) {
