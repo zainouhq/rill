@@ -3824,7 +3824,8 @@ private slots:
         Store s; QVERIFY(s.open(path));
         QCOMPARE(saved(s).size(), 2);
         QCOMPARE(wanted(s), "https://x/page");
-        s.setReadLaterContent(saved(s)["https://x/page"].id, {}, {}, "<p>Text</p>");
+        s.setReadLaterContent(saved(s)["https://x/page"].id, "The website's title", {}, "<p>Text</p>");
+        QCOMPARE(saved(s)["https://x/page"].title, "Rust elsewhere");
         QCOMPARE(wanted(s), QString());
         // A link that cannot be stored leaves the match for the next refresh, and nothing half done.
         QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));

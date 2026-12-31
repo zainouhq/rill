@@ -2358,7 +2358,9 @@ void Store::setReadLaterContent(qint64 articleId, const QString& title, const QS
     // An empty field is no content: keep whatever an earlier save stored rather than blank it.
     const QVariant content = nullIfEmpty(html);
     QSqlQuery q(m_db);
-    q.prepare("UPDATE articles SET title = COALESCE(?, title), author = COALESCE(?, author), content_html = COALESCE(?, content_html), "
+    // What a rule saved has its article's title. Only an article without one takes the website's.
+    q.prepare("UPDATE articles SET title = CASE WHEN title <> url AND EXISTS (SELECT 1 FROM saved_items s WHERE s.article_id = articles.id "
+              "AND s.text_wanted) THEN title ELSE COALESCE(?, title) END, author = COALESCE(?, author), content_html = COALESCE(?, content_html), "
               "reader_html = COALESCE(?, reader_html), body_text = COALESCE(?, body_text) WHERE id = ?");
     q.addBindValue(nullIfEmpty(title)); q.addBindValue(nullIfEmpty(author)); q.addBindValue(content); q.addBindValue(content);
     q.addBindValue(nullIfEmpty(HtmlText::toPlainText(html))); q.addBindValue(articleId);

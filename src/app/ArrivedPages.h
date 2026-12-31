@@ -27,7 +27,7 @@ private:
 //
 // A website that does not answer may be gone, or this computer is offline. The attempt counts only when
 // something else has answered since the last such failure. That website is asked again only after the
-// others had their turn, however many of the pages are its own.
+// others had their turn, however many of the pages are its own, and then for another of them.
 class ArrivedPages final : public QObject {
     Q_OBJECT
 public:
@@ -76,6 +76,7 @@ private:
     int m_silent = 0;                                   // pages in a row without an answer
     QSet<QString> m_quiet;                              // websites that did not answer, until all others had their turn
     bool m_again = false;                               // then ask them at once: there was an answer or a rest since
+    QSet<QString> m_uncounted;                          // uids whose attempt did not count, until all others had one
     std::optional<rill::Store::ArrivedPage> m_running;  // the page fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt
     QSet<QString> m_opened;                             // uids fetched because they were opened

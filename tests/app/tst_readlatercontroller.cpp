@@ -894,16 +894,48 @@ private slots:
         QVERIFY2(rest.elapsed() < 2500, qPrintable(QString::number(rest.elapsed())));
     }
 
-    // Links into the local network are refused without asking anyone, which says nothing about the connection.
-    void aRefusedAddressIsNoConnection() {
+    // One dead link among the pages of a website must not be asked for in place of the others forever, also when
+    // nothing else tells that there is a connection.
+    void aDeadLinkDoesNotHoldUpItsWebsite() {
+        Device a;
+        a.options.pages.restMs = 100;
+        QVERIFY(a.open() && a.followFeed());
+        for (int i = 1; i <= 3; ++i) a.publish(page(i), "T");
+        QVERIFY(a.refresh());
+        QVERIFY(a.launchAgain());                                            // no refresh from here on
+        QString dead;
+        const auto asked = a.serve([&](const QString& url) { if (dead.isEmpty()) dead = url; return url == dead ? "" : "ok"; });
+        for (int i = 1; i <= 3; ++i) QCOMPARE(a.text(page(i)).isEmpty(), page(i) == dead);
+        QCOMPARE(asked.size(), 4);                                           // the dead one once more, which counts
+        QCOMPARE(a.attempts(dead), 1);
+    }
+
+    // Attempts belong to the article they were made for, not to another one that has its uid by now. Earlier
+    // versions wrote no article down, and never tried a page that a rule saved.
+    void attemptsOfAnotherArticleDoNotCount_data() {
+        QTest::addColumn<QString>("entry");                                  // %1: the article
+        QTest::addColumn<bool>("asked");
+        QTest::newRow("its own") << "[4, 0, %1]" << false;
+        QTest::newRow("another article's") << "[4, 0, 9%1]" << true;
+        QTest::newRow("an earlier version's") << "[4, 0]" << true;
+    }
+    void attemptsOfAnotherArticleDoNotCount() {
+        QFETCH(QString, entry);
+        QFETCH(bool, asked);
         Device a;
         QVERIFY(a.open() && a.followFeed());
-        a.publish(site(1), "T");
+        a.publish(kOne, "One");
         QVERIFY(a.refresh());
-        QVERIFY(a.launchAgain());
-        for (int i = 2; i <= 6; ++i) a.publish(i % 2 ? site(i) : QStringLiteral("http://192.168.1.%1/x").arg(i), "T");
-        a.serve([](const QString&) { return ""; });
-        QCOMPARE(a.attempts(site(1)), 0);
+        a.quit();
+        const auto id = a.peer.article(kOne);
+        QFile notes(a.options.notesFile);
+        QVERIFY(QDir().mkpath(QFileInfo(notes).path()) && notes.open(QIODevice::WriteOnly));
+        notes.write(QStringLiteral(R"({"attempts":{"%1":%2}})").arg(a.peer.store.savedItemUid(id).value_or(QString()),
+                                                                     entry.contains("%1") ? entry.arg(id) : entry).toUtf8());
+        notes.close();
+        a.extractor.held.clear();
+        QVERIFY(a.launch());
+        QCOMPARE(QTest::qWaitFor([&] { return !a.extractor.held.isEmpty(); }, asked ? 10'000 : 500), asked);
     }
 
     // Opening a page takes nothing from its later attempts.

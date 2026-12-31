@@ -83,19 +83,26 @@ void ArrivedPages::look() {
     if (m_running || m_store.publishingImport()) return;
     const qint64 now = m_clock();
     qint64 wait = m_timing.restMs;
-    bool later = false;
+    bool later = false, uncounted = false;
     std::optional<Store::ArrivedPage> page;
     const auto eligible = [&](const Store::ArrivedPage& candidate) {
         if (m_opened.contains(candidate.uid) || (!candidate.byRule && !m_others)) return false;
         const auto before = attempt(candidate);
         if (before && before->count > m_timing.retryS.size()) return false;
         const bool due = !before || before->next <= now;
-        if (due && !m_quiet.contains(QUrl(candidate.url).host())) return true;
+        if (due && !m_quiet.contains(QUrl(candidate.url).host())) {
+            if (!m_uncounted.contains(candidate.uid)) return true;
+            uncounted = true;
+        }
         if (!due) wait = std::min(wait, (before->next - now) * 1000);
         later = true;
         return false;
     };
     if (!m_store.readLaterArrivedPage(page, eligible)) return;
+    if (!page && uncounted) {
+        m_uncounted.clear();
+        if (!m_store.readLaterArrivedPage(page, eligible)) return;
+    }
     if (!page) {
         m_quiet.clear();                                // all had their turn
         if (std::exchange(m_again, false)) return look();
@@ -112,7 +119,10 @@ void ArrivedPages::look() {
 void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) {
     m_running.reset();
     if (outcome.ok) setAttempt(page, std::nullopt);
-    else if (!outcome.answered && !m_online) setAttempt(page, m_before);
+    else if (!outcome.answered && !m_online) {
+        setAttempt(page, m_before);
+        m_uncounted.insert(page.uid);
+    }
     m_online = outcome.answered;
     m_silent = m_online ? 0 : m_silent + 1;
     if (!m_online) m_quiet.insert(QUrl(page.url).host());

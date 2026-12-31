@@ -119,8 +119,8 @@ void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened
                 return done({true, {}, true});
             }
             const auto images = opened ? self->savedPageImages(page.id) : QSet<QString>();
-            // The link keeps its title. Only an article that came without one takes the website's.
-            self->m_store.setReadLaterContent(page.id, page.byRule && article->title == page.url ? r.title : QString(), r.byline, r.contentHtml);
+            // A link of another device keeps its title, whatever the website calls the page.
+            self->m_store.setReadLaterContent(page.id, page.byRule ? r.title : QString(), r.byline, r.contentHtml);
             // The addresses of its images are the website's choice, so they wait until the page is opened.
             if (opened) self->savedPageChanged(page.id, images);
             done({self->hasReaderHtml(page.id), QStringLiteral("could not write the library"), true});

@@ -542,6 +542,17 @@ private slots:
         QCOMPARE(QSet<QString>(dead.paths.cbegin() + 2, dead.paths.cbegin() + 4), (QSet<QString>{"/3", "/4"}));
         QCOMPARE(dead.paths.value(4), "/2");
     }
+    // A page that nobody asked for waits for those that someone did, also when it came later.
+    void aPersonsPageGoesFirst() {
+        StreamServer dead;
+        ReaderExtractor ex(&nam);
+        ex.setDeadline(1500);
+        for (int i = 0; i < 4; ++i) ex.extract(QUrl(dead.baseUrl() + "/" + QString::number(i)), [](ExtractResult) {});
+        qsizetype askedBefore = -1;
+        ex.extractPublic(QUrl(dead.baseUrl() + "/background"), [&](ExtractResult) { askedBefore = dead.paths.size(); });   // refused at once
+        QTRY_VERIFY_WITH_TIMEOUT(askedBefore >= 0, 10000);
+        QCOMPARE(askedBefore, 4);
+    }
     void sharesOneFetchForTheSameUrl() {
         FakeHttpServer srv;
         srv.routeStatic("/post", 200, articlePage(), {{"Content-Type", "text/html"}});

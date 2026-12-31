@@ -210,13 +210,13 @@ void ReaderExtractor::extractFromHtml(const QString& html, const QUrl& baseUrl, 
 
 void ReaderExtractor::pump() {
     // Newest first: with J held in an always-reader-view feed, the article on screen is the latest
-    // request and the ones skipped past can wait.
+    // request and the ones skipped past can wait. Pages that nobody asked for come after all others.
     for (;;) {
         int running = 0;
         JobPtr next;
         for (const auto& job : std::as_const(m_jobs)) {
             if (job->started) ++running;
-            else next = job;
+            else if (!next || next->publicOnly || !job->publicOnly) next = job;
         }
         if (!next || running >= kMaxConcurrent) return;
         next->started = true;
