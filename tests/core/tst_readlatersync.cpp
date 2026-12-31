@@ -75,11 +75,12 @@ private:
         auto* server = new QTcpSocket(client);
         for (auto* socket : {client, server}) socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
         server->connectToHost(m_host, m_port);
-        struct Stream { QByteArray buffer; bool cutReply = false; };
+        struct Stream { QByteArray buffer; bool cutReply = false, halved = false; };
         const auto stream = std::make_shared<Stream>();
+        // The sync must not see its connection close before onCut: it would report the failure and go on.
         const auto end = [this, client, server] {
-            server->abort();
             if (onCut) onCut();
+            server->abort();
             client->abort();
         };
         QObject::connect(client, &QTcpSocket::readyRead, server, [this, client, server, stream, end] {
@@ -103,7 +104,7 @@ private:
                     if (server->state() != QAbstractSocket::ConnectedState) server->waitForConnected(5000);
                     server->flush();
                     // Closed, not reset: the server sees everything that was sent, then the end.
-                    QObject::connect(server, &QTcpSocket::disconnected, client, end);
+                    stream->halved = true;
                     server->disconnectFromHost();
                     return;
                 }
@@ -115,7 +116,10 @@ private:
             if (stream->cutReply) return end();
             client->write(server->readAll());
         });
-        QObject::connect(server, &QTcpSocket::disconnected, client, [client] { client->disconnectFromHost(); });
+        QObject::connect(server, &QTcpSocket::disconnected, client, [client, stream, end] {
+            if (stream->halved) return end();
+            client->disconnectFromHost();
+        });
         QObject::connect(client, &QTcpSocket::disconnected, server, [server] { server->disconnectFromHost(); });
     }
     QTcpServer m_server;
