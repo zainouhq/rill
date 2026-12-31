@@ -333,7 +333,7 @@ FocusScope {
     // What the rule does, what it looks for and where.
     function ruleSummary(rule) {
         const list = names => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1]
-        const does = list([rule.markRead ? "mark as read" : "", rule.star ? "star" : ""].filter(n => n))
+        const does = list([rule.markRead ? "mark as read" : "", rule.star ? "star" : "", rule.saveLater ? "save to Read Later" : ""].filter(n => n))
         const fields = list([["title", "titles"], ["summary", "summaries"], ["author", "authors"], ["text", "text"], ["link", "links"]]
                             .filter(([field]) => rule[field]).map(([, name]) => name))
         return [rule.acts ? does.charAt(0).toUpperCase() + does.slice(1) : "Hide",

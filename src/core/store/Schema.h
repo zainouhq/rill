@@ -2,7 +2,7 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 10;
+inline constexpr int kVersion = 11;
 // The oldest version the read-only query commands read. Version 5 only adds an
 // index and version 6 only Read Later's items and tags, which no query command
 // reads, version 7 only highlights, versions 8 and 9 only Read Later sync, and version 10 only what
@@ -355,6 +355,14 @@ CREATE TRIGGER refilter_moved_folder AFTER UPDATE OF parent_id ON folders
   INSERT OR IGNORE INTO refilter_feeds(feed_id) SELECT id FROM feeds WHERE account_id = new.account_id;
 END;
 UPDATE schema_version SET version = 10;
+)SQL";
+
+// Rules that save new articles to Read Later (RILL-122).
+// saved_items.text_wanted: a rule stored the link, so nobody has asked its website for the text yet.
+inline constexpr char kUpgradeToV11[] = R"SQL(
+ALTER TABLE filter_rules ADD COLUMN save_later INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE saved_items ADD COLUMN text_wanted INTEGER NOT NULL DEFAULT 0;
+UPDATE schema_version SET version = 11;
 )SQL";
 
 }

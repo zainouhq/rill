@@ -3,7 +3,8 @@
 This page is for people who change the code. [Using Rill](using-rill.md#rules) describes
 what rules do and how to set them up.
 
-A rule hides articles, or it acts on new ones: it marks them read, stars them, or both. It applies
+A rule hides articles, or it acts on new ones: it marks them read, stars them, saves them to Read Later, or
+any of these. It applies
 everywhere, or to one account, folder with its subfolders, or feed. Its pattern can match the title,
 summary, author, text or link, and finding it in one of them is enough. Read Later is never matched.
 
@@ -20,12 +21,18 @@ Each rule acts once, on articles that arrive after the rule was made:
 1. Storing a new article also stores which rules that act match it, in `rule_matches`, in the same
    transaction. Moving the feed or a change by the publisher does not alter that later.
 2. FreshRSS and Miniflux send read and starred state separately, after the articles. It is applied.
-3. The matched articles are marked and starred and their matches cleared, in the transaction of step 2.
+3. The matched articles are marked, starred and saved and their matches cleared, in the transaction of step 2.
    On a server account the changes join the queue of edits, like those made by hand.
 
 If the state cannot be fetched or Rill quits in between, the matches stay for the next refresh. Until
 then, a rule that is removed, switched off or given another pattern, field or limit no longer acts on
 them.
+
+Saving stores only the link, in the same transaction, with the article's title and author. `saved_items.text_wanted`
+says that its page is still to be fetched. `ArrivedPages` does that, as for links from another computer: one at
+a time, only from public addresses, with each attempt written down first. It works while there is a
+connection, which the last refresh or sync shows. Where feeds are not refreshed by themselves and sync is off,
+the first page tried after the start shows it. Rules never change a link that is already saved.
 
 These are not new, so no rule acts on them:
 

@@ -77,6 +77,7 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         if (!error.isEmpty() && !wasOffline) emit toast(QStringLiteral("%1: %2").arg(acc->name, error));
         if (error.startsWith("auth:")) emit authRequired(accountId, acc->name);
     });
+    connect(&m_engine, &SyncEngine::connectionChecked, &m_readLater, &ReadLaterController::setOnline);
     connect(&m_engine, &SyncEngine::actionsDropped, this, [this](qint64 accountId, int count) {
         const auto acc = m_store.account(accountId);
         emit toast(QStringLiteral("%1: %2")
@@ -2312,7 +2313,7 @@ QVariantMap ruleMap(const FilterRule& rule) {
     return {{"id", itemKey(rule.id)}, {"pattern", rule.pattern}, {"regex", rule.regex},
             {"title", rule.title}, {"summary", rule.summary}, {"author", rule.author}, {"text", rule.text},
             {"link", rule.link}, {"enabled", rule.enabled}, {"acts", rule.kind == FilterRule::Kind::Act},
-            {"markRead", rule.markRead}, {"star", rule.star},
+            {"markRead", rule.markRead}, {"star", rule.star}, {"saveLater", rule.saveLater},
             {"scope", rule.feedId ? scopeKey("feed", rule.feedId) : rule.folderId ? scopeKey("folder", rule.folderId)
                       : rule.accountId ? scopeKey("account", rule.accountId) : QString()}};
 }
@@ -2325,7 +2326,8 @@ FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
     rule.pattern = map.value("pattern", rule.pattern).toString();
     for (const auto& [key, field] : {std::pair{"regex", &rule.regex}, {"title", &rule.title}, {"summary", &rule.summary},
                                      {"author", &rule.author}, {"text", &rule.text}, {"link", &rule.link},
-                                     {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star}})
+                                     {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star},
+                                     {"saveLater", &rule.saveLater}})
         *field = map.value(key, *field).toBool();
     if (map.contains("scope")) {
         const auto scope = map.value("scope").toString();

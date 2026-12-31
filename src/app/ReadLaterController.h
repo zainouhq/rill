@@ -37,6 +37,7 @@ public:
         QString notesFile;                              // LocalNotes: attempts and seen notes
         rill::ReadLaterSync::Timing timing;
         ArrivedPages::Timing pages;
+        bool refreshes = true;                          // whether feeds are refreshed by themselves
     };
 
     ReadLaterController(rill::Store& store, AppController& app);
@@ -46,6 +47,8 @@ public:
     void start(const Options& options);
     rill::ReadLaterSync* sync() const { return m_sync.get(); }          // null before start()
     ArrivedPages* pages() const { return m_pages.get(); }
+    // What a refresh of the feeds found out. Pages that wait for their text are fetched while there is a connection.
+    void setOnline(bool online);
 
     QVariantMap status() const { return m_status; }
     QString notice() const { return m_notice; }
@@ -71,7 +74,7 @@ public:
     // An error, empty on success. Dismisses the note on every device, unless it is no longer the one
     // that `key` stands for: what another device wrote meanwhile has not been read.
     Q_INVOKABLE QString dismissNote(const QString& url, const QString& id, const QString& key);
-    // A page another device saved was opened before its text was here: fetches it. pageFinished() follows.
+    // A page a rule or another device saved was opened before its text was here: fetches it. pageFinished() follows.
     Q_INVOKABLE bool fetchPage(const QVariant& articleId);
 
     struct Export { QByteArray json; int items = 0, notes = 0, unreadable = 0; };
@@ -117,7 +120,7 @@ private:
     QTimer m_changed;
     QFuture<Found> m_reading;
     bool m_busy = false, m_readAgain = false;           // until its result is here, not only until it is read
-    bool m_ran = false;                                 // a sync has started since start()
+    bool m_running = false;                             // a sync, whose end tells whether there is a connection
     QByteArray m_shown;                                 // the fingerprint `m_notes` was read at
     quint64 m_request = 0;
 };

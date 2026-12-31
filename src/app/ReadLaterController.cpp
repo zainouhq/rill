@@ -149,8 +149,14 @@ void ReadLaterController::start(const Options& options) {
     connect(m_sync.get(), &ReadLaterSync::statusChanged, this, [this] {
         const auto status = m_sync->status();
         // The websites are asked once a sync has gone through: a computer that is offline waits.
-        if (status.state == State::Syncing) m_ran = true;
-        else m_pages->setActive(m_ran && status.state == State::Idle && !status.failure);
+        if (status.state == State::Syncing) m_running = true;
+        else if (std::exchange(m_running, false)) {
+            using enum SyncError;
+            const auto error = status.failure.error;
+            // A refused password says nothing about the connection.
+            if (status.state != State::Off && error != Cancelled && error != Unauthorized && error != NoCredential)
+                m_pages->setActive(!status.failure);
+        }
         update();
         m_changed.start();
     });
@@ -159,8 +165,14 @@ void ReadLaterController::start(const Options& options) {
     connect(&m_store, &Store::articlesChanged, &m_changed, qOverload<>(&QTimer::start));
     connect(&m_store, &Store::highlightsChanged, &m_changed, qOverload<>(&QTimer::start));
     m_sync->start();
+    // The first sync or refresh tells whether there is a connection. Without either, a page does.
+    if (!options.refreshes && m_sync->status().endpoint.isEmpty()) m_pages->tryConnection();
     update();
     if (!fingerprint().isEmpty()) refresh();            // notes outlive the connection
+}
+
+void ReadLaterController::setOnline(bool online) {
+    if (m_pages) m_pages->setActive(online);
 }
 
 bool ReadLaterController::importing() const { return m_store.publishingImport(); }

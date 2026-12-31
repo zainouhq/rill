@@ -22,8 +22,14 @@
 using namespace rill;
 
 namespace {
+// Takes a library back to version 10: rules do not save to Read Later.
+bool dropRuleSaves(QSqlQuery& q) {
+    return q.exec("ALTER TABLE filter_rules DROP COLUMN save_later") && q.exec("ALTER TABLE saved_items DROP COLUMN text_wanted")
+        && q.exec("UPDATE schema_version SET version=10");
+}
 // Takes a library back to version 9: rules only hide, everywhere, by title and summary.
 bool dropRuleActions(QSqlQuery& q) {
+    if (!dropRuleSaves(q)) return false;
     for (const auto* sql : {"DROP TRIGGER refilter_moved_feed", "DROP TRIGGER refilter_moved_folder", "DROP TABLE refilter_feeds",
                             "DROP TABLE rule_matches", "ALTER TABLE feeds DROP COLUMN backlog_revision",
                             "DROP INDEX pruned_articles_seen", "ALTER TABLE pruned_articles DROP COLUMN gone",
@@ -3752,6 +3758,115 @@ private slots:
         QCOMPARE(run(), 0);
         QVERIFY(!row("a5").isRead && !row("a5").isStarred);
         QVERIFY(!s.hasArrivedArticles(f.acc));
+    }
+    void rulesSaveNewArticlesToReadLater() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("rules.db");
+        const auto wanted = [](const Store& s, std::optional<qint64> id = {}) {
+            std::optional<Store::ArrivedPage> page;
+            const bool read = s.readLaterArrivedPage(page, [](const QString&) { return true; }, id);
+            return read && page ? page->url : QString();
+        };
+        const auto saved = [](const Store& s) {
+            QHash<QString, ArticleRecord> out;
+            for (const auto& a : s.articles({ViewKind::ReadLater})) out.insert(a.url, *s.article(a.id));
+            return out;
+        };
+        qint64 acc = 0;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            acc = f.acc;
+            // Saved by hand, read since, with a text and all a person can add to it.
+            const auto mine = s.saveReadLater(f.readLaterFeed, "https://x/mine", 5);
+            s.setReadLaterContent(mine, "My title", {}, "<p>My text</p>");
+            QVERIFY(s.tagArticle(mine, "keep").ok());
+            HighlightRecord h; h.articleId = mine; h.quote = "text"; h.end = 4; h.note = "note"; h.textHash = "x";
+            QVERIFY(s.addHighlight(h, 5));
+            s.setRead(mine, true);
+            FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.saveLater = true;
+            rule.id = s.saveFilterRule(rule).id;
+            QCOMPARE(s.filterRules(), QList<FilterRule>{rule});
+            FilterRule hide; hide.pattern = "daily";
+            QVERIFY(s.saveFilterRule(hide).error.isEmpty());
+            QVERIFY(s.upsertArticles(f.feedA, {item("old", "Rust backlog", 1)}, 10).ok);
+            QVERIFY(s.upsertArticles(f.feedB, {}, 10).ok);
+            auto section = item("b1", "Rust elsewhere", 2), again = item("a5", "Rust again", 2), none = item("a2", "Rust without an address", 3),
+                 strange = item("a3", "Rust at a strange address", 3), hidden = item("a4", "Daily Rust", 4), kept = item("mine", "Rust kept", 5);
+            section.url = "https://x/page#part"; section.author = "Ada"; again.url = "https://x/page";
+            none.url.clear(); strange.url = "javascript:alert(1)"; kept.url = "https://x/mine#top";
+            QVERIFY(s.upsertArticles(f.feedA, {none, strange, hidden, kept, item("a6", "Garden", 6)}, 20).ok);
+            QVERIFY(s.upsertArticles(f.feedB, {section, again}, 20).ok);
+            QSignalSpy changed(&s, &Store::articlesChanged);
+            const auto done = s.runArrivalRules(f.acc);
+            QVERIFY(done);
+            QCOMPARE(done->saved, 2);                                      // one page is one link, and hiding does not stop it
+            QVERIFY(done->read.isEmpty() && done->starred.isEmpty());
+            QVERIFY(changed.count() > 0);
+            QVERIFY(!s.hasArrivedArticles(f.acc));
+            const auto links = saved(s);
+            QCOMPARE(QSet<QString>(links.keyBegin(), links.keyEnd()), (QSet<QString>{"https://x/mine", "https://x/page", "https://x/a4"}));
+            QCOMPARE(links["https://x/page"].title, "Rust elsewhere");
+            QCOMPARE(links["https://x/page"].author, "Ada");
+            QVERIFY(!links["https://x/page"].isRead && links["https://x/page"].readerHtml.isEmpty());
+            const auto same = links["https://x/mine"];
+            QVERIFY(same.id == mine && same.isRead && same.publishedAt == 5 && same.title == "My title" && same.readerHtml.contains("My text"));
+            QCOMPARE(s.articleTags(mine)->size(), 1);
+            QCOMPARE(s.highlights(mine)->value(0).note, "note");
+            QCOMPARE(wanted(s, mine), QString());
+            QCOMPARE(s.runArrivalRules(f.acc)->saved, 0);                  // once
+            // Deleted by the person: no later refresh brings it back.
+            QVERIFY(s.removeSavedItem(links["https://x/a4"].id));
+            QVERIFY(s.upsertArticles(f.feedA, {hidden, kept}, 30).ok);
+            QCOMPARE(s.runArrivalRules(f.acc)->saved, 0);
+        }
+        // Rill quit before the page was fetched.
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(saved(s).size(), 2);
+        QCOMPARE(wanted(s), "https://x/page");
+        s.setReadLaterContent(saved(s)["https://x/page"].id, {}, {}, "<p>Text</p>");
+        QCOMPARE(wanted(s), QString());
+        // A link that cannot be stored leaves the match for the next refresh, and nothing half done.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec("CREATE TRIGGER reject_save BEFORE INSERT ON saved_items BEGIN SELECT RAISE(ABORT,'stop'); END"));
+        const auto feed = s.feeds(acc).first().id;
+        FilterRule star; star.pattern = "rust"; star.kind = FilterRule::Kind::Act; star.star = true;
+        QVERIFY(s.saveFilterRule(star).error.isEmpty());
+        QVERIFY(s.upsertArticles(feed, {item("a7", "Rust late", 7)}, 40).ok);
+        QVERIFY(!s.runArrivalRules(acc));
+        QVERIFY(s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).isEmpty());
+        QCOMPARE(saved(s).size(), 2);
+        QVERIFY(q.exec("DROP TRIGGER reject_save"));
+        QCOMPARE(s.runArrivalRules(acc)->saved, 1);
+        QCOMPARE(s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).size(), 1);
+        QCOMPARE(wanted(s), "https://x/a7");
+    }
+    void versionTenLibrariesGetRulesThatSave() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v10.db");
+        FilterRule star; star.pattern = "rust"; star.kind = FilterRule::Kind::Act; star.star = true;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            QVERIFY(s.saveReadLater(f.readLaterFeed, "https://x/mine", 5));
+            star.id = s.saveFilterRule(star).id;
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v10"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v10");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(dropRuleSaves(q));
+            Store snapshot; QString error;                                 // what the query commands do
+            QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+            QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 1);
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.schemaVersion(), schema::kVersion);
+        QCOMPARE(s.filterRules(), QList<FilterRule>{star});
+        std::optional<Store::ArrivedPage> page;                            // what was saved by hand stays as it was
+        QVERIFY(s.readLaterArrivedPage(page, [](const QString&) { return true; }) && !page);
     }
     void rulesDecideWhenAnArticleArrives() {
         Store s; QVERIFY(s.open(":memory:"));

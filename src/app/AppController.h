@@ -54,7 +54,7 @@ class AppController : public QObject {
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
     Q_PROPERTY(bool showWelcome READ showWelcome NOTIFY showWelcomeChanged)
     // Rules that hide articles or act on new ones, oldest first: {id, pattern, regex, enabled}, the fields {title,
-    // summary, author, text, link}, {acts, markRead, star} and the scope, a key of ruleScopes().
+    // summary, author, text, link}, {acts, markRead, star, saveLater} and the scope, a key of ruleScopes().
     Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,

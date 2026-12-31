@@ -137,8 +137,8 @@ row's menu, where **Refresh folder** fetches every feed in a folder and its subf
 
 ## Rules
 
-A rule hides articles, or it acts on new ones: it marks them as read, stars them, or both. In
-Settings (`Ctrl+,`) → Rules, choose **Add rule** and set:
+A rule hides articles, or it acts on new ones: it marks them as read, stars them, saves them to Read
+Later, or any of these together. In Settings (`Ctrl+,`) → Rules, choose **Add rule** and set:
 
 - **What to look for:** a word, a phrase or a regular expression. Words and phrases match whole
   words, and case is ignored (a regular expression can start with `(?-i)` to match case).
@@ -163,13 +163,20 @@ like other articles. **Keep read articles** removes only read articles, so hidde
 unread stay. Show them and mark them read to let them go. A rule that marks new articles as read
 does so for hidden ones too.
 
-### Mark new articles as read or star them
+### Act on new articles
 
 A rule that acts changes only articles that arrive after you save it, each of them once. The preview
 shows what matches in your library now, but those articles stay as they are, and removing the rule does
 not undo what it did. The first articles of a feed you add, and the first sync of an account, are not new.
 If several rules match an article, all of them act, and an article that a rule stars is not hidden. On
 a server account the changes are sent to the server like your own.
+
+**Save to Read Later** stores the link at once, under the article's title. Rill then fetches the text of
+the pages one at a time while there is a connection, and goes on after a restart. It tries a page that
+fails again after an hour, a day and a week, and whenever you open the page. A page whose address is in
+your own network stays a link until you open it. A link that is already in Read Later stays as it is,
+with its text, tags, highlights and notes. An article without a web address is skipped. With
+[sync](read-later-sync.md) on, the links reach your other computers.
 
 If such a rule applies to one folder or feed, you can leave the pattern empty. It then acts on
 everything new there.

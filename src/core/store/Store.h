@@ -76,8 +76,9 @@ struct OpmlDocument;
 struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
 
 struct UpsertResult { int inserted = 0; int updated = 0; bool ok = false; };
-// Articles that acting rules changed, for the caller to queue for the server.
-struct RuleActions { QList<qint64> read, starred; };
+// What acting rules did: the articles they changed, for the caller to queue for the server, and how many
+// links are new in Read Later.
+struct RuleActions { QList<qint64> read, starred; int saved = 0; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;
@@ -389,9 +390,9 @@ public:
                                 // conflicting copies are missing from the view
     };
     std::optional<ReadLaterExport> readLaterExport() const;
-    // The most recently saved page that came from another device and has no text yet, among those whose
+    // The most recently saved page that a rule saved or that came from another device and has no text yet, among those whose
     // uid `eligible` accepts. With an article ID, that page alone. False when the library cannot be read.
-    struct ArrivedPage { qint64 id = 0; QString uid, url, title; };
+    struct ArrivedPage { qint64 id = 0; QString uid, url, title; bool byRule = false; };
     bool readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const QString& uid)>& eligible,
                               std::optional<qint64> articleId = {}) const;
     // Dismisses a note readLaterSyncView() lists apart from any saved item (with a deleted item, or
@@ -626,6 +627,9 @@ private:
                               const readlater::Library* before = nullptr);
     bool journalReadLaterChanges();
     std::optional<qint64> readLaterFeed();
+    // Saves the link of an article for a rule. One already saved stays as it is, and one that is no web
+    // address is skipped. False on failure.
+    bool saveForRule(const ArticleRecord& article, int& saved);
     struct FilterState {
         QList<FilterRule> rules;
         ContentFilter hide, act;

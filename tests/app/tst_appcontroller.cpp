@@ -2887,7 +2887,7 @@ private slots:
         Env e;
         const auto feed = e.addFeedWithArticles("https://x/feed", 1);
         FilterRule rule; rule.pattern = "t0"; rule.author = rule.text = rule.link = true; rule.kind = FilterRule::Kind::Act;
-        rule.markRead = rule.star = true; rule.feedId = feed;
+        rule.markRead = rule.star = rule.saveLater = true; rule.feedId = feed;
         rule.id = e.store.saveFilterRule(rule).id;
         QVERIFY(rule.id);
         // What today's dialog sends for an existing rule.
@@ -2901,7 +2901,7 @@ private slots:
         edited["acts"] = false; edited["author"] = false; edited["scope"] = "";
         QVERIFY(e.c.saveHideRule(edited).isEmpty());
         rule.pattern = "t0"; rule.summary = true; rule.author = false; rule.feedId = 0;
-        rule.kind = FilterRule::Kind::Hide; rule.markRead = rule.star = false;
+        rule.kind = FilterRule::Kind::Hide; rule.markRead = rule.star = rule.saveLater = false;
         QCOMPARE(e.store.filterRules(), QList<FilterRule>{rule});
     }
     void ruleScopesListAccountsFoldersAndFeedsInTheirPlaces() {

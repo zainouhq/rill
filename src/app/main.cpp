@@ -368,6 +368,7 @@ int main(int argc, char* argv[]) {
     // Only the window syncs Read Later. Commands leave their changes for it.
     ReadLaterController::Options sync;
     sync.notesFile = cache + "/read-later-sync/" + QFileInfo(ownImages).fileName() + ".json";
+    sync.refreshes = preview || settings.refreshIntervalMinutes() > 0;
     controller.readLater()->start(sync);
     if (parser.isSet(widthOpt)) window->setWidth(parser.value(widthOpt).toInt());
 

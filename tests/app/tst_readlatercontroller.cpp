@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QSqlQuery>
 #include "../core/FakeKeyring.h"
+#include "../core/FakeSource.h"
 #include "../core/FakeWebDav.h"
 #include "../core/ReadLaterPeer.h"
 #include "AppController.h"
@@ -93,8 +94,39 @@ struct Device {
     }
     ~Device() { quit(); }
     bool open() { return peer.open() && launch(); }
+    // What the next refresh of a local feed brings. Offline, the feed does not answer.
+    QList<ParsedItem> news;
+    bool online = true;
+    // A feed with a rule that saves everything new in it.
+    bool followFeed() {
+        const auto local = peer.store.accountByKind("local");
+        FeedRecord f; f.accountId = local ? local->id : 0; f.url = "https://example.org/feed"; f.title = "Feed";
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.saveLater = true;
+        rule.feedId = peer.store.upsertFeed(f);
+        return rule.feedId && peer.store.saveFilterRule(rule).error.isEmpty() && refresh();      // the backlog
+    }
+    void publish(const QString& url, const QString& title) {
+        ParsedItem it; it.guid = it.url = url; it.title = title; it.publishedAt = QDateTime::currentDateTimeUtc();
+        news << it;
+    }
+    bool refresh() {
+        QSignalSpy finished(engine.get(), &SyncEngine::finished);
+        engine->refreshAll(true);
+        return finished.count() || finished.wait();
+    }
     bool launch() {
         engine = std::make_unique<SyncEngine>(peer.store);
+        engine->setSourceFactory([this](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind != "local") return nullptr;
+            auto* source = new FakeSource(parent);
+            for (const auto& feed : peer.store.feeds(account.id)) {
+                FeedFetchResult r;
+                r.feedId = feed.id; r.requestedUrl = feed.url; r.addressRevision = feed.addressRevision;
+                if (online) r.feed.items = news; else r.error = "timeout";
+                source->batch.results << r;
+            }
+            return source;
+        });
         settings = std::make_unique<Settings>(peer.dir.filePath("settings.ini"));
         theme = std::make_unique<ThemeProvider>(peer.dir.path());
         theme->setFontResolver([](const QString&) { return "T"; });
@@ -684,6 +716,119 @@ private slots:
         QVERIFY(b.later().fetchPage(b.peer.article(second)));
         while (!b.extractor.held.isEmpty()) b.extractor.succeed();
         QTRY_COMPARE(cache.imageCount(), 1);
+    }
+
+    // ---- pages that a rule saved -------------------------------------------------------------------
+
+    void pagesARuleSavedGetTheirTextOneAfterTheOther() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        for (int i = 1; i <= 4; ++i) a.publish(page(i), QStringLiteral("Title %1").arg(i));
+        a.publish(page(5), "");
+        QVERIFY(a.refresh());
+        QCOMPARE(a.peer.store.articles({ViewKind::ReadLater}).size(), 5);     // before any website is asked
+        QVERIFY(a.extractor.asked.isEmpty());
+        for (int left = 5; left > 0; --left) {
+            QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+            QCOMPARE(a.extractor.byThePerson, 0);                             // a feed names them: public addresses only
+            if (left == 5) {
+                // One the person opens does not wait for the others.
+                const auto id = a.peer.article(a.extractor.held.first().url == page(1) ? page(2) : page(1));
+                QVERIFY(a.later().fetchPage(id));
+                QCOMPARE(a.extractor.held.size(), 2);
+                QCOMPARE(a.extractor.byThePerson, 1);
+                a.extractor.held.swapItemsAt(0, 1);
+                a.extractor.succeed();
+                QVERIFY(a.app->hasReaderHtml(id));
+                a.extractor.byThePerson = 0;
+                --left;
+            }
+            a.extractor.succeed();
+        }
+        QTest::qWait(50);                                                     // nothing more is meant to happen
+        QCOMPARE(a.extractor.asked.size(), 5);
+        for (int i = 1; i <= 5; ++i) QVERIFY(a.text(page(i)).contains("TEXT-OF " + page(i)));
+        QCOMPARE(a.peer.store.article(a.peer.article(page(3)))->title, QStringLiteral("Title 3"));
+        QCOMPARE(a.peer.store.article(a.peer.article(page(5)))->title, QStringLiteral("The website's title"));
+    }
+
+    void aPageARuleSavedWaitsForAConnectionAndForTheNextStart() {
+        Device a;
+        qint64 clock = 1'000'000;
+        const auto tick = [&] { a.later().pages()->setClock([&clock] { return clock; }); };
+        QVERIFY(a.open() && a.followFeed());
+        for (int i = 1; i <= 3; ++i) a.publish(page(i), "T");
+        QVERIFY(a.refresh());
+        a.quit();                                                             // right after the refresh
+        QCOMPARE(a.peer.store.articles({ViewKind::ReadLater}).size(), 3);
+        QVERIFY(a.launch());
+        tick();
+        a.online = false;
+        QVERIFY(a.refresh());
+        QTest::qWait(50);
+        QVERIFY(a.extractor.asked.isEmpty());                                 // no attempt is wasted
+        a.online = true;
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        const auto dead = a.extractor.held.first().url;
+        a.extractor.fail();
+        for (int i = 0; i < 2; ++i) {                                         // the others get their turn
+            QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+            a.extractor.succeed();
+        }
+        QVERIFY(a.refresh());
+        QTest::qWait(50);
+        QCOMPARE(a.extractor.asked.size(), 3);
+        QVERIFY(a.peer.article(dead) && a.text(dead).isEmpty());              // still there as a link
+        clock += a.options.pages.retryS.first();
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.succeed();
+        QVERIFY(!a.text(dead).isEmpty());
+    }
+
+    // With automatic refresh off nothing else tells whether there is a connection.
+    void withoutRefreshesTheFirstPageTellsWhetherThereIsAConnection() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        for (int i = 1; i <= 3; ++i) a.publish(page(i), "T");
+        QVERIFY(a.refresh());
+        a.options.refreshes = false;
+        a.quit();
+        QVERIFY(a.launch());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.fail();
+        QTest::qWait(50);
+        QCOMPARE(a.extractor.asked.size(), 1);                                // the others keep their attempts
+        a.quit();
+        QVERIFY(a.launch());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.succeed();
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.succeed();
+        QTest::qWait(50);
+        QCOMPARE(a.extractor.asked.size(), 3);                                // the failed one waits its hour
+    }
+
+    void whatARuleSavedReachesTheOtherDevice() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.followFeed());
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.succeed();
+        QVERIFY(converge(a, b));
+        QCOMPARE(b.peer.store.article(b.peer.article(kOne))->title, QStringLiteral("One"));
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        b.extractor.succeed();
+        QVERIFY(!a.text(kOne).isEmpty() && !b.text(kOne).isEmpty());
+        // Deleted there, it stays deleted here, although the feed still lists it.
+        QVERIFY(b.peer.remove(kOne) && converge(b, a));
+        QVERIFY(a.refresh());
+        QCOMPARE(a.peer.article(kOne), 0);
     }
 
     void aDeletedPageOrOneSavedHereIsLeftAlone() {

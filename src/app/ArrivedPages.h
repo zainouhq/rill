@@ -19,7 +19,7 @@ private:
     QJsonObject m_data;
 };
 
-// Gets the text of Read Later pages that another device saved: sync carries links, not pages. One at a
+// Gets the text of Read Later pages that a rule or another device saved: both store only the link. One at a
 // time with a pause between them, the latest first, so a large first sync neither floods the websites
 // nor holds up a page the person opens. Which pages wait is read from the library each time, so
 // quitting loses nothing. An attempt is written down before it starts: a page that fails, or that
@@ -38,8 +38,11 @@ public:
     ArrivedPages(rill::Store& store, LocalNotes& notes, Fetch fetch, const Timing& timing, QObject* parent = nullptr);
     ~ArrivedPages() override;                           // a page under way does not count as tried
 
-    // Whether pages are fetched by themselves: while the location answers, so not when this computer is offline. Turning it on starts a look.
+    // Whether pages are fetched by themselves: not while this computer is offline, which would use up their
+    // attempts. Turning it on starts a look.
     void setActive(bool active);
+    // For when nothing else will tell whether there is a connection: goes on for as long as pages arrive.
+    void tryConnection();
     // A page someone opened is fetched at once, whatever happened before. False when it has its text, was
     // saved here or is not a saved page; otherwise finished() follows.
     bool fetchNow(qint64 articleId);
@@ -63,6 +66,7 @@ private:
     std::function<qint64()> m_clock;
     QTimer m_next;
     bool m_active = false;
+    bool m_untested = false;                            // active, but the first failure ends it
     std::optional<QString> m_running;                   // the uid fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt
     QSet<QString> m_opened;                             // uids fetched because they were opened

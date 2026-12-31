@@ -21,7 +21,7 @@ struct FilterRule {
     bool author = false, text = false, link = false;
     bool enabled = true;
     Kind kind = Kind::Hide;
-    bool markRead = false, star = false;    // what an acting rule does
+    bool markRead = false, star = false, saveLater = false;     // what an acting rule does
     // The account, folder with its subfolders, or feed the rule is limited to. At most one is set.
     qint64 accountId = 0, folderId = 0, feedId = 0;
     bool limited() const { return accountId || folderId || feedId; }

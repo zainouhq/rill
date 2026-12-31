@@ -59,7 +59,14 @@ void ArrivedPages::setAttempt(const QString& uid, const std::optional<Attempt>& 
 
 void ArrivedPages::setActive(bool active) {
     m_active = active;
+    m_untested = false;
     if (active && !m_next.isActive()) m_next.start(0);
+}
+
+void ArrivedPages::tryConnection() {
+    if (m_active) return;
+    setActive(true);
+    m_untested = true;
 }
 
 void ArrivedPages::look() {
@@ -82,7 +89,8 @@ void ArrivedPages::look() {
 
 void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) {
     m_running.reset();
-    if (outcome.ok) setAttempt(page.uid, std::nullopt);
+    if (outcome.ok) { setAttempt(page.uid, std::nullopt); m_untested = false; }
+    else if (m_untested) m_active = m_untested = false;
     m_next.start(m_timing.pauseMs);
     // Someone who opened it meanwhile waits for the request made for them.
     if (!m_opened.contains(page.uid)) emit finished(page.id, outcome.ok ? QString() : outcome.error);

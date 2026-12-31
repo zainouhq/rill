@@ -344,6 +344,8 @@ void SyncEngine::runNext() {
     if (m_jobs.isEmpty()) {
         setSyncing(false);
         maybePrune();
+        const bool asked = std::exchange(m_asked, false), answered = std::exchange(m_answered, false);
+        if (asked) emit connectionChecked(answered);
         emit finished();
         return;
     }
@@ -382,6 +384,7 @@ void SyncEngine::runAccount(const Job& job) {
     // belongs to a job that ended some other way: never let it take this job's outcome.
     if (const auto stale = std::exchange(m_jobDone, job.done)) stale(QStringLiteral("Refresh ended without a result"));
     const AccountRecord account = *accountOpt;
+    if (account.kind != "local") m_asked = true;
     // Keep the last complete snapshot until the new server flags commit.
     if (account.kind == "miniflux") m_pruneAccounts.remove(account.id);
     const qint64 now = m_now();
@@ -420,6 +423,9 @@ void SyncEngine::runAccount(const Job& job) {
             const qint64 fetchStartedAt = m_now();
             source->fetchItems(due, cursor, [this, source, account, fetchStartedAt](Result<ItemBatch> batch) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
+                // A server answered. For local feeds the batch says so of each website.
+                if (account.kind != "local") m_answered = true;
+                for (const auto& r : std::as_const(batch.value.results)) { m_asked = true; m_answered |= r.error.isEmpty(); }
                 if (!applyBatch(account, batch.value, source->capabilities().accountWideArticleIds)) {
                     finishAccount(source, account, "Cannot save articles");
                     return;
@@ -473,6 +479,7 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
     source->fetchItems(subs.feeds, cursor,
         [this, source, account, subs, startedAt = cursor.startedAt](Result<ItemBatch> items) {
         if (!items.ok) return finishAccount(source, account, items.error);
+        m_answered = true;
         source->fetchStateIds([this, source, account, subs, startedAt, batch = std::move(items.value)](Result<StateSnapshot> state) {
             if (!state.ok) return finishAccount(source, account, state.error);
             if (!state.value.available || state.value.byFeed || !source->capabilities().accountWideArticleIds
