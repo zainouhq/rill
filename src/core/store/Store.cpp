@@ -2305,8 +2305,10 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
     if (!beginBulk(true)) return 0;
     qint64 id = 0;
     QSqlQuery find(m_db);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?) ORDER BY guid = ? DESC LIMIT 1");
-    find.addBindValue(feedId); find.addBindValue(url); find.addBindValue(exact); find.addBindValue(exact);
+    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?) ORDER BY guid = ? DESC, guid = ? DESC LIMIT 1");
+    find.addBindValue(feedId); find.addBindValue(url); find.addBindValue(exact);
+    find.addBindValue(QUrl(url).toString(QUrl::RemoveUserInfo));   // as a rule saves it
+    find.addBindValue(exact); find.addBindValue(url);
     if (!exec(find, "saveReadLater/find")) return endBulk(false), 0;
     if (find.next()) {
         id = find.value(0).toLongLong();
@@ -2333,6 +2335,13 @@ bool Store::saveForRule(const ArticleRecord& article, int& saved) {
     if (!isWebUrl(QUrl(article.url))) return true;
     auto target = readLaterUrl(article.url);
     target.setUserInfo({});                             // a relative link has the feed's own login, which must not sync
+    // Nor must the feed's whole address, which a link such as "#entry" stands for. It has no page to save.
+    if (const auto source = this->feed(article.feedId)) {
+        auto own = QUrl(source->url);
+        own.setUserInfo({});
+        if (subscriptionHash(target) == subscriptionHash(own)
+            || (!source->resolvedUrlHash.isEmpty() && subscriptionHash(QUrl(article.url)) == source->resolvedUrlHash)) return true;
+    }
     const auto url = target.toString();
     const auto feed = readLaterFeed();
     if (!feed) return false;
@@ -3387,7 +3396,7 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
     q.setForwardOnly(true);
     // A rule switched off since then does nothing.
     q.prepare("SELECT n.article_id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled), "
-              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
+              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
               "CROSS JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY n.article_id ORDER BY n.article_id");
     q.addBindValue(accountId);
     if (!exec(q, "runArrivalRules")) return fail();
@@ -3403,6 +3412,7 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
         if (q.value(4).toBool()) {
             ArticleRecord link;
             link.url = q.value(5).toString(); link.title = q.value(6).toString(); link.author = q.value(7).toString();
+            link.feedId = q.value(8).toLongLong();
             links << link;
         }
     }

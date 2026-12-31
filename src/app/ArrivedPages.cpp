@@ -69,7 +69,7 @@ void ArrivedPages::setOnline(bool online) {
     m_online = online;
     if (!online) return;
     m_silent = 0;
-    m_again = !m_quiet.isEmpty();
+    m_again = m_quiet;
     if (m_started) lookIn(0);
 }
 
@@ -87,7 +87,7 @@ void ArrivedPages::look() {
     QSet<QString> uncounted;                            // that could be asked for now
     std::optional<Store::ArrivedPage> page;
     const auto eligible = [&](const Store::ArrivedPage& candidate) {
-        if (m_opened.contains(candidate.uid) || (!candidate.byRule && !m_others)) return false;
+        if (m_opened.contains(candidate.id) || (!candidate.byRule && !m_others)) return false;
         const auto before = attempt(candidate);
         if (before && before->count > m_timing.retryS.size()) return false;
         const bool due = !before || before->next <= now;
@@ -105,8 +105,12 @@ void ArrivedPages::look() {
         if (!m_store.readLaterArrivedPage(page, eligible)) return;
     }
     if (!page) {
-        m_quiet.clear();                                // all had their turn
-        if (std::exchange(m_again, false)) return look();
+        // All had their turn.
+        if (!m_again.isEmpty()) {
+            m_quiet.subtract(std::exchange(m_again, {}));
+            return look();
+        }
+        m_quiet.clear();
         if (later) m_next.start(int(wait));
         return;
     }
@@ -126,23 +130,29 @@ void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) 
     }
     m_online = outcome.answered;
     m_silent = m_online ? 0 : m_silent + 1;
-    if (!m_online) m_quiet.insert(QUrl(page.url).host());
+    if (!m_online) {
+        m_quiet.insert(QUrl(page.url).host());
+        m_again.remove(QUrl(page.url).host());
+    }
     const bool rest = m_silent && m_silent % 3 == 0;
-    if (m_online || rest) m_again = !m_quiet.isEmpty();
+    if (m_online || rest) m_again = m_quiet;
     m_next.start(rest ? m_timing.restMs : m_timing.pauseMs);
-    // Someone who opened it meanwhile waits for the request made for them.
-    if (!m_opened.contains(page.uid)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
+    // Someone who opened it meanwhile waits for the request made for them, or has read what it brought.
+    if (!std::exchange(m_shown, false) && !m_opened.contains(page.id)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
 }
 
 bool ArrivedPages::fetchNow(qint64 articleId) {
     std::optional<Store::ArrivedPage> page;
     if (!m_store.readLaterArrivedPage(page, [](const auto&) { return true; }, articleId) || !page) return false;
-    if (m_opened.contains(page->uid)) return true;
-    m_opened.insert(page->uid);
+    if (m_opened.contains(page->id)) return true;
+    m_opened.insert(page->id);
     m_fetch(*page, true, [self = QPointer(this), page = *page](const Outcome& outcome) {
         if (!self) return;
-        self->m_opened.remove(page.uid);
-        if (outcome.ok) self->setAttempt(page, std::nullopt);
+        self->m_opened.remove(page.id);
+        if (outcome.ok) {
+            self->setAttempt(page, std::nullopt);
+            if (self->m_running && self->m_running->id == page.id) self->m_shown = true;
+        }
         self->lookIn(self->m_timing.restMs);            // it may have been left out while it was open
         emit self->finished(page.id, outcome.ok ? QString() : outcome.error);
     });

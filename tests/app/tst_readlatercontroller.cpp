@@ -968,6 +968,78 @@ private slots:
         QCOMPARE(finished.first().at(1).toString(), QString());
     }
 
+    // What the person's own request brought is on the screen: the other one must not load the page anew.
+    void aTextIsAnnouncedOnce() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        QSignalSpy finished(&a.later(), &ReadLaterController::pageFinished);
+        QVERIFY(a.later().fetchPage(a.peer.article(kOne)));
+        a.extractor.held.swapItemsAt(0, 1);
+        a.extractor.succeed();
+        QCOMPARE(finished.count(), 1);
+        a.extractor.succeed();
+        QCOMPARE(finished.count(), 1);
+        // The next one says so again.
+        a.publish(kTwo, "Two");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.succeed();
+        QCOMPARE(finished.count(), 2);
+    }
+
+    // Deleted while it was opened and saved again by a rule: with sync it keeps its uid.
+    void aLinkSavedAgainHasItsOwnRequest() {
+        FakeWebDav server;
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        QCOMPARE(a.connectTo(server), QString());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.fail();
+        const auto before = a.peer.article(kOne);
+        const auto uid = a.peer.store.savedItemUid(before);
+        QVERIFY(a.later().fetchPage(before));
+        QVERIFY(a.peer.store.removeSavedItem(before));
+        auto again = a.news.first();
+        again.guid = "again";
+        a.news << again;
+        QVERIFY(a.refresh());
+        const auto after = a.peer.article(kOne);
+        QVERIFY(after > 0 && after != before);
+        QCOMPARE(a.peer.store.savedItemUid(after), uid);
+        QSignalSpy finished(&a.later(), &ReadLaterController::pageFinished);
+        QVERIFY(a.later().fetchPage(after));
+        while (!a.extractor.held.isEmpty()) a.extractor.succeed();
+        QVERIFY(a.app->hasReaderHtml(after));
+        QVERIFY(std::any_of(finished.cbegin(), finished.cend(), [&](const auto& f) { return f.at(0).toLongLong() == after && f.at(1).toString().isEmpty(); }));
+    }
+
+    // Two websites that never answer: neither is asked twice without a rest between.
+    void silentWebsitesRestBetweenTheirTurns() {
+        Device a;
+        a.options.pages.restMs = 400;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(site(1), "T");
+        a.publish(site(2), "T");
+        QVERIFY(a.refresh());
+        QVERIFY(a.launchAgain());                                            // no refresh from here on
+        QHash<QString, qint64> last;
+        QElapsedTimer clock;
+        clock.start();
+        for (int i = 0; i < 9; ++i) {
+            QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 10'000);
+            const auto url = a.extractor.held.first().url;
+            if (last.contains(url)) QVERIFY2(clock.elapsed() - last[url] >= 350, qPrintable(QString::number(clock.elapsed() - last[url])));
+            last[url] = clock.elapsed();
+            a.extractor.fail(false);
+        }
+        QCOMPARE(last.size(), 2);
+    }
+
     // A video without a description is no text, but it has a title.
     void aPageWithoutATextStillNamesItsLink() {
         Device a;

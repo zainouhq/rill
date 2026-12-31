@@ -75,9 +75,10 @@ private:
     bool m_online = false;                              // something answered, and no page has failed to since
     int m_silent = 0;                                   // pages in a row without an answer
     QSet<QString> m_quiet;                              // websites that did not answer, until all others had their turn
-    bool m_again = false;                               // then ask them at once: there was an answer or a rest since
+    QSet<QString> m_again;                              // those to ask again at once then: there was an answer or a rest since
     QSet<QString> m_uncounted;                          // uids whose attempt did not count, until all others had one
     std::optional<rill::Store::ArrivedPage> m_running;  // the page fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt
-    QSet<QString> m_opened;                             // uids fetched because they were opened
+    bool m_shown = false;                               // someone opened the running page and has its text by now
+    QSet<qint64> m_opened;                              // articles fetched because they were opened
 };

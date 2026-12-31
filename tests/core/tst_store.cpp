@@ -1,4 +1,5 @@
 #include "../AccountFixture.h"
+#include "Url.h"
 #include <QJsonObject>
 #include <QtTest>
 #include <thread>
@@ -3758,6 +3759,35 @@ private slots:
         QCOMPARE(run(), 0);
         QVERIFY(!row("a5").isRead && !row("a5").isStarred);
         QVERIFY(!s.hasArrivedArticles(f.acc));
+    }
+    // The address of a private feed may be its key. A link such as "#entry" is that address.
+    void aRuleNeverSavesTheFeedsOwnAddress() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.saveLater = true;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        auto feed = *s.feed(f.feedA);
+        feed.url = "https://reader:secret@feed.example/foo?token=secret";
+        feed.resolvedUrlHash = subscriptionHash(QUrl("https://cdn.example/foo?token=secret"));
+        QVERIFY(s.saveValidatedFeed(feed, {}, 10));
+        auto own = item("1", "Rust 1", 1), bare = item("2", "Rust 2", 2), route = item("3", "Rust 3", 3), moved = item("4", "Rust 4", 4),
+             page = item("5", "Rust 5", 5);
+        own.url = "https://reader:secret@feed.example/foo?token=secret#entry"; bare.url = "https://feed.example/foo?token=secret";
+        route.url = "https://feed.example/foo?token=secret#!/entry"; moved.url = "https://cdn.example/foo?token=secret#entry";
+        page.url = "https://reader:secret@feed.example/foo?page=5";
+        QVERIFY(s.upsertArticles(f.feedA, {own, bare, route, moved, page}, 20).ok);
+        const auto done = s.runArrivalRules(f.acc);
+        QVERIFY(done);
+        QStringList links;
+        for (const auto& a : s.articles({ViewKind::Feed, f.readLaterFeed})) links << a.url;
+        QVERIFY2(links.contains("https://feed.example/foo?page=5") && links.filter("secret").isEmpty(), qPrintable(links.join(' ')));
+        QCOMPARE(done->saved, 1);
+        // Saved by hand as well, with the login: the same link, not a second one.
+        const auto mine = s.saveReadLater(f.readLaterFeed, page.url, 30, page.url);
+        QCOMPARE(s.article(mine)->url, "https://feed.example/foo?page=5");
+        QCOMPARE(s.articles({ViewKind::Feed, f.readLaterFeed}).size(), links.size());
+        const auto other = s.saveReadLater(f.readLaterFeed, "https://me:pw@x/new", 31, "https://me:pw@x/new");
+        QCOMPARE(s.article(other)->url, "https://me:pw@x/new");
     }
     void rulesSaveNewArticlesToReadLater() {
         QTemporaryDir dir;
