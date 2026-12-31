@@ -74,7 +74,8 @@ void ArrivedPages::setOnline(bool online) {
 }
 
 void ArrivedPages::wake() {
-    if (m_started && !m_next.isActive()) lookIn(0);
+    const bool resting = m_next.isActive() && m_silent && m_silent % 3 == 0;
+    if (m_started && !resting) lookIn(0);
 }
 
 void ArrivedPages::endRests() {

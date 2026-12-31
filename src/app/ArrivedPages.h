@@ -48,7 +48,7 @@ public:
     void start();                                       // pages are fetched by themselves from now on
     // What a sync or a refresh found out about the connection. With one, a rest ends.
     void setOnline(bool online);
-    // A rule may have saved a link. A rest that is planned goes on.
+    // A rule may have saved a link. A rest after pages without an answer goes on.
     void wake();
     // Whether to fetch the pages of other devices as well: only while sync works.
     void setOthers(bool others) { m_others = others; }

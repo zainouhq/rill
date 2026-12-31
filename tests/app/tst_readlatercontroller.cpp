@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QSqlQuery>
 #include "../core/FakeKeyring.h"
+#include "../core/FakeHttpServer.h"
 #include "../core/FakeSource.h"
 #include "../core/FakeWebDav.h"
 #include "../core/ReadLaterPeer.h"
@@ -995,6 +996,36 @@ private slots:
         a.engine->refreshAll(true);
         QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 5000);
         QCOMPARE(checked.count(), 0);
+        QVERIFY(a.launchAgain());
+        // Nor for the next attempt at another page.
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 2, 5000);         // the first is of the app that quit
+        a.extractor.held.removeFirst();
+        a.extractor.fail();
+        QTest::qWait(50);
+        ParsedItem it; it.guid = it.url = kTwo; it.title = "Two"; it.publishedAt = QDateTime::currentDateTimeUtc();
+        const auto local = a.peer.store.accountByKind("local")->id;
+        QVERIFY(a.peer.store.upsertArticles(a.peer.store.feeds(local).first().id, {it}, QDateTime::currentSecsSinceEpoch()).ok);
+        QVERIFY(a.peer.store.runArrivalRules(local));
+        emit a.engine->accountFinished(local, {});
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 5000);
+        QCOMPARE(a.extractor.held.first().url, kTwo);
+    }
+
+    // Subscribing lets the rules act on what an earlier refresh had brought.
+    void subscribingFetchesWhatTheRulesSaved() {
+        FakeHttpServer web;
+        web.routeStatic("/new", 200, "<rss><channel><title>New</title><item><title>First</title><guid>1</guid></item></channel></rss>");
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        QVERIFY(a.launchAgain());
+        QTest::qWait(50);                                                    // nothing to fetch yet
+        ParsedItem it; it.guid = it.url = kOne; it.title = "One"; it.publishedAt = QDateTime::currentDateTimeUtc();
+        QVERIFY(a.peer.store.upsertArticles(a.peer.store.feeds(a.peer.store.accountByKind("local")->id).first().id, {it}, QDateTime::currentSecsSinceEpoch()).ok);
+        QSignalSpy added(a.app.get(), &AppController::feedSubscribed);
+        a.app->addFeed(web.baseUrl() + "/new");
+        QTRY_COMPARE(added.size(), 1);
+        QVERIFY(a.peer.article(kOne) > 0);
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 5000);
     }
 
     // Rill quit before the rule acted. The next refresh fails, but the rule acts and the website is there.

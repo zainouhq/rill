@@ -911,6 +911,7 @@ void AppController::commitSubscription(qint64 accountId, const FeedCandidate& ca
         done(Result<qint64>::failure("Could not save this subscription"));
         return;
     }
+    m_readLater.setOnline(true);                        // rules may also have acted on what waited for them
     done(Result<qint64>::success(existing().value_or(0)));
 }
 
