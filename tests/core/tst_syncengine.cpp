@@ -1654,8 +1654,10 @@ private slots:
             serverError = refusal;
             QCOMPARE(online(), QVariant(true));
         }
-        serverError = "keyring: locked";                                   // nothing was asked
-        QCOMPARE(online(), QVariant(false));
+        for (const char* own : {"keyring: locked", "Cannot acquire action queue lock"}) {   // nothing was asked
+            serverError = own;
+            QCOMPARE(online(), QVariant(false));
+        }
     }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;

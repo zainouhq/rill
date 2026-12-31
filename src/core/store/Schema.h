@@ -358,7 +358,8 @@ UPDATE schema_version SET version = 10;
 )SQL";
 
 // Rules that save new articles to Read Later (RILL-122).
-// saved_items.text_wanted: a rule stored the link, so nobody has asked its website for the text yet.
+// saved_items.text_wanted: a rule stored the link. It has its article's title, and its page is fetched while there is
+// no text. The flag stays for good.
 inline constexpr char kUpgradeToV11[] = R"SQL(
 ALTER TABLE filter_rules ADD COLUMN save_later INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE saved_items ADD COLUMN text_wanted INTEGER NOT NULL DEFAULT 0;

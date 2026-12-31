@@ -910,6 +910,46 @@ private slots:
         QCOMPARE(a.attempts(dead), 1);
     }
 
+    // The same with other silent websites beside it: every page gets its turn before any is asked for again.
+    void silentWebsitesDoNotHideAPageThatAnswers() {
+        Device a;
+        a.options.pages.restMs = 50;
+        QVERIFY(a.open() && a.followFeed());
+        for (int i = 1; i <= 3; ++i) a.publish(page(i), "T");
+        a.publish(site(1), "T");
+        a.publish(site(2), "T");
+        QVERIFY(a.refresh());
+        QVERIFY(a.launchAgain());                                            // no refresh from here on
+        QStringList silent;                                                  // the website's first two
+        const auto answers = [&](const QString& url) {
+            if (!url.contains("example.org")) return false;
+            if (silent.size() < 2 && !silent.contains(url)) silent << url;
+            return !silent.contains(url);
+        };
+        for (int asked = 0; asked < 12; ++asked) {
+            QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 10'000);
+            if (answers(a.extractor.held.first().url)) { a.extractor.succeed(); return; }
+            a.extractor.fail(false);
+        }
+        QFAIL("the third page was never asked for");
+    }
+
+    // The text that the background request brought is shown, although the person's own request fails.
+    void aFailureDoesNotHideATextThatArrivedMeanwhile() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        QSignalSpy finished(&a.later(), &ReadLaterController::pageFinished);
+        QVERIFY(a.later().fetchPage(a.peer.article(kOne)));
+        a.extractor.succeed();
+        QVERIFY(!a.text(kOne).isEmpty());
+        a.extractor.fail();
+        QCOMPARE(finished.count(), 1);
+        QCOMPARE(finished.first().at(1).toString(), QString());
+    }
+
     // Attempts belong to the article they were made for, not to another one that has its uid by now. Earlier
     // versions wrote no article down, and never tried a page that a rule saved.
     void attemptsOfAnotherArticleDoNotCount_data() {

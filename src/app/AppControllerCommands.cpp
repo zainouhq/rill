@@ -110,13 +110,14 @@ void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened
     if (!m_extractor || !isWebUrl(QUrl(page.url))) return done({false, QStringLiteral("reader unavailable")});
     auto extracted = [self = QPointer(this), page, opened, done = std::move(done)](ExtractResult r) {
         if (!self) return;
-        if (!r.ok) return done({false, r.error, r.answered});
+        // The other request for this page, by itself or by a person, may have stored the text meanwhile.
+        if (!r.ok && !self->hasReaderHtml(page.id)) return done({false, r.error, r.answered});
         auto save = [self, page, opened, done, r = std::move(r)] {
             if (!self) return;
             const auto article = self->m_store.article(page.id);
             if (!article || !article->readerHtml.isEmpty()) {       // deleted, or it has its text by now
                 if (article && opened) self->cacheSavedPage(page.id);
-                return done({true, {}, true});
+                return done({true, {}, r.answered});
             }
             const auto images = opened ? self->savedPageImages(page.id) : QSet<QString>();
             // A link of another device keeps its title, whatever the website calls the page.

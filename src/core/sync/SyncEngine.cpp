@@ -2,6 +2,7 @@
 #include "Log.h"
 #include "Url.h"
 #include <QDateTime>
+#include <QRegularExpression>
 #include <algorithm>
 #include <chrono>
 #include <limits>
@@ -517,9 +518,9 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
     // A delayed failure must not park a newly authenticated account or
     // overwrite its checkpoint. Reserve the writer before testing freshness.
     QString report = error;
-    // Other failures of a server account come from an answer (see Source.h).
-    if (account.kind != "local" && !error.startsWith("keyring:") && (!error.startsWith("network:") || error.startsWith("network: http ")))
-        m_answered = true;
+    // Which failures come from an answer of the server (see Source.h). The others may be this computer's own.
+    static const QRegularExpression answer(QStringLiteral("^(auth:|http |network: http |bad response:)"));
+    if (account.kind != "local" && (error.isEmpty() || answer.match(error).hasMatch())) m_answered = true;
     if (error.isEmpty()) {
         if (m_store.account(account.id) && !m_store.setAccountSyncResult(account.id, syncedAt, {}))
             report = QStringLiteral("Cannot save sync checkpoint");

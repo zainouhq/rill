@@ -99,7 +99,7 @@ void ArrivedPages::look() {
         return false;
     };
     if (!m_store.readLaterArrivedPage(page, eligible)) return;
-    if (!page && uncounted) {
+    if (!page && uncounted && m_quiet.isEmpty()) {
         m_uncounted.clear();
         if (!m_store.readLaterArrivedPage(page, eligible)) return;
     }

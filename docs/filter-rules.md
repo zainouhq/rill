@@ -30,7 +30,7 @@ them.
 
 Saving stores only the link, in the same transaction, with the article's title and author. An article without a
 title gets the one its page has. `saved_items.text_wanted`
-says that its page is still to be fetched. `ArrivedPages` does that, as for links from another computer: one at
+marks the link for good: its title stays, and while it has no text its page is to be fetched. `ArrivedPages` does that, as for links from another computer: one at
 a time, only from public addresses, with each attempt written down first. A website
 that does not answer may be gone, or the computer is offline. So such an attempt counts only when something
 has answered since the last one: a refresh, a sync or another page. After three pages in a row without an
