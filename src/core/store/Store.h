@@ -639,7 +639,8 @@ private:
     // Recompute the flag of every article, or of these feeds' articles, inside the caller's transaction.
     QString applyFilterRules(bool enforceBudget, const QList<qint64>& feeds = {});
     bool refilterMovedFeeds();
-    bool noteArrival(qint64 articleId, const QList<qint64>& rules);
+    // `item` is the entry of a local feed, whose identifier may be repeated.
+    bool noteArrival(qint64 articleId, const QList<qint64>& rules, const ParsedItem& item = {});
     qint64 writeRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount, bool preserveMissingUrl);
     bool writeFolderMove(qint64 id, std::optional<qint64> parentId, const QString& newTitle);
     qint64 writeSubscription(const FeedRecord& f);

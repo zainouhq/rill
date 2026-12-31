@@ -314,7 +314,7 @@ UPDATE schema_version SET version = 9;
 // brings after that. For a local feed it is then the address_revision they came from. For a server's
 // feed only the sign counts: -1 while the sync that brought them is not complete.
 // pruned_articles.gone: the feed no longer carries the article, so it may be stored again if it
-// returns, but it is still not new.
+// returns, but it is still not new. published_at tells apart entries that share an identifier.
 // rule_matches: the acting rules that matched an article when it arrived, until they have acted.
 // refilter_feeds: feeds that moved while a rule was limited to a folder, so their articles may have to
 // be hidden or shown. Moving a folder moves every feed below it; naming the whole account is enough.
@@ -336,6 +336,7 @@ UPDATE feeds SET backlog_revision = address_revision WHERE EXISTS (
     OR EXISTS (SELECT 1 FROM articles a WHERE a.feed_id = feeds.id)
     OR EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = feeds.id));
 ALTER TABLE pruned_articles ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE pruned_articles ADD COLUMN published_at INTEGER;
 CREATE INDEX pruned_articles_seen ON pruned_articles(feed_id, seen_at) WHERE gone = 0;
 CREATE TABLE rule_matches (
   article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,

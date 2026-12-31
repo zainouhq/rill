@@ -35,6 +35,8 @@ These are not new, so no rule acts on them:
   every day. `pruned_articles` remembers them until the feed is removed; `gone` marks those that the
   feed itself has dropped, which may be stored again.
 - what a feed had before it moved to another address, when an article shows that it is the same publisher
+- an entry known under another key, when a feed gives several entries the same identifier. Rill then also
+  compares their dates and links, so an entry without a date can be taken for new.
 
 ## Text and time limits
 

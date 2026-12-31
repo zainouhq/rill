@@ -27,6 +27,7 @@ bool dropRuleActions(QSqlQuery& q) {
     for (const auto* sql : {"DROP TRIGGER refilter_moved_feed", "DROP TRIGGER refilter_moved_folder", "DROP TABLE refilter_feeds",
                             "DROP TABLE rule_matches", "ALTER TABLE feeds DROP COLUMN backlog_revision",
                             "DROP INDEX pruned_articles_seen", "ALTER TABLE pruned_articles DROP COLUMN gone",
+                            "ALTER TABLE pruned_articles DROP COLUMN published_at",
                             "CREATE TABLE old_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, "
                             "is_regex INTEGER NOT NULL DEFAULT 0, match_title INTEGER NOT NULL DEFAULT 1, "
                             "match_summary INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1)",
@@ -3857,7 +3858,17 @@ private slots:
         QVERIFY(s.upsertArticles(f.feedA, {item("a2", "Two", 2), item("a1", "One", 1)}, 30).ok);
         QCOMPARE(starred(), 0);
         QCOMPARE(prune("a3"), 1);
-        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1), item("a3", "Three", 3), item("a4", "Four", 4)}, 40).ok);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1), item("a3", "Three", 3), item("a4", "Four", 4), item("a5", "Five", 5)}, 40).ok);
+        QCOMPARE(starred(), 2);
+        // Two moves: each time another article shows that the publisher is still the same.
+        QCOMPARE(prune("a5"), 1);
+        feed = *s.feed(f.feedA); feed.url = "https://moved/twice";
+        QVERIFY(s.updateFeed(feed));
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1)}, 50).ok);
+        QCOMPARE(starred(), 0);
+        feed = *s.feed(f.feedA); feed.url = "https://moved/again";
+        QVERIFY(s.updateFeed(feed));
+        QVERIFY(s.upsertArticles(f.feedA, {item("a4", "Four", 4), item("a5", "Five", 5), item("a6", "Six", 6)}, 60).ok);
         QCOMPARE(starred(), 1);
     }
     void aRepeatedGuidThatBecomesUniqueIsNotNew() {
@@ -3881,6 +3892,39 @@ private slots:
         QCOMPARE(s.prune(1, QDateTime::currentSecsSinceEpoch(), {f.acc}), 2);
         QCOMPARE(fetch(entry("two", 2), 30), 0);
         QCOMPARE(fetch(entry("three", 3), 40), 1);
+    }
+    void rulesActOnceWhenAFeedRepeatsGuids() {
+        const auto entry = [](const char* title, int day, const char* link) {
+            return QString("<item><guid>same</guid><title>%1</title><link>https://x/%3</link>"
+                           "<pubDate>0%2 Jan 2026 10:00:00 GMT</pubDate></item>").arg(title).arg(day).arg(link);
+        };
+        const auto run = [&](const QList<std::pair<QString, int>>& fetches, int pruneAfter) {
+            Store s;
+            if (!s.open(":memory:")) return false;
+            const auto f = makeFixture(&s);
+            FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.star = true; rule.feedId = f.feedA;
+            if (!s.saveFilterRule(rule).error.isEmpty() || !s.upsertArticles(f.feedA, {}, 1).ok) return false;
+            for (int i = 0; i < fetches.size(); ++i) {
+                const auto parsed = FeedParser::parse(("<rss version=\"2.0\"><channel><title>F</title>" + fetches[i].first + "</channel></rss>").toUtf8(), QUrl("https://x/feed"));
+                if (!parsed.ok || !s.upsertArticles(f.feedA, parsed.feed.items, QDateTime::currentSecsSinceEpoch() + 10 * (i + 1)).ok) return false;
+                const auto done = s.runArrivalRules(f.acc);
+                if (!done || done->starred.size() != fetches[i].second) {
+                    qWarning() << "fetch" << i << "starred" << (done ? done->starred.size() : -1);
+                    return false;
+                }
+                for (auto id : done->starred) { s.setStarred(id, false); if (i == pruneAfter) s.setRead(id, true); }
+                if (i == pruneAfter && s.prune(1, QDateTime::currentSecsSinceEpoch(), {f.acc}) != done->starred.size()) return false;
+            }
+            return true;
+        };
+        const auto one = entry("One", 1, "1"), two = entry("Two", 2, "2"), three = entry("Three", 3, "3").replace("same", "own");
+        // Deleted while repeated, gone from the feed, then back on its own.
+        QVERIFY(run({{one + two, 2}, {three, 1}, {two, 0}}, 0));
+        // Deleted while unique, then listed with a new one of the same identifier.
+        QVERIFY(run({{one, 1}, {one + two, 1}}, 0));
+        // A corrected title, next to an entry with the same link and day that is new.
+        QVERIFY(run({{one + two, 2}, {one + entry("Two corrected", 2, "2"), 0}}, -1));
+        QVERIFY(run({{one + two, 2}, {one + two + entry("Other", 2, "2"), 1}}, -1));
     }
     void aNewServerArticleAndItsRulesAreStoredTogether() {
         Store s; QVERIFY(s.open(":memory:"));
