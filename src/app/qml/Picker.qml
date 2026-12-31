@@ -42,7 +42,10 @@ Controls.ComboBox {
         required property int index
         required property string modelData
         width: picker.popup.width
-        height: picker.height
+        // A name too long for the closed control wraps here, so that similar ones can be told apart.
+        height: Math.max(picker.height, implicitContentHeight + topPadding + bottomPadding)
+        topPadding: 6
+        bottomPadding: 6
         highlighted: picker.highlightedIndex === index
         text: modelData
         // A place far down a tree still needs room for its name.
@@ -55,7 +58,7 @@ Controls.ComboBox {
             font: picker.font
             color: Style.readable(Theme.foreground, option.background.color)
             verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
+            wrapMode: Text.Wrap
         }
     }
     Keys.onTabPressed: e => e.accepted = Style.tabStep(picker, e.modifiers & Qt.ShiftModifier ? -1 : 1)

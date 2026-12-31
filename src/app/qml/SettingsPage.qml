@@ -319,14 +319,15 @@ FocusScope {
     property int focusRule: -1
     property string focusPart: ""
     property int hiddenCount: 0
-    property var rulePlaces: ({})            // the path of each place that a rule is limited to
+    property var rulePlaces: ({})            // what to call each place that a rule is limited to
     function refreshRules() {
         hiddenCount = App.hideRuleSummary().hidden
         refreshPlaces()
     }
     function refreshPlaces() {
         const places = {}
-        if (App.hideRules.some(r => r.scope)) for (const scope of App.ruleScopes()) places[scope.key] = scope.path
+        if (App.hideRules.some(r => r.scope)) for (const scope of App.ruleScopes())
+            places[scope.key] = scope.path + (scope.kind === "feed" ? "" : " (" + scope.kind + ")")
         rulePlaces = places
     }
     // What the rule does, what it looks for and where.
@@ -751,7 +752,8 @@ FocusScope {
                             id: showRow
                             label: "Show hidden articles"
                             hint: (page.hiddenCount === 1 ? "1 article is hidden now" : page.hiddenCount + " articles are hidden now")
-                                  + ". Hiding does not mark them as read. They are left out of counts and Mark all read."
+                                  + ". Hiding does not mark them as read. "
+                                  + (App.settings.showHidden ? "While shown, they count like other articles." : "They are left out of counts and Mark all read.")
                             Toggle { label: "Show hidden articles"; objectName: "showHidden"; checked: App.settings.showHidden; onToggled: function(c) { App.settings.showHidden = c } }
                         }
                         Repeater {

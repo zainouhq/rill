@@ -2919,6 +2919,10 @@ private slots:
         const auto one = e.store.upsertFeed(feed);
         feed.url = "https://two.example/feed?tag=a";
         const auto two = e.store.upsertFeed(feed);
+        feed.url = "http://one.example/feed";
+        const auto plain = e.store.upsertFeed(feed);
+        feed.url = "https://other:secret@one.example/feed";
+        const auto other = e.store.upsertFeed(feed);
         feed.url = "https://untitled.example/feed"; feed.title.clear(); feed.folderId.reset();
         const auto untitled = e.store.upsertFeed(feed);
         AccountRecord account; account.kind = "freshrss"; account.name = "Work"; account.endpoint = "https://a.example"; account.username = "me";
@@ -2940,8 +2944,10 @@ private slots:
             key("folder", tech) + "|Tech|folder|2|Local › News › Tech",
             key("feed", ars) + "|Ars|feed|3|Local › News › Tech › Ars",
             key("folder", twins) + "|Twins|folder|2|Local › News › Twins",
-            key("feed", one) + "|News · one.example/feed|feed|3|Local › News › Twins › News · one.example/feed",
-            key("feed", two) + "|News · two.example/feed?tag=a|feed|3|Local › News › Twins › News · two.example/feed?tag=a",
+            key("feed", one) + "|News · https://one.example/feed|feed|3|Local › News › Twins › News · https://one.example/feed",
+            key("feed", two) + "|News · https://two.example/feed?tag=a|feed|3|Local › News › Twins › News · https://two.example/feed?tag=a",
+            key("feed", plain) + "|News · http://one.example/feed|feed|3|Local › News › Twins › News · http://one.example/feed",
+            key("feed", other) + "|News · https://one.example/feed (2)|feed|3|Local › News › Twins › News · https://one.example/feed (2)",
             key("feed", untitled) + '|' + untitledName + "|feed|1|Local › " + untitledName,
             // Two accounts of the same name are told apart by where they are. Read Later is never matched.
             key("account", first) + "|Work · me@a.example|account|0|Work · me@a.example",

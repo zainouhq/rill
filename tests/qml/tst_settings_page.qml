@@ -788,6 +788,11 @@ Item {
         // A rule as it was stored by an earlier version, with one of each limit a rule can have.
         function place(kind) { return App.ruleScopes().find(s => s.kind === kind) }
         function control(name) { return findChild(ruleDialog, name) }
+        function pick(key) {
+            const where = control("ruleScope")
+            where.currentIndex = App.ruleScopes().findIndex(s => s.key === key)
+            where.activated(where.currentIndex)
+        }
         function press(name, key) { control(name).forceActiveFocus(Qt.TabFocusReason); keyClick(key || Qt.Key_Space) }
         function kind(acts) { return find(ruleDialog, c => c.objectName === "ruleKind" && c.modelData === acts) }
         function test_ruleEditorSavesAnExistingRuleUnchanged_data() {
@@ -900,7 +905,7 @@ Item {
                 page.show()
                 selectCategory("Rules")
                 const row = find(page, c => c.label === "beta" && c.hint !== undefined)
-                compare(row.hint, "Mark as read and star · Words in summaries, authors, text and links · " + App.ruleScopes().find(s => s.key === rule.scope).path)
+                compare(row.hint, "Mark as read and star · Words in summaries, authors, text and links · " + App.ruleScopes().find(s => s.key === rule.scope).path + " (folder)")
             } finally {
                 ruleDialog.close()
                 root.width = 1000
@@ -918,8 +923,7 @@ Item {
                 ruleDialog.begin(null)
                 tryCompare(ruleDialog, "opacity", 1)
                 control("rulePattern").text = "(\\w+ )?zebra"
-                const where = control("ruleScope")
-                where.currentIndex = App.ruleScopes().findIndex(s => s.key === "feed:" + feed)
+                pick("feed:" + feed)
                 for (const name of ["ruleRegex", "ruleText", "ruleTitle"]) press(name)
                 kind(true).clicked()
                 press("ruleStar")
@@ -962,6 +966,76 @@ Item {
                 TestSeed.removeFolder(folder)
             }
         }
+        function test_openEditorFollowsItsPlace() {
+            page.close()
+            const beta = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(beta, "Places")
+            try {
+                const where = control("ruleScope"), preview = control("rulePreview")
+                const hint = () => find(ruleDialog, c => c.label === "Where" && c.hint !== undefined).hint
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                control("rulePattern").text = "beta"
+                pick("folder:" + folder)
+                tryVerify(() => preview.text.indexOf("Hides 2 articles") === 0, 2000, preview.text)
+                // A feed leaves the folder while the editor is open.
+                const other = TestSeed.putInFolder(beta, "Elsewhere")
+                tryCompare(preview, "text", "Matches no articles now.", 2000)
+                compare(where.displayText, "Places (folder)")
+                pick("feed:" + beta)
+                verify(hint().endsWith(" › Elsewhere › Beta"), hint())
+                // An open list keeps its rows and catches up when it closes.
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const rows = where.count
+                TestSeed.removeFolder(other)
+                wait(50)
+                compare(where.count, rows)
+                keyClick(Qt.Key_Escape)
+                tryCompare(where, "count", rows - 1)
+                compare(where.displayText, "Beta")
+                verify(hint().indexOf("Elsewhere") < 0 && hint().endsWith(" › Beta"), hint())
+                // A place that is gone is not replaced by another one.
+                pick("folder:" + folder)
+                TestSeed.removeFolder(folder)
+                tryVerify(() => hint() === "This place was removed.", 1000, hint())
+                compare(where.displayText, "")
+                compare(ruleDialog.current().scope, "folder:" + folder)
+                press("saveRule", Qt.Key_Return)
+                verify(ruleDialog.open)
+                compare(control("ruleError").text, "The account, folder or feed of this rule was removed.")
+                compare(App.hideRules.length, 0)
+            } finally {
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
+        function test_longNamesAreShownInFull() {
+            page.close()
+            const name = "An account with a rather long name that differs only at the very end "
+            const accounts = ["one", "two"].map(end => TestSeed.addRemoteAccount(false, true, "", name + end))
+            try {
+                verify(TestSeed.setTheme(true, 20))
+                root.width = 480
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                pick("account:" + accounts[1])
+                compare(find(ruleDialog, c => c.label === "Where" && c.hint !== undefined).hint, name + "two")
+                press("ruleScope")
+                const where = control("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const option = find(where.popup.contentItem, c => c.text === name + "two (account)" && c.contentItem !== undefined)
+                const text = option.contentItem
+                verify(!text.truncated && text.lineCount > 1 && text.contentHeight <= text.height + 0.5 && text.contentWidth <= text.width + 0.5)
+                keyClick(Qt.Key_Escape)
+            } finally {
+                ruleDialog.close()
+                root.width = 1000
+                TestSeed.setTheme(true, 12)
+                accounts.forEach(id => TestSeed.removeAccount(id))
+            }
+        }
         function test_deepPlacesStayReadable() {
             page.close()
             const folders = [TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), "Level 0")]
@@ -971,7 +1045,7 @@ Item {
                 ruleDialog.begin(null)
                 tryCompare(ruleDialog, "opacity", 1)
                 const where = control("ruleScope")
-                where.currentIndex = App.ruleScopes().findIndex(s => s.key === "folder:" + folders[0])
+                pick("folder:" + folders[0])
                 compare(App.ruleScopes()[where.currentIndex].depth, 30)
                 press("ruleScope")
                 tryVerify(() => where.popup.opened)
@@ -1040,8 +1114,6 @@ Item {
                 kind(true).clicked()
                 press("ruleStar")
                 refuse("Enter a word")
-                const where = control("ruleScope")
-                const pick = key => { where.currentIndex = App.ruleScopes().findIndex(s => s.key === key); where.activated(where.currentIndex) }
                 pick(place("account").key)
                 refuse("Enter a word")
                 tryCompare(preview, "text", "", 2000)

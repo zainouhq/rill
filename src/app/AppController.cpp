@@ -2393,29 +2393,30 @@ QVariantList AppController::ruleScopes() {
         scopes << QVariantMap{{"key", scopeKey(kind, id)}, {"name", name}, {"kind", kind}, {"depth", depth}, {"path", path}};
         return path;
     };
+    const auto unique = [](QHash<QString, int>& seen, const QString& name) {
+        const int n = ++seen[name];
+        return n > 1 ? QStringLiteral("%1 (%2)").arg(name).arg(n) : name;
+    };
     const auto accounts = m_store.accounts();
-    QHash<QString, int> names;
+    QHash<QString, int> names, labels;
     for (const auto& account : accounts) ++names[account.name];
     for (const auto& account : accounts) {
         if (account.kind == "readlater") continue;
         const auto tree = m_store.subscriptions(account.id);
         const auto inside = [&](auto& self, qint64 parent, int depth, const QString& path) -> void {
-            // Neighbors of the same name are told apart: folders by number, as in folderChoices(), feeds by address.
-            QHash<QString, int> seen, feedNames;
-            for (const auto& folder : tree.folders.value(parent)) {
-                const int n = ++seen[folder.title];
-                const auto name = n > 1 ? QStringLiteral("%1 (%2)").arg(folder.title).arg(n) : folder.title;
-                self(self, folder.id, depth + 1, add("folder", folder.id, name, depth, path));
-            }
+            // Neighbors of the same name are told apart: feeds by address, then all by number, as in folderChoices().
+            QHash<QString, int> folderNames, feedNames, addressed;
+            for (const auto& folder : tree.folders.value(parent))
+                self(self, folder.id, depth + 1, add("folder", folder.id, unique(folderNames, folder.title), depth, path));
             const auto feeds = tree.feeds.value(parent);
             for (const auto& feed : feeds) ++feedNames[displayTitle(feed)];
             for (const auto& feed : feeds) {
                 auto name = displayTitle(feed);
-                if (feedNames[name] > 1) name += " · " + QUrl(feed.url).toDisplayString(QUrl::RemoveScheme | QUrl::RemoveUserInfo).mid(2);
-                add("feed", feed.id, name, depth, path);
+                if (feedNames[name] > 1) name += " · " + QUrl(feed.url).toDisplayString(QUrl::RemoveUserInfo);
+                add("feed", feed.id, unique(addressed, name), depth, path);
             }
         };
-        inside(inside, 0, 1, add("account", account.id, names[account.name] > 1 ? accountLabel(account) : account.name, 0, {}));
+        inside(inside, 0, 1, add("account", account.id, unique(labels, names[account.name] > 1 ? accountLabel(account) : account.name), 0, {}));
     }
     return scopes;
 }

@@ -13,10 +13,10 @@ Dialog {
     property bool markRead: false
     property bool star: false
     property bool ruleEnabled: true
-    property var scopes: []                  // App.ruleScopes() as of opening
-    property string storedScope: ""
-    // A place missing from the list keeps the rule's limit: saving must never widen it to everywhere.
-    readonly property var scope: scopes[where.currentIndex] || ({ key: storedScope, kind: storedScope.split(":")[0], path: "" })
+    property var scopes: []                  // App.ruleScopes()
+    property string scopeKey: ""             // of the chosen one
+    // A place missing from the list stays the rule's limit: saving must never widen it to everywhere.
+    readonly property var scope: scopes.find(s => s.key === scopeKey) || ({ key: scopeKey, kind: scopeKey.split(":")[0], path: "" })
     // Everything new in one place needs no pattern.
     readonly property bool patternOptional: acts && (scope.kind === "folder" || scope.kind === "feed")
     property bool committed: false
@@ -35,9 +35,8 @@ Dialog {
         markRead = from.markRead
         star = from.star
         ruleEnabled = from.enabled
-        storedScope = from.scope
-        scopes = App.ruleScopes()
-        where.currentIndex = scopes.findIndex(s => s.key === from.scope)
+        scopeKey = from.scope
+        showScopes(App.ruleScopes())
         committed = false
         App.cancelHideRulePreview()
         preview = ({})
@@ -47,6 +46,18 @@ Dialog {
         show()
         pattern.focusInput()
         previewTimer.restart()
+    }
+    function showScopes(list) {
+        scopes = list
+        where.currentIndex = list.findIndex(s => s.key === scopeKey)
+    }
+    // A sync can rename, move or remove places. An open list waits, so that its rows stay put.
+    function refreshScopes() {
+        if (!open || where.popup.visible) return
+        const now = App.ruleScopes()
+        if (JSON.stringify(now) === JSON.stringify(scopes)) return
+        showScopes(now)
+        startPreview()
     }
     function current() {
         return Object.assign({ id: ruleId, pattern: pattern.text, regex: regex, enabled: ruleEnabled,
@@ -89,6 +100,7 @@ Dialog {
     }
     Connections {
         target: App
+        function onAccountStatusChanged(id) { if (dlg.open && !id) Qt.callLater(dlg.refreshScopes) }
         function onHideRulePreviewReady(preview) { if (dlg.open) { dlg.preview = preview; dlg.scanning = false } }
     }
 
@@ -143,7 +155,7 @@ Dialog {
             surface: Theme.darkBackground
             label: "Where"
             // The list shows a name in its place in the tree. Closed, it needs the way there.
-            hint: dlg.scope.kind === "folder" ? dlg.scope.path + ", with its subfolders" : dlg.scope.kind === "feed" ? dlg.scope.path : ""
+            hint: !dlg.scope.key ? "" : !dlg.scope.path ? "This place was removed." : dlg.scope.path + (dlg.scope.kind === "folder" ? ", with its subfolders" : "")
             Picker {
                 id: where
                 objectName: "ruleScope"
@@ -151,7 +163,8 @@ Dialog {
                 width: Math.min(Style.fit(220), whereRow.width)
                 texts: dlg.scopes.map(s => s.name + (s.kind === "account" || s.kind === "folder" ? " (" + s.kind + ")" : ""))
                 indent: index => dlg.scopes[index].depth
-                onActivated: dlg.changed()
+                onActivated: index => { dlg.scopeKey = dlg.scopes[index].key; dlg.changed() }
+                popup.onClosed: Qt.callLater(dlg.refreshScopes)
             }
         }
         SettingRow {
