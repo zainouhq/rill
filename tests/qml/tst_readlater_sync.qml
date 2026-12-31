@@ -33,6 +33,7 @@ TestCase {
         App.settings.reduceMotion = motion
         TestSeed.setTheme(true, 12)
         TestSeed.clearReadLater()
+        App.selectView(3, 0)                            // the tests after these start from all articles
         TestSeed.takeCopies()
         readers.closeAll()
     }

@@ -137,8 +137,8 @@ void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) 
     if (m_online) endRests();
     else m_quiet[QUrl(page.url).host()] = QDeadlineTimer(m_timing.restMs);
     m_next.start(m_silent == 3 ? m_timing.restMs : m_timing.pauseMs);
-    // Someone who opened it meanwhile waits for the request made for them.
-    if (!m_opened.contains(page.id)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
+    // Someone who opened it meanwhile sees the text at once, but not an error while their own request goes on.
+    if (outcome.ok || !m_opened.contains(page.id)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
 }
 
 bool ArrivedPages::fetchNow(qint64 articleId) {

@@ -977,7 +977,7 @@ private slots:
         QVERIFY2(asked.indexOf(kOne) <= 2, qPrintable(asked.join(' ')));
     }
 
-    // The text that the background request brought is shown, although the person's own request fails.
+    // The text that the background request brought is shown at once, also when the person's own request fails later.
     void aFailureDoesNotHideATextThatArrivedMeanwhile() {
         Device a;
         QVERIFY(a.open() && a.followFeed());
@@ -988,9 +988,9 @@ private slots:
         QVERIFY(a.later().fetchPage(a.peer.article(kOne)));
         a.extractor.succeed();
         QVERIFY(!a.text(kOne).isEmpty());
-        a.extractor.fail();
         QCOMPARE(finished.count(), 1);
-        QCOMPARE(finished.first().at(1).toString(), QString());
+        a.extractor.fail();
+        for (const auto& f : std::as_const(finished)) QCOMPARE(f.at(1).toString(), QString());
     }
 
     // Another account may take long, or one refresh follow the other.
