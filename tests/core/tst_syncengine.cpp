@@ -39,6 +39,7 @@ struct RuleEnv {
     StateSnapshot state;
     QString stateError;
     QList<PendingAction> pushed;
+    std::function<void()> onFetchItems;
     bool atomic = false;     // like Miniflux: subscriptions, articles and flags in one transaction of another connection
 
     explicit RuleEnv(const QString& path = ":memory:") {
@@ -55,7 +56,7 @@ struct RuleEnv {
         engine.setClock([] { return kRuleNow; });
         engine.setSourceFactory([this](const AccountRecord&, QObject* parent) {
             auto* source = new FakeSource(parent);
-            source->batch = batch; source->state = state; source->stateError = stateError; source->pushedSink = &pushed;
+            source->batch = batch; source->state = state; source->stateError = stateError; source->pushedSink = &pushed; source->onFetchItems = onFetchItems;
             if (atomic) {
                 source->subs.authoritative = source->subs.atomicImport = true;
                 source->subs.feeds = store.feeds(account);
@@ -1658,6 +1659,103 @@ private slots:
             serverError = own;
             QCOMPARE(online(), QVariant(false));
         }
+    }
+    void matchesOfOneRunAreAnnouncedTogether() {
+        Store store; QVERIFY(store.open(":memory:"));
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.notify = true;
+        QVERIFY(store.saveFilterRule(rule).error.isEmpty());
+        QHash<qint64, ItemBatch> batches;
+        for (const char* name : {"A", "B"}) {
+            AccountRecord a; a.kind = "freshrss"; a.name = name; a.endpoint = QStringLiteral("https://%1/").arg(name);
+            FeedRecord f; f.accountId = AccountFixture::insert(store, a); f.title = name; f.remoteId = "feed/1";
+            f.url = QStringLiteral("https://%1/feed").arg(name);
+            QVERIFY(store.upsertFeed(f) && store.setAccountSyncResult(f.accountId, kRuleNow - 60, {}));
+            for (const QString& title : {QStringLiteral("Rust "), QStringLiteral("Garden ")}) {
+                ArticleRecord article; article.remoteId = article.guid = title + name; article.title = title + name;
+                article.feedRemoteId = "feed/1"; article.publishedAt = kRuleNow;
+                batches[f.accountId].remoteArticles << article;
+            }
+        }
+        SyncEngine engine(store);
+        engine.setClock([] { return kRuleNow; });
+        engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) {
+            auto* source = new FakeSource(parent);
+            source->batch = batches.value(account.id);
+            source->state.available = true;
+            for (const auto& article : source->batch.remoteArticles) source->state.unreadRemoteIds << article.remoteId;
+            return source;
+        });
+        QList<QStringList> runs;
+        connect(&engine, &SyncEngine::articlesMatched, this, [&](const QList<RuleNotice>& notices) {
+            QStringList titles;
+            for (const auto& notice : notices) titles << store.article(notice.article)->title;
+            titles.sort();
+            runs << titles;
+        });
+        const auto refresh = [&] { QSignalSpy done(&engine, &SyncEngine::finished); engine.refreshAll(true); return done.count() || done.wait(); };
+        QVERIFY(refresh());
+        QCOMPARE(runs, QList<QStringList>({{"Rust A", "Rust B"}}));
+        QVERIFY(refresh());
+        QCOMPARE(runs.size(), 1);
+        // Asked for during a refresh, the next one follows without a pause. It does not hold up the news of this one.
+        for (auto& batch : batches) {
+            auto more = batch.remoteArticles.first();
+            more.remoteId = more.guid = more.title = "More rust " + QString::number(batch.remoteArticles.size());
+            batch.remoteArticles << more;
+            break;
+        }
+        int finished = -1;
+        QSignalSpy done(&engine, &SyncEngine::finished);
+        connect(&engine, &SyncEngine::articlesMatched, this, [&] { finished = done.count(); });
+        int accounts = 0;
+        const auto again = connect(&engine, &SyncEngine::accountFinished, this, [&] {
+            if (++accounts == 1) engine.refreshAll(true);
+            if (accounts == 3) QCOMPARE(runs.size(), 2);                     // the next round has begun
+        });
+        engine.refreshAll(true);
+        QVERIFY(done.count() || done.wait());
+        disconnect(again);
+        QCOMPARE(accounts, 4);
+        QCOMPARE(runs.size(), 2);
+        QCOMPARE(finished, 0);
+    }
+    void nothingIsAnnouncedBeforeItIsSaved_data() {
+        QTest::addColumn<bool>("atomic");
+        QTest::newRow("account") << false;
+        QTest::newRow("import") << true;
+    }
+    void nothingIsAnnouncedBeforeItIsSaved() {
+        QFETCH(bool, atomic);
+        QTemporaryDir dir;
+        RuleEnv e(dir.filePath("rules.db"));
+        e.atomic = atomic;
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.notify = rule.star = true;
+        QVERIFY(e.store.saveFilterRule(rule).error.isEmpty());
+        QSignalSpy matched(&e.engine, &SyncEngine::articlesMatched);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec("CREATE TRIGGER stop BEFORE UPDATE OF is_starred ON articles BEGIN SELECT RAISE(ABORT,'stop'); END"));
+        e.arrive("1", "Rust news");
+        e.refresh();
+        QCOMPARE(matched.count(), 0);
+        QVERIFY(q.exec("DROP TRIGGER stop"));
+        e.refresh();
+        QCOMPARE(matched.count(), 1);
+        QCOMPARE(matched.first().first().value<QList<RuleNotice>>(), (QList<RuleNotice>{{e.row("1").id}}));
+    }
+    // An edit that waits to be sent keeps the server's flags out of the library, but not out of this.
+    void whatWasReadOnTheServerIsNotAnnounced() {
+        RuleEnv e;
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.notify = true;
+        QVERIFY(e.store.saveFilterRule(rule).error.isEmpty());
+        QSignalSpy matched(&e.engine, &SyncEngine::articlesMatched);
+        e.arrive("1", "Rust read elsewhere");
+        e.arrive("2", "Rust news");
+        e.state.unreadRemoteIds.remove("1");
+        e.onFetchItems = [&e] { e.engine.queue().recordMarkAllRead(e.account, "all", kRuleNow, kRuleNow); };
+        e.refresh();
+        QVERIFY(!e.row("1").isRead);
+        QCOMPARE(matched.count(), 1);
+        QCOMPARE(matched.first().first().value<QList<RuleNotice>>(), (QList<RuleNotice>{{e.row("2").id}}));
     }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;

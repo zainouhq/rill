@@ -66,7 +66,7 @@ bool hasFilterColumns(const QSqlDatabase& db) {
 
 bool hasRuleActions(const QSqlDatabase& db) {
     QSqlQuery q(db);
-    return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.save_later, r.account_id, r.folder_id, "
+    return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.save_later, r.notify, r.account_id, r.folder_id, "
                   "r.feed_id, f.backlog_revision, p.gone, p.url, p.published_at, n.article_id, n.rule_id, m.feed_id, i.text_wanted "
                   "FROM filter_rules r, feeds f, pruned_articles p, rule_matches n, refilter_feeds m, saved_items i LIMIT 0");
 }
@@ -591,6 +591,10 @@ bool Store::initializeSchema(QString* error) {
     }
     if (version < 11) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV11)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (version < 12) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV12)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
     if (!hasFilterColumns(m_db) || !hasRuleActions(m_db))
@@ -1337,7 +1341,7 @@ std::optional<qint64> Store::subscribedFeed(qint64 accountId, const QUrl& url, q
 }
 
 bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move,
-                              const QByteArray& legacyResolved) {
+                              const QByteArray& legacyResolved, QList<RuleNotice>* notices) {
     // The editor needs the final commit result. Reserve the writer before checking
     // ownership so the destination cannot change between validation and insertion.
     if (m_bulkDepth || !beginBulk(/*reserveWriter=*/true)) return false;
@@ -1379,7 +1383,10 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
         signalFeedsChanged();
     }
     // A corrected address of the same publisher can bring new articles. No server state follows.
-    return endBulk(upsertArticles(id, items, fetchedAt).ok && runArrivalRules(f.accountId));
+    if (!upsertArticles(id, items, fetchedAt).ok) return endBulk(false);
+    const auto done = runArrivalRules(f.accountId);
+    if (done && notices) *notices = done->notify;
+    return endBulk(done.has_value());
 }
 
 void Store::updateFeedState(const FeedRecord& f) {
@@ -3031,7 +3038,7 @@ UnreadCounts Store::unreadCounts(bool includeHidden, std::optional<DayInterval> 
     return c;
 }
 
-int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds) {
+int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds, const QList<qint64>& keep) {
     // Rows with a queued action stay: the FK cascade would drop the action and the server would never learn.
     QString where = QStringLiteral(
         "is_read = 1 AND is_starred = 0 AND published_at < ? AND feed_id NOT IN "
@@ -3040,6 +3047,7 @@ int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds)
     if (!accountIds.isEmpty())
         where += " AND feed_id IN (SELECT id FROM feeds WHERE account_id IN ("
             + QStringList(accountIds.size(), "?").join(',') + "))";
+    if (!keep.isEmpty()) where += " AND id NOT IN (" + articleIds(keep) + ')';
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
     if (!beginBulk()) return 0;
     // Every row leaves a tombstone. It stops the next fetch of a local feed that still carries the
@@ -3087,7 +3095,7 @@ std::optional<qint64> overBudget(const ContentFilter::Stats& stats, const Store:
 }
 FilterRule normalized(FilterRule rule) {
     if (!rule.regex || rule.pattern.trimmed().isEmpty()) rule.pattern = rule.pattern.simplified();
-    if (rule.kind == FilterRule::Kind::Hide) rule.markRead = rule.star = rule.saveLater = false;
+    if (rule.kind == FilterRule::Kind::Hide) rule.markRead = rule.star = rule.saveLater = rule.notify = false;
     if (rule.feedId) rule.folderId = 0;
     if (rule.feedId || rule.folderId) rule.accountId = 0;
     return rule;
@@ -3207,7 +3215,7 @@ std::optional<QList<FilterRule>> Store::loadFilterRules() const {
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     if (!q.exec("SELECT id, pattern, is_regex, match_title, match_summary, enabled, match_author, match_text, match_link, "
-                "acts, mark_read, star, account_id, folder_id, feed_id, save_later FROM filter_rules ORDER BY id")) {
+                "acts, mark_read, star, account_id, folder_id, feed_id, save_later, notify FROM filter_rules ORDER BY id")) {
         qCWarning(rillStore) << "filterRules failed:" << q.lastError().text();
         return std::nullopt;
     }
@@ -3230,6 +3238,7 @@ std::optional<QList<FilterRule>> Store::loadFilterRules() const {
         r.folderId = q.value(13).toLongLong();
         r.feedId = q.value(14).toLongLong();
         r.saveLater = q.value(15).toBool();
+        r.notify = q.value(16).toBool();
         rules << r;
     }
     if (q.lastError().isValid()) return std::nullopt;
@@ -3401,7 +3410,8 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
     q.setForwardOnly(true);
     // A rule switched off since then does nothing.
     q.prepare("SELECT n.article_id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled), "
-              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
+              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id, MAX(r.notify AND r.enabled), "
+              "a.is_read = 0 AND MAX(r.notify AND r.mark_read AND r.enabled) FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
               "CROSS JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY n.article_id ORDER BY n.article_id");
     q.addBindValue(accountId);
     if (!exec(q, "runArrivalRules")) return fail();
@@ -3420,6 +3430,7 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
             link.feedId = q.value(8).toLongLong();
             links << link;
         }
+        if (q.value(9).toBool()) done.notify.append({id, q.value(10).toBool()});
     }
     if (q.lastError().isValid()) return fail();
     q.finish();
@@ -3476,7 +3487,7 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
             const auto rules = loadFilterRules();
             if (!rules) return busy();
             for (auto old : *rules) {
-                old.markRead = rule.markRead; old.star = rule.star; old.saveLater = rule.saveLater; old.enabled = rule.enabled;
+                old.markRead = rule.markRead; old.star = rule.star; old.saveLater = rule.saveLater; old.notify = rule.notify; old.enabled = rule.enabled;
                 if (old.id != id || old == rule) continue;
                 q.prepare("DELETE FROM rule_matches WHERE rule_id = ?");
                 q.addBindValue(id);
@@ -3487,7 +3498,7 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
             {"pattern", notNullText(rule.pattern)}, {"is_regex", int(rule.regex)}, {"match_title", int(rule.title)},
             {"match_summary", int(rule.summary)}, {"match_author", int(rule.author)}, {"match_text", int(rule.text)},
             {"match_link", int(rule.link)}, {"enabled", int(rule.enabled)}, {"acts", int(rule.kind == FilterRule::Kind::Act)},
-            {"mark_read", int(rule.markRead)}, {"star", int(rule.star)}, {"save_later", int(rule.saveLater)}, {"account_id", target(rule.accountId)},
+            {"mark_read", int(rule.markRead)}, {"star", int(rule.star)}, {"save_later", int(rule.saveLater)}, {"notify", int(rule.notify)}, {"account_id", target(rule.accountId)},
             {"folder_id", target(rule.folderId)}, {"feed_id", target(rule.feedId)}};
         QStringList names, marks;
         for (const auto& [name, value] : values) { names << QString::fromLatin1(name); marks << QStringLiteral("?"); }

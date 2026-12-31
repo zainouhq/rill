@@ -23,9 +23,13 @@
 using namespace rill;
 
 namespace {
+// Takes a library back to version 11: rules do not notify.
+bool dropRuleNotices(QSqlQuery& q) {
+    return q.exec("ALTER TABLE filter_rules DROP COLUMN notify") && q.exec("UPDATE schema_version SET version=11");
+}
 // Takes a library back to version 10: rules do not save to Read Later.
 bool dropRuleSaves(QSqlQuery& q) {
-    return q.exec("ALTER TABLE filter_rules DROP COLUMN save_later") && q.exec("ALTER TABLE saved_items DROP COLUMN text_wanted")
+    return dropRuleNotices(q) && q.exec("ALTER TABLE filter_rules DROP COLUMN save_later") && q.exec("ALTER TABLE saved_items DROP COLUMN text_wanted")
         && q.exec("UPDATE schema_version SET version=10");
 }
 // Takes a library back to version 9: rules only hide, everywhere, by title and summary.
@@ -3900,6 +3904,58 @@ private slots:
         QCOMPARE(s.runArrivalRules(acc)->saved, 1);
         QCOMPARE(s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).size(), 1);
         QCOMPARE(wanted(s), "https://x/a7");
+    }
+    void rulesNameTheArticlesToAnnounce() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.notify = true;
+        rule.id = s.saveFilterRule(rule).id;
+        QCOMPARE(s.filterRules(), QList<FilterRule>{rule});
+        FilterRule both = rule; both.id = 0; both.pattern = "news"; both.markRead = true;
+        QVERIFY(s.saveFilterRule(both).error.isEmpty());
+        QVERIFY(s.upsertArticles(f.feedA, {item("old", "Rust backlog", 1)}, 10).ok);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "Rust news", 2), item("a2", "Garden", 3), item("a3", "Rust", 4)}, 20).ok);
+        const auto done = s.runArrivalRules(f.acc);
+        QVERIFY(done);
+        QStringList titles;
+        for (const auto& notice : done->notify) titles << s.article(notice.article)->title;
+        QCOMPARE(titles, (QStringList{"Rust news", "Rust"}));              // each once, whatever else is done with it
+        QCOMPARE(done->read.size(), 1);
+        QVERIFY(s.runArrivalRules(f.acc)->notify.isEmpty());
+        // A rule that only hides cannot announce.
+        rule.kind = FilterRule::Kind::Hide;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QVERIFY(!s.filterRules().first().notify);
+        // An action switched off before the rules run counts, as with the others.
+        QVERIFY(s.upsertArticles(f.feedA, {item("a4", "More news", 5)}, 30).ok);
+        both.id = s.filterRules().last().id; both.notify = false;
+        QVERIFY(s.saveFilterRule(both).error.isEmpty());
+        const auto later = s.runArrivalRules(f.acc);
+        QVERIFY(later && later->notify.isEmpty());
+        QCOMPARE(later->read.size(), 1);
+    }
+    void versionElevenLibrariesGetRulesThatNotify() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v11.db");
+        FilterRule save; save.pattern = "rust"; save.kind = FilterRule::Kind::Act; save.saveLater = true;
+        {
+            Store s; QVERIFY(s.open(path));
+            makeFixture(&s);
+            save.id = s.saveFilterRule(save).id;
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v11"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v11");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(dropRuleNotices(q));
+            Store snapshot; QString error;                                 // what the query commands do
+            QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.schemaVersion(), schema::kVersion);
+        QCOMPARE(s.filterRules(), QList<FilterRule>{save});
     }
     void versionTenLibrariesGetRulesThatSave() {
         QTemporaryDir dir;

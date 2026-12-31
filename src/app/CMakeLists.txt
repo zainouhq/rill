@@ -10,6 +10,7 @@ qt_add_library(rillapp STATIC
     Settings.h Settings.cpp
     LibraryPath.h SingleInstance.h SingleInstance.cpp
     WhatsNew.h WhatsNew.cpp
+    Notifier.h Announcements.h Announcements.cpp
     update/Installer.h update/Updater.h update/Updater.cpp
 )
 qt_add_resources(rillapp changelog PREFIX /rill BASE ${CMAKE_SOURCE_DIR} FILES ${CMAKE_SOURCE_DIR}/CHANGELOG.md)
@@ -24,6 +25,13 @@ target_link_libraries(rillapp PUBLIC rillcore rilltheme rillreader Qt6::Gui Qt6:
 
 if(APPLE)
     enable_language(OBJCXX)
+endif()
+if(UNIX AND NOT APPLE)
+    find_package(Qt6 6.9 REQUIRED COMPONENTS DBus)
+    target_sources(rillapp PRIVATE DBusNotifier.h DBusNotifier.cpp)
+    target_link_libraries(rillapp PUBLIC Qt6::DBus)
+else()
+    target_sources(rillapp PRIVATE NoNotifier.cpp)
 endif()
 add_subdirectory(qml)
 

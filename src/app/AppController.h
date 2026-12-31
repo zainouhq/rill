@@ -22,6 +22,7 @@
 #include "update/Updater.h"
 #include "sources/FeedDiscovery.h"
 #include "sources/MinifluxKeyring.h"
+#include "Announcements.h"
 #include "store/Store.h"
 #include "sync/SyncEngine.h"
 #include "theme/ThemeProvider.h"
@@ -54,8 +55,11 @@ class AppController : public QObject {
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
     Q_PROPERTY(bool showWelcome READ showWelcome NOTIFY showWelcomeChanged)
     // Rules that hide articles or act on new ones, oldest first: {id, pattern, regex, enabled}, the fields {title,
-    // summary, author, text, link}, {acts, markRead, star, saveLater} and the scope, a key of ruleScopes().
+    // summary, author, text, link}, {acts, markRead, star, saveLater, notify} and the scope, a key of ruleScopes().
     Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
+    // Whether the desktop shows notifications: "available", "unavailable" while no service does, or empty
+    // where Rill has none.
+    Q_PROPERTY(QString notifications READ notifications NOTIFY notificationsChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
                   rill::ReaderExtractor* extractor, QNetworkAccessManager* nam = nullptr, QObject* parent = nullptr);
@@ -72,6 +76,9 @@ public:
     void setOfflineImages(rill::OfflineImageCache* cache);
     Updater* updates() const { return m_updater; }
     void setUpdater(Updater* updater) { m_updater = updater; }   // before QML loads
+    // The window's notifications. Before QML loads; without one, rules announce nothing.
+    void setNotifier(std::unique_ptr<Notifier> notifier, std::function<bool()> windowActive);
+    QString notifications() const;
     WhatsNew* whatsNew() { return &m_whatsNew; }
     ReadLaterController* readLater() { return &m_readLater; }
     // A page another device saved gets its text as one saved here does. By itself only from a public
@@ -270,6 +277,10 @@ public:
     // Where a rule can apply, as a tree in display order: {key, name, kind, suffix, depth, path}. The key is ""
     // for everywhere, otherwise the kind and id, such as "feed:12". The suffix tells kinds apart in a label.
     Q_INVOKABLE QVariantList ruleScopes();
+    // Whether a rule without a pattern announces everything new in a feed or folder, given by its scope key, and
+    // the switch for it. Off keeps what else such a rule does. An error, empty on success.
+    Q_INVOKABLE bool announces(const QString& scope) const;
+    Q_INVOKABLE QString setAnnounces(const QString& scope, bool on);
     // How many rules go when this "feed", "folder" or "account" is removed.
     Q_INVOKABLE int rulesLimitedTo(const QString& kind, const QVariant& id);
     // {hidden}: how many articles rules hide now.
@@ -338,6 +349,7 @@ signals:
     void accountSetupSucceeded(qint64 accountId);
     void authRequired(qint64 accountId, const QString& name);
     void hideRulesChanged();
+    void notificationsChanged();
     void hideRulePreviewReady(const QVariantMap& preview);   // {count, unread, titles, error}
     void opmlImportProgress(int done, int total);
     // {added, duplicates, skipped, failed, notSent, failures and skippedRows: [{title, url, category, error}],
@@ -416,6 +428,7 @@ private:
     rill::ReaderExtractor* m_extractor;
     rill::OfflineImageCache* m_offline = nullptr;
     Updater* m_updater = nullptr;
+    std::unique_ptr<Announcements> m_announcements;
     WhatsNew m_whatsNew;
     QStringList m_renderedCopies;
     QString readerText(const rill::ArticleRecord& article) const;     // what Reader View shows, if it has it

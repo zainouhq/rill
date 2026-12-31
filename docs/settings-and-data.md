@@ -94,6 +94,7 @@ back to the default.
 | `reading/bionic` | `false` | Bionic Reading |
 | `ui/reduceMotion` | `false` | turn off animations |
 | `filters/showHidden` | `false` | list articles that hide rules match |
+| `notifications/show` | `true` | show the notifications that rules ask for; `false` pauses all of them |
 | `ui/compactList` | `false` | the Ultra-compact article list (Settings → General → List density) |
 | `ui/viewMode` | `1` | `0` All, `1` Unread, `2` Starred |
 | `ui/accountsWidth` | `180` | 140–260 px |
@@ -106,7 +107,7 @@ and keeps them in the file.
 
 ## Library and upgrades
 
-Rill upgrades compatible version 1, 2, 3, 4, 5, 6, 7, 8, 9 and 10 databases to version 11 on first open.
+Rill upgrades compatible version 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 11 databases to version 12 on first open.
 Quit all running copies and back up your library first. Feeds set to always use
 Reader View keep Reader as their default, and all other feeds use Feed. The
 version 1 upgrade records which queued edits may already have reached the
@@ -122,11 +123,11 @@ saved articles; an upgraded library starts with none and changes nothing else.
 Versions 8 and 9 add what [Read Later sync](read-later-sync.md) needs; sync stays off,
 and the upgrade changes no articles, tags, highlights or flags. Version 10 prepares rules that
 mark new articles read or star them; the rules you have hide the same articles as before. Version 11 lets
-them save to Read Later as well; nothing is saved by the upgrade.
-The query commands also read version 4, 5, 6, 7, 8, 9 and 10 libraries (version 4 more slowly),
+them save to Read Later as well, and version 12 lets them notify; nothing is saved or announced by the upgrade.
+The query commands also read version 4, 5, 6, 7, 8, 9, 10 and 11 libraries (version 4 more slowly),
 so they keep working while an older Rill
 window is still open after a package upgrade. Quit that window and open Rill once
-to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 11
+to upgrade. Failed upgrades roll back. Earlier builds cannot open a version 12
 database: their window and their query commands say that a newer version has
 used it. Use this build, or restore the backup you made before upgrading as described below.
 

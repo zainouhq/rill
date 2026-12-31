@@ -76,9 +76,14 @@ struct OpmlDocument;
 struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
 
 struct UpsertResult { int inserted = 0; int updated = 0; bool ok = false; };
-// What acting rules did: the articles they changed, for the caller to queue for the server, and how many
-// links are new in Read Later.
-struct RuleActions { QList<qint64> read, starred; int saved = 0; };
+// What acting rules did: the articles they changed, for the caller to queue for the server, how many links
+// are new in Read Later, and the articles to announce once all of it is committed.
+struct RuleNotice {
+    qint64 article = 0;
+    bool read = false;      // marked read by a rule that also announces it, so that is no reason to leave it out
+    bool operator==(const RuleNotice&) const = default;
+};
+struct RuleActions { QList<qint64> read, starred; int saved = 0; QList<RuleNotice> notify; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;
@@ -217,9 +222,10 @@ public:
     // The feed subscribed() finds: requested or resolved address, including a redirect target the server kept.
     std::optional<qint64> subscribedFeed(qint64 accountId, const QUrl& url, qint64 exceptId = 0, const QByteArray& resolved = {},
                                          const QByteArray& legacyResolved = {}) const;
-    // Persist the validated response and its cache headers as one unit. Zero id creates a feed.
+    // Persist the validated response and its cache headers as one unit. Zero id creates a feed. `notices` receives
+    // the new articles which rules of this device want announced.
     bool saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move = false,
-                           const QByteArray& legacyResolved = {});
+                           const QByteArray& legacyResolved = {}, QList<RuleNotice>* notices = nullptr);
     void updateFeedState(const FeedRecord& f);
     bool removeFeed(qint64 id);
     struct FeedCounts { int articles = 0, starred = 0; QByteArray fingerprint; };
@@ -442,7 +448,7 @@ public:
     UnreadCounts unreadCounts(bool includeHidden = false, std::optional<DayInterval> today = {}) const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
-    int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});
+    int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {}, const QList<qint64>& keep = {});
 
     // Rules that hide articles or act on new ones. Each change re-evaluates what is hidden in one
     // transaction and either applies completely or leaves everything as it was.

@@ -1230,7 +1230,7 @@ Item {
             verify(menu.editable); compare(menu.error, "")
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i).text)
-            compare(shown, ["Refresh", "Default: Feed", "Default: Reader", "Default: Website", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
+            compare(shown, ["Refresh", "Default: Feed", "Default: Reader", "Default: Website", "Notify about new articles", "Edit subscription…", "Reorder…", "New folder…", "Remove subscription…"])
             verify(menu.itemAt(2).checkable && menu.itemAt(2).checked)
             compare(menu.itemAt(2).icon.source, Icons.check)
             verify(!menu.itemAt(4).checked)
@@ -1283,6 +1283,42 @@ Item {
             menu.close()
             tryVerify(() => !menu.opened)
         }
+        // The choice is a rule, so Settings and the menu show the same.
+        function test_menuAnnouncesAFeedOrAFolder_data() { return [{ tag: "feed", kind: "feed", name: "Beta" }, { tag: "folder", kind: "folder", name: "Tech" }] }
+        function test_menuAnnouncesAFeedOrAFolder(data) {
+            const menu = find(sb, c => c.editable !== undefined && c.isFeed !== undefined, "data")
+            const item = () => { for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).text === "Notify about new articles") return menu.itemAt(i) }
+            const open = () => { verify(sb.openMenu(rowOf(data.kind, data.name), true)); tryVerify(() => menu.opened && item().y > menu.itemAt(1).y) }
+            try {
+                open()
+                verify(item().visible && item().checkable && !item().checked)
+                compare(item().icon.source.toString(), "")
+                mouseClick(item())
+                tryVerify(() => !menu.opened)
+                compare(App.hideRules.length, 1)
+                const rule = App.hideRules[0]
+                compare(rule.scope, data.kind + ":" + role(rowOf(data.kind, data.name), 5))
+                verify(rule.acts && rule.notify && rule.enabled && rule.pattern === "")
+                open()
+                verify(item().checked)
+                compare(item().icon.source, Icons.check)
+                menu.close()
+                tryVerify(() => !menu.opened)
+                compare(App.setHideRuleEnabled(rule.id, false), "")       // as Settings does
+                open()
+                verify(!item().checked)
+                mouseClick(item())
+                tryVerify(() => !menu.opened)
+                verify(App.hideRules.length === 1 && App.hideRules[0].enabled)
+                open()
+                mouseClick(item())
+                tryVerify(() => !menu.opened)
+                verify(App.hideRules.length === 1 && !App.hideRules[0].enabled)
+            } finally {
+                menu.close()
+                TestSeed.clearHideRules()
+            }
+        }
         function test_failingFeedMenu() {
             // The harness can't fail a feed, so set what onMenuRequested reads from feedDetails() (spec §17).
             const menu = find(sb, c => c.editable !== undefined && c.isFeed !== undefined, "data")
@@ -1291,7 +1327,7 @@ Item {
             menu.popup(10, 10); tryVerify(() => menu.opened)
             const shown = []
             for (let i = 0; i < menu.count; ++i) if (menu.itemAt(i).visible) shown.push(menu.itemAt(i))
-            compare(shown.map(it => it.text), [menu.error, "Retry now", "Default: Feed", "Default: Reader", "Default: Website"])   // no Rename/Remove when not editable
+            compare(shown.map(it => it.text), [menu.error, "Retry now", "Default: Feed", "Default: Reader", "Default: Website", "Notify about new articles"])   // no Rename/Remove when not editable
             compare(shown[0].icon.source, Icons.warning)
             compare(shown[2].icon.source, Icons.check)
             verify(!shown[0].enabled); verify(shown[0].contentItem.truncated)                      // shown, elided, not clickable

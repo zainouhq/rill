@@ -41,6 +41,8 @@ public:
     void setClock(std::function<qint64()> now) { m_now = std::move(now); }
     bool isSyncing() const { return m_syncing; }
     ActionQueue& queue() { return m_queue; }
+    // Says articlesMatched(). For a day, no cleaning takes these articles, so that they can be opened from there.
+    void announce(const QList<RuleNotice>& notices);
     qint64 backoffSeconds(int failCount) const;
 
 public slots:
@@ -62,6 +64,9 @@ signals:
     void actionsDropped(qint64 accountId, int count);
     // After a run that asked servers or websites, before finished(): whether any of them answered, if only with a refusal.
     void connectionChecked(bool online);
+    // What rules with Notify matched: after each round of the queued accounts, before finished(), in all of them,
+    // and when announce() is called.
+    void articlesMatched(const QList<rill::RuleNotice>& notices);
     void finished();
 
 private:
@@ -80,7 +85,8 @@ private:
     void fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, SyncCursor cursor);
     void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);
     bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds, QString& error);
-    bool runArrivalRules(const AccountRecord& account, const StateSnapshot& state);
+    // `notify`: what to announce once the caller's transaction is committed.
+    bool runArrivalRules(const AccountRecord& account, const StateSnapshot& state, QList<RuleNotice>& notify);
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);
     void setSyncing(bool on);
     void maybePrune();
@@ -95,6 +101,8 @@ private:
     int m_retentionDays = 30;
     QHash<qint64, qint64> m_lastPruneAt;
     bool m_syncing = false;
+    QList<RuleNotice> m_matched;                        // for articlesMatched()
+    QHash<qint64, qint64> m_announced;                  // article to when, within a day
     bool m_asked = false, m_answered = false;           // servers and websites, in this run
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;
