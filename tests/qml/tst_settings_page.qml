@@ -47,7 +47,10 @@ Item {
 
         function init() { Style.reduceMotion = false; closedSpy.clear(); root.underTaps = 0; root.underWheels = 0; page.show(); tryCompare(page, "opacity", 1) }
         // A dialog takes every click while it fades out, also the first ones of the next test.
-        function cleanup() { page.close(); tryVerify(() => !page.visible && !ruleDialog.visible && !importDialog.visible) }
+        function cleanup() {
+            for (const it of [ruleDialog, importDialog, page]) it.close()
+            tryVerify(() => !page.visible && !ruleDialog.visible && !importDialog.visible)
+        }
         function test_resizeWithNavigationFocus() {
             try {
                 const reading = findChild(page, "settingsReading")
