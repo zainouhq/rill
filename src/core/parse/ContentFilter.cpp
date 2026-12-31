@@ -1,6 +1,7 @@
 #include "ContentFilter.h"
 #include <QElapsedTimer>
 #include <QSet>
+#include <algorithm>
 #include <limits>
 
 namespace rill {
@@ -168,10 +169,17 @@ QStringList probes(const QString& pattern) {
 // Everything validate() checks except timing, which depends on machine load.
 QString checkStructure(const FilterRule& rule) {
     const auto pattern = rule.regex ? rule.pattern : rule.pattern.simplified();
-    if (pattern.trimmed().isEmpty()) return QStringLiteral("Enter a word, phrase or regular expression.");
+    const bool acts = rule.kind == FilterRule::Kind::Act;
+    if (acts && !rule.markRead && !rule.star) return QStringLiteral("Choose what the rule does with new articles.");
+    if (pattern.trimmed().isEmpty()) {
+        // Everything new in one feed or folder. Elsewhere that would be a mistake.
+        if (acts && (rule.feedId || rule.folderId)) return {};
+        return QStringLiteral("Enter a word, phrase or regular expression.");
+    }
     if (pattern.size() > ContentFilter::kMaxPatternLength)
         return QStringLiteral("Use at most %1 characters.").arg(ContentFilter::kMaxPatternLength);
-    if (!rule.title && !rule.summary) return QStringLiteral("Match the title or summary, or both.");
+    if (!rule.title && !rule.summary && !rule.author && !rule.text && !rule.link)
+        return QStringLiteral("Choose at least one part of the article to match.");
     if (rule.regex) {
         const QRegularExpression syntax(pattern);
         if (!syntax.isValid())
@@ -182,14 +190,15 @@ QString checkStructure(const FilterRule& rule) {
     const auto expression = ContentFilter::compile(rule);
     if (!expression.isValid()) return QStringLiteral("Invalid regular expression: %1").arg(expression.errorString());
     if (expression.match(QString()).hasMatch())
-        return QStringLiteral("This pattern matches empty text, so it would hide every article.");
+        return acts ? QStringLiteral("This pattern matches empty text, so it would match every article.")
+                    : QStringLiteral("This pattern matches empty text, so it would hide every article.");
     return {};
 }
 
 }
 
 QString ContentFilter::validate(const FilterRule& rule) {
-    if (auto error = checkStructure(rule); !error.isEmpty() || !rule.regex) return error;
+    if (auto error = checkStructure(rule); !error.isEmpty() || !rule.regex || rule.pattern.trimmed().isEmpty()) return error;
     const auto pattern = rule.pattern;
     const auto expression = compile(rule);
     // Qt reports a match that hit the backtracking limit as no match. Time
@@ -241,17 +250,42 @@ ContentFilter::ContentFilter(const QList<FilterRule>& rules) {
         // Stored rules passed validate() when saved. Its timing probe could drop
         // one under load, so only the deterministic checks apply here.
         if (!rule.enabled || !checkStructure(rule).isEmpty()) continue;
-        m_rules.append({rule.id, compile(rule), rule.title, rule.summary});
+        const bool any = rule.pattern.trimmed().isEmpty();
+        m_rules.append({rule.id, any ? QRegularExpression() : compile(rule), any, rule.title, rule.summary, rule.author,
+                        rule.text, rule.link, rule.limited() ? std::optional(QSet<qint64>{}) : std::nullopt});
     }
 }
 
-std::optional<qint64> ContentFilter::matchingRule(const QString& title, const QString& summary, Stats* stats) const {
-    const QStringView t = QStringView(title).left(kMaxFieldLength), s = QStringView(summary).left(kMaxFieldLength);
+void ContentFilter::limitTo(qint64 ruleId, const QSet<qint64>& feeds) {
+    for (auto& rule : m_rules)
+        if (rule.id == ruleId) rule.feeds = feeds;
+}
+
+ContentFilter::Reads ContentFilter::reads() const {
+    Reads reads;
+    for (const auto& rule : m_rules) {
+        if (rule.any) continue;
+        reads.author |= rule.author;
+        reads.text |= rule.text;
+        reads.link |= rule.link;
+    }
+    return reads;
+}
+
+bool ContentFilter::Compiled::matches(const FilterInput& article) const {
+    const auto found = [this](bool chosen, const QString& field, int length = kMaxFieldLength) {
+        return chosen && expression.matchView(QStringView(field).left(length)).hasMatch();
+    };
+    return any || found(title, article.title) || found(summary, article.summary) || found(author, article.author)
+        || found(link, article.link) || found(text, article.text, kMaxTextLength);
+}
+
+std::optional<qint64> ContentFilter::matchingRule(const FilterInput& article, Stats* stats) const {
     QElapsedTimer timer;
     for (const auto& rule : m_rules) {
+        if (rule.feeds && !rule.feeds->contains(article.feedId)) continue;
         if (stats) timer.start();
-        const bool hit = (rule.title && rule.expression.matchView(t).hasMatch())
-            || (rule.summary && rule.expression.matchView(s).hasMatch());
+        const bool hit = rule.matches(article);
         if (stats) {
             auto& entry = (*stats)[rule.id];
             const auto spent = timer.nsecsElapsed();
@@ -262,6 +296,13 @@ std::optional<qint64> ContentFilter::matchingRule(const QString& title, const QS
         if (hit) return rule.id;
     }
     return std::nullopt;
+}
+
+QList<qint64> ContentFilter::matchingRules(const FilterInput& article) const {
+    QList<qint64> ids;
+    for (const auto& rule : m_rules)
+        if ((!rule.feeds || rule.feeds->contains(article.feedId)) && rule.matches(article)) ids << rule.id;
+    return ids;
 }
 
 }

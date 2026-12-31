@@ -265,6 +265,7 @@ same synthetic library on each platform and check a restart. The
 [motion checklist](MOTION-CHECKLIST.md) covers transitions and reduced motion.
 [Article paging](article-paging.md) describes how to benchmark article paging and records
 the results.
+[How rules work](filter-rules.md) covers rules that hide articles or act on new ones, and what they cost.
 
 Omarchy’s app preview can capture a clean window with a temporary database, settings
 and icon cache. For example, to inspect Settings with a light theme, run

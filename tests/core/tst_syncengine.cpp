@@ -8,6 +8,7 @@
 #include <limits>
 #include <utility>
 #include "store/Store.h"
+#include "parse/Opml.h"
 #include "Url.h"
 #include "sync/SyncEngine.h"
 #include "sources/LocalSource.h"
@@ -27,6 +28,59 @@ static QByteArray fixture(const char* name) {
 #define RUN_AND_WAIT(engine, call) \
     do { QSignalSpy done_(&(engine), &SyncEngine::finished); call; \
          QTRY_VERIFY_WITH_TIMEOUT(done_.count() == 1, 10000); } while (0)
+
+static constexpr qint64 kRuleNow = 1'800'000'000;
+// A server account with two feeds whose backlog is already here.
+struct RuleEnv {
+    Store store;
+    SyncEngine engine{store};
+    qint64 account = 0;
+    ItemBatch batch;
+    StateSnapshot state;
+    QString stateError;
+    QList<PendingAction> pushed;
+    bool atomic = false;     // like Miniflux: subscriptions, articles and flags in one transaction of another connection
+
+    explicit RuleEnv(const QString& path = ":memory:") {
+        if (!store.open(path)) qFatal("cannot open the library");
+        if (store.accounts().isEmpty()) {
+            AccountRecord a; a.kind = "freshrss"; a.name = "R";
+            FeedRecord f; f.accountId = rill::AccountFixture::insert(store, a); f.title = "F";
+            f.url = "https://r/1"; f.remoteId = "feed/1"; store.upsertFeed(f);
+            f.url = "https://r/2"; f.remoteId = "feed/2"; store.upsertFeed(f);
+            store.setAccountSyncResult(f.accountId, kRuleNow - 60, {});
+        }
+        account = store.accounts().first().id;
+        state.available = true;
+        engine.setClock([] { return kRuleNow; });
+        engine.setSourceFactory([this](const AccountRecord&, QObject* parent) {
+            auto* source = new FakeSource(parent);
+            source->batch = batch; source->state = state; source->stateError = stateError; source->pushedSink = &pushed;
+            if (atomic) {
+                source->subs.authoritative = source->subs.atomicImport = true;
+                source->subs.feeds = store.feeds(account);
+            }
+            return source;
+        });
+    }
+    // The article arrives unread and unstarred; the server's flags follow in the same refresh.
+    void arrive(const QString& id, const QString& title, const QString& feed = "feed/1", qint64 published = kRuleNow) {
+        ArticleRecord a; a.remoteId = a.guid = id; a.feedRemoteId = feed; a.title = title; a.publishedAt = published;
+        batch.remoteArticles << a;
+        state.unreadRemoteIds << id;
+    }
+    void refresh() { QSignalSpy done(&engine, &SyncEngine::finished); engine.refreshAccount(account); QTRY_COMPARE(done.count(), 1); }
+    ArticleRecord row(const QString& id) const { return store.articleByRemoteId(account, id).value_or(ArticleRecord{}); }
+    QStringList queued() const {
+        QStringList out;
+        for (const auto& a : store.pendingActions(account)) out << a.action + ' ' + store.article(*a.articleId)->remoteId;
+        return out;
+    }
+    qint64 rule(const QString& pattern, bool read, bool star) {
+        FilterRule r; r.pattern = pattern; r.kind = FilterRule::Kind::Act; r.markRead = read; r.star = star;
+        return store.saveFilterRule(r).id;
+    }
+};
 
 class tst_syncengine : public QObject {
     Q_OBJECT
@@ -1515,6 +1569,179 @@ private slots:
         QVERIFY(!s.account(acc).has_value());
         QCOMPARE(s.feeds(acc).size(), 0);
         QCOMPARE(s.articles({ViewKind::All}).size(), 0);
+    }
+    // ---- rules that act on new articles --------------------------------------
+
+    void rulesActAfterTheServerState_data() {
+        QTest::addColumn<bool>("atomic");
+        QTest::newRow("article by article") << false;
+        QTest::newRow("in one import") << true;
+    }
+    void rulesActAfterTheServerState() {
+        QFETCH(bool, atomic);
+        QTemporaryDir dir;
+        RuleEnv e(dir.filePath("rules.db"));
+        e.atomic = atomic;
+        QVERIFY(e.rule("rust", true, true));
+        e.arrive("1", "Rust news"); e.arrive("2", "Garden"); e.arrive("3", "Rust, read and starred elsewhere");
+        e.state.unreadRemoteIds.remove("3"); e.state.starredRemoteIds << "3";
+        e.refresh();
+        QVERIFY(e.row("1").isRead && e.row("1").isStarred);                // the fetched state did not undo it
+        QVERIFY(!e.row("2").isRead && !e.row("2").isStarred);
+        QCOMPARE(e.queued(), (QStringList{"read 1", "star 1"}));           // nothing to send for the third
+        QVERIFY(!e.store.hasArrivedArticles(e.account));
+        // The next refresh sends both before it asks for the flags. Until the server lists them, they stay.
+        e.state.unreadRemoteIds.remove("1"); e.state.starredRemoteIds << "1";
+        e.refresh();
+        QCOMPARE(e.pushed.size(), 2);
+        QVERIFY(e.queued().isEmpty());
+        QVERIFY(e.row("1").isRead && e.row("1").isStarred);
+        // A later change made elsewhere wins: the rule has acted.
+        e.state.unreadRemoteIds << "1"; e.state.starredRemoteIds.remove("1");
+        e.batch.remoteArticles.first().title = "Rust news, updated";
+        e.refresh();
+        QVERIFY(!e.row("1").isRead && !e.row("1").isStarred);
+        QCOMPARE(e.row("1").title, "Rust news, updated");
+        QVERIFY(e.queued().isEmpty());
+    }
+    void rulesWaitForAStateThatFailedOrAQuit() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("rules.db");
+        {
+            RuleEnv e(path);
+            QVERIFY(e.rule("rust", true, false));
+            e.arrive("1", "Rust news");
+            e.stateError = "network: offline";
+            e.refresh();
+            QVERIFY(e.row("1").id && !e.row("1").isRead);
+            QVERIFY(e.queued().isEmpty());
+            QVERIFY(e.store.hasArrivedArticles(e.account));
+            e.rule("news", false, true);                                     // came after the article
+        }
+        RuleEnv e(path);                                                     // Rill quit and started again
+        e.state.unreadRemoteIds << "1";
+        e.refresh();                                                         // the article is not in this batch
+        QVERIFY(e.row("1").isRead && !e.row("1").isStarred);
+        QCOMPARE(e.queued(), QStringList{"read 1"});
+        QVERIFY(!e.store.hasArrivedArticles(e.account));
+    }
+    void rulesWaitForTheStateOfTheirFeed() {
+        RuleEnv e;
+        QVERIFY(e.rule("rust", true, false));
+        e.batch.remoteArticles.clear();
+        e.arrive("1", "Rust", "feed/1"); e.arrive("2", "Rust", "feed/2");
+        // Both feeds have articles already, so neither batch is a backlog.
+        e.state = {}; e.state.available = true;
+        e.state.byFeed = QHash<QString, RemoteStateIds>{{"feed/1", {.unreadRemoteIds = {"1"}, .starredRemoteIds = {}}}};
+        e.refresh();
+        QVERIFY(e.row("1").isRead && !e.row("2").isRead);
+        QVERIFY(e.store.hasArrivedArticles(e.account));
+        e.state.byFeed->insert("feed/2", {.unreadRemoteIds = {"2"}, .starredRemoteIds = {}});
+        e.state.byFeed->insert("feed/1", {});
+        e.refresh();
+        QVERIFY(e.row("2").isRead);
+        QVERIFY(!e.store.hasArrivedArticles(e.account));
+    }
+    void rulesSkipTheBacklogOfAnAccountOrFeed_data() { rulesActAfterTheServerState_data(); }
+    void rulesSkipTheBacklogOfAnAccountOrFeed() {
+        QFETCH(bool, atomic);
+        QTemporaryDir dir;
+        RuleEnv e(dir.filePath("rules.db"));
+        e.atomic = atomic;
+        QVERIFY(e.rule("rust", true, true));
+        AccountRecord a; a.kind = "miniflux"; a.name = "New";
+        e.account = rill::AccountFixture::insert(e.store, a);
+        FeedRecord f; f.accountId = e.account; f.url = "https://m/1"; f.title = "M"; f.remoteId = "feed/1"; e.store.upsertFeed(f);
+        f.url = "https://m/2"; f.remoteId = "feed/2"; e.store.upsertFeed(f);
+        e.arrive("1", "Rust backlog");
+        e.stateError = "auth: expired";                                      // the first sync has to start again
+        e.refresh();
+        e.stateError.clear();
+        e.arrive("2", "Rust since then");
+        e.refresh();
+        QVERIFY(!e.row("1").isRead && !e.row("2").isRead);
+        // That sync covered every feed, also one without articles.
+        e.arrive("3", "Rust", "feed/2");
+        e.refresh();
+        QVERIFY(e.row("3").isRead);
+        // A feed subscribed later brings its own backlog first.
+        f.url = "https://m/3"; f.remoteId = "feed/3"; e.store.upsertFeed(f);
+        e.refresh();                                                         // the server has not fetched it yet
+        e.arrive("4", "Rust old", "feed/3");
+        e.refresh();
+        QVERIFY(e.row("4").id && !e.row("4").isRead);
+        e.arrive("5", "Rust new", "feed/3");
+        e.refresh();
+        QVERIFY(e.row("5").isRead && !e.row("4").isRead);
+        // The same address under a new stream returns everything with new ids.
+        f.remoteId = "feed/30"; e.store.upsertFeed(f);
+        e.arrive("40", "Rust old", "feed/30");
+        e.refresh();
+        QVERIFY(e.row("40").id && !e.row("40").isRead);
+    }
+    void rulesLeaveAReturningArticleAlone_data() { rulesActAfterTheServerState_data(); }
+    void rulesLeaveAReturningArticleAlone() {
+        // Miniflux lists recent entries again every day, and any entry that changed elsewhere.
+        QFETCH(bool, atomic);
+        QTemporaryDir dir;
+        RuleEnv e(dir.filePath("rules.db"));
+        e.atomic = atomic;
+        QVERIFY(e.rule("rust", false, true));
+        e.engine.setRetentionDays(7);
+        e.arrive("1", "Garden", "feed/1", kNow - 20 * 86400);
+        e.state.unreadRemoteIds.clear();
+        e.refresh();
+        QVERIFY(!e.row("1").id);                                              // read and old: deleted
+        e.batch.remoteArticles.first().title = "Rust";
+        e.state.unreadRemoteIds << "1";
+        e.refresh();
+        QVERIFY(e.row("1").id && !e.row("1").isStarred);
+        QVERIFY(e.queued().isEmpty());
+    }
+    void anImportThatRemovesAFeedReportsItsRule() {
+        QTemporaryDir dir;
+        RuleEnv e(dir.filePath("rules.db"));
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.star = true;
+        rule.feedId = e.store.feeds(e.account).last().id;
+        QVERIFY(e.store.saveFilterRule(rule).error.isEmpty());
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* source = new FakeSource(parent);
+            source->subs.authoritative = source->subs.atomicImport = true;
+            source->subs.feeds = {e.store.feeds(e.account).first()};
+            source->state.available = true;
+            return source;
+        });
+        QSignalSpy changed(&e.store, &Store::filterRulesChanged);
+        e.refresh();
+        QTRY_COMPARE(changed.count(), 1);
+        QVERIFY(e.store.filterRules().isEmpty());
+    }
+    void rulesActOnLocalFeedsWithoutAQueue() {
+        FakeHttpServer http;
+        const auto feed = [](const QStringList& titles) {
+            QByteArray items;
+            for (const auto& t : titles) items += "<item><guid>" + t.toUtf8() + "</guid><title>" + t.toUtf8() + "</title></item>";
+            return "<rss version=\"2.0\"><channel><title>F</title>" + items + "</channel></rss>";
+        };
+        http.routeStatic("/feed", 200, feed({"Rust one"}));
+        Store s; QVERIFY(s.open(":memory:"));
+        SyncEngine e(s); useLocal(e);
+        FilterRule star; star.pattern = "rust"; star.kind = FilterRule::Kind::Act; star.star = star.markRead = true;
+        QVERIFY(s.saveFilterRule(star).error.isEmpty());
+        AccountRecord a; a.kind = "local"; a.name = "Local"; a.id = rill::AccountFixture::insert(s, a);
+        OpmlDocument opml; opml.rootFeeds << OpmlFeed{.title = "F", .xmlUrl = http.baseUrl() + "/feed", .htmlUrl = {}};
+        const auto imported = s.importOpml(a.id, opml);
+        QVERIFY(imported && imported->imported == 1);
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        QCOMPARE(s.articles({ViewKind::All}).size(), 1);
+        QVERIFY(!s.articles({ViewKind::All}).first().isStarred);              // an import brings a backlog
+        http.routeStatic("/feed", 200, feed({"Rust one", "Rust two"}));
+        RUN_AND_WAIT(e, e.refreshAll(true));
+        const auto starred = s.articles({ViewKind::All, 0, 0, ViewFilter::Starred});
+        QCOMPARE(starred.size(), 1);
+        QCOMPARE(starred.first().title, "Rust two");
+        QVERIFY(starred.first().isRead);
+        QCOMPARE(s.pendingActionCount(), 0);
     }
 };
 QTEST_GUILESS_MAIN(tst_syncengine)

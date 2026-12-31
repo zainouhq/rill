@@ -78,6 +78,7 @@ private:
     void fetchImport(Source* source, const AccountRecord& account, const SubscriptionSnapshot& subs, SyncCursor cursor);
     void finishAccount(Source* source, AccountRecord account, const QString& error, qint64 syncedAt = 0);
     bool reconcile(const AccountRecord& account, const SubscriptionSnapshot& snap, bool accountWideIds, QString& error);
+    bool runArrivalRules(const AccountRecord& account, const StateSnapshot& state);
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);
     void setSyncing(bool on);
     void maybePrune();

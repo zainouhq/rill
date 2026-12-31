@@ -64,6 +64,13 @@ bool hasFilterColumns(const QSqlDatabase& db) {
                   "FROM articles a, filter_rules r LIMIT 0");
 }
 
+bool hasRuleActions(const QSqlDatabase& db) {
+    QSqlQuery q(db);
+    return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.account_id, r.folder_id, "
+                  "r.feed_id, f.backlog_revision, n.article_id, n.last_rule, m.feed_id "
+                  "FROM filter_rules r, feeds f, arrived_articles n, refilter_feeds m LIMIT 0");
+}
+
 // Rules hide an article unless it is starred. Read Later rows are never flagged.
 constexpr auto kVisible = "(a.filtered = 0 OR a.is_starred = 1)";
 
@@ -359,6 +366,8 @@ bool Store::endBulk(bool success) {
     if (!success) m_bulkFailed = true;
     // Read Later changes become sync ops in the transaction that made them.
     if (m_bulkDepth == 1 && !m_bulkFailed && !journalReadLaterChanges()) m_bulkFailed = true;
+    // A feed that moved into or out of a folder may be under other rules now.
+    if (m_bulkDepth == 1 && !m_bulkFailed && m_pendingFeedsChanged && !refilterMovedFeeds()) m_bulkFailed = true;
     if (--m_bulkDepth > 0) return !m_bulkFailed;
     const bool abort = std::exchange(m_bulkFailed, false);
     const bool committed = !abort && m_db.commit();
@@ -429,6 +438,7 @@ void Store::publishImport(QObject* context, const std::function<bool()>& current
     connect(&db, &Store::feedsChanged, this, &Store::feedsChanged);
     connect(&db, &Store::articlesChanged, this, &Store::articlesChanged);
     connect(&db, &Store::pendingActionsChanged, this, &Store::pendingActionsChanged);
+    connect(&db, &Store::filterRulesChanged, this, &Store::filterRulesChanged);
     auto error = std::make_shared<QString>();
     auto* thread = QThread::create([target = writer.get(), publish = std::move(publish), error] {
         std::unique_ptr<Store> owner(target);
@@ -462,7 +472,16 @@ void Store::publishImport(QObject* context, const std::function<bool()>& current
 
 void Store::signalFeedsChanged() {
     ++m_writeStamp;
+    m_filterSerial = 0;   // a limited rule may cover other feeds now
     if (m_bulkDepth > 0) { m_pendingFeedsChanged = true; return; }
+    QSqlQuery moved(m_db);
+    const bool refilter = moved.exec("SELECT 1 FROM refilter_feeds LIMIT 1") && moved.next();
+    moved.finish();
+    // When this fails, the noted feeds wait for the next change.
+    if (refilter && beginBulk(/*reserveWriter=*/true)) {
+        m_pendingFeedsChanged = true;
+        if (endBulk()) return;
+    }
     emit feedsChanged();
 }
 
@@ -567,7 +586,11 @@ bool Store::initializeSchema(QString* error) {
     }
     if (!hasFeedPreferences(m_db))
         return refuse(OpenError::Incompatible, QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
-    if (!hasFilterColumns(m_db))
+    if (version < 10) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV10)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (!hasFilterColumns(m_db) || !hasRuleActions(m_db))
         return refuse(OpenError::Incompatible, QStringLiteral("Incompatible article rules. Keep the original database as a backup."));
     if (!hasTagTables(m_db))
         return refuse(OpenError::Incompatible, QStringLiteral("Incompatible Read Later tags. Keep the original database as a backup."));
@@ -686,16 +709,27 @@ void Store::updateAccount(const AccountRecord& a) {
 }
 
 bool Store::setAccountSyncResult(qint64 id, std::optional<qint64> lastSyncAt, const QString& error) {
+    if (!beginBulk()) return false;
     QSqlQuery q(m_db);
+    if (lastSyncAt) {
+        // A complete sync ends the backlog of a server's feeds: the first one that of every feed,
+        // a later one that of each feed whose first articles it brought. Local feeds are fetched one
+        // by one, so writeArticles ends theirs.
+        q.prepare("UPDATE feeds SET backlog_revision = address_revision WHERE account_id = ? "
+                  "AND backlog_revision IS NOT address_revision AND EXISTS (SELECT 1 FROM accounts ac "
+                  "WHERE ac.id = feeds.account_id AND ac.kind NOT IN ('local', 'readlater') "
+                  "AND (COALESCE(ac.last_sync_at, 0) = 0 OR EXISTS (SELECT 1 FROM articles a WHERE a.feed_id = feeds.id)))");
+        q.addBindValue(id);
+        if (!exec(q, "setAccountSyncResult/backlog")) return endBulk(false);
+    }
     q.prepare(lastSyncAt ? "UPDATE accounts SET last_sync_at = ?, last_error = ? WHERE id = ?"
                          : "UPDATE accounts SET last_error = ? WHERE id = ?");
     if (lastSyncAt) q.addBindValue(*lastSyncAt);
     q.addBindValue(nullIfEmpty(error));
     q.addBindValue(id);
-    if (!exec(q, "setAccountSyncResult") || q.numRowsAffected() != 1) return false;
-    if (m_bulkDepth) m_pendingSyncResult = true;
-    else emit accountsChanged();
-    return true;
+    if (!exec(q, "setAccountSyncResult") || q.numRowsAffected() != 1) return endBulk(false);
+    m_pendingSyncResult = true;
+    return endBulk();
 }
 
 void Store::setAccountAuthToken(qint64 id, const QString& token) {
@@ -730,12 +764,14 @@ bool Store::replaceCredential(const AccountRecord& previous, const QString& refe
 }
 
 bool Store::removeAccount(qint64 id, const std::optional<QString>& expectedToken) {
+    const int rules = filterRuleCount();
     QSqlQuery q(m_db);
     q.prepare(expectedToken ? "DELETE FROM accounts WHERE id = ? AND auth_token IS ?" : "DELETE FROM accounts WHERE id = ?");
     q.addBindValue(id);
     if (expectedToken) q.addBindValue(nullIfEmpty(*expectedToken));
     if (!exec(q, "removeAccount") || q.numRowsAffected() != 1) return false;
     signalFeedsChanged();
+    if (filterRuleCount() != rules) emit filterRulesChanged();   // those limited to it went with it
     signalArticlesChanged();
     emit accountsChanged();
     signalPendingActionsChanged();
@@ -1023,9 +1059,11 @@ bool Store::removeFolder(qint64 id) {
         q.addBindValue(optId(f->parentId)); q.addBindValue(f->accountId); q.addBindValue(id);
         if (!exec(q, "removeFolder/promote")) return endBulk(false);
     }
+    const int rules = filterRuleCount();
     q.prepare("DELETE FROM folders WHERE id = ?");
     q.addBindValue(id);
     if (!exec(q, "removeFolder") || q.numRowsAffected() != 1) return endBulk(false);
+    if (filterRuleCount() != rules) m_pendingRulesChanged = true;   // those limited to it went with it
     if (removeScopedActions(QStringLiteral("folder:%1").arg(id)) > 0) signalPendingActionsChanged();
     signalFeedsChanged();
     return endBulk();
@@ -1058,9 +1096,12 @@ qint64 Store::upsertFeed(const FeedRecord& f) {
         const QVariantList values{optId(f.folderId), nullIfEmpty(f.remoteId), f.url, nullIfEmpty(f.siteUrl), notNullText(f.title), f.sortOrder};
         QSqlQuery q(m_db);
         // Another website has another icon. A page of the same host can have its own too.
-        q.prepare("UPDATE feeds SET icon_path = CASE WHEN site_url IS ? THEN icon_path END, "
+        // A replacement stream under the same address brings its articles again, as a new backlog.
+        q.prepare("UPDATE feeds SET backlog_revision = CASE WHEN remote_id IS NULL OR remote_id IS ? THEN backlog_revision END, "
+                  "icon_path = CASE WHEN site_url IS ? THEN icon_path END, "
                   "folder_id = ?, remote_id = ?, url = ?, site_url = ?, title = ?, sort_order = ? WHERE id = ? AND "
                   "(folder_id IS NOT ? OR remote_id IS NOT ? OR url IS NOT ? OR site_url IS NOT ? OR title IS NOT ? OR sort_order IS NOT ?)");
+        q.addBindValue(nullIfEmpty(f.remoteId));
         q.addBindValue(nullIfEmpty(f.siteUrl));
         for (const auto& v : values) q.addBindValue(v);
         q.addBindValue(id);
@@ -1315,7 +1356,8 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
         if (!id) return endBulk(false);
         signalFeedsChanged();
     }
-    return endBulk(upsertArticles(id, items, fetchedAt).ok);
+    // A corrected address of the same publisher can bring new articles. No server state follows.
+    return endBulk(upsertArticles(id, items, fetchedAt).ok && runArrivalRules(f.accountId));
 }
 
 void Store::updateFeedState(const FeedRecord& f) {
@@ -1349,10 +1391,12 @@ std::optional<Store::FeedCounts> Store::feedCounts(qint64 id) const {
 
 bool Store::removeFeed(qint64 id) {
     if (!beginBulk()) return false;
+    const int rules = filterRuleCount();
     QSqlQuery q(m_db);
     q.prepare("DELETE FROM feeds WHERE id = ?");
     q.addBindValue(id);
     if (!exec(q, "removeFeed") || q.numRowsAffected() != 1) return endBulk(false);
+    if (filterRuleCount() != rules) m_pendingRulesChanged = true;   // those limited to it went with it
     removeScopedActions(QStringLiteral("feed:%1").arg(id));
     signalFeedsChanged();
     signalArticlesChanged();
@@ -1529,10 +1573,19 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     const auto* rules = filterState();
     if (!subscription || !rules) return false;
     const auto revision = subscription->addressRevision;
+    QSqlQuery backlog(m_db);
+    backlog.prepare("SELECT backlog_revision FROM feeds WHERE id = ?");
+    backlog.addBindValue(feedId);
+    if (!exec(backlog, "upsertArticles/backlog") || !backlog.next()) return false;
+    const bool fetchedBefore = !backlog.isNull(0);
+    // Another address is another publisher, unless it serves articles that are already here.
+    bool samePublisher = fetchedBefore && backlog.value(0).toLongLong() == revision;
+    backlog.finish();
+    QList<qint64> arrived;
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
-        const bool filtered = rules->hides(feedId, it.title, it.summary);
         const QString body = HtmlText::toPlainText(it.contentHtml);
+        const bool filtered = rules->hides({it.title, it.summary, it.author, body, it.url, feedId});
         const QVariant url = nullIfEmpty(it.url), author = nullIfEmpty(it.author);
         QSqlQuery find(m_db);
         // GUIDs belong to publishers. Across address changes match the link as
@@ -1570,6 +1623,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
             if (original.lastError().isValid()) return false;
         }
         if (match) {
+            samePublisher = true;
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET reader_html=CASE WHEN url IS ? THEN reader_html END, "
                       "url=?, title=?, author=?, summary=?, content_html=?, body_text=?, address_revision=?, filtered=? WHERE id=? "
@@ -1591,7 +1645,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid = ? AND address_revision = ?");
         pruned.addBindValue(fetchedAt); pruned.addBindValue(feedId); pruned.addBindValue(it.guid); pruned.addBindValue(revision);
         if (!exec(pruned, "upsertArticles/pruned")) return false;
-        if (pruned.numRowsAffected() > 0) continue;
+        if (pruned.numRowsAffected() > 0) { samePublisher = true; continue; }
         // Leave the original row intact. Only conflicting rows need a separate
         // storage key for UNIQUE(feed_id, guid). Look them up by source_guid.
         const auto guid = conflict ? QUuid::createUuid().toString(QUuid::WithoutBraces) : it.guid;
@@ -1604,7 +1658,14 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         q.addBindValue(revision); q.addBindValue(conflict ? QVariant(it.guid) : QVariant()); q.addBindValue(filtered ? 1 : 0);
         if (!exec(q, "upsertArticles/insert") || q.numRowsAffected() != 1) return false;
         ++result.inserted;
+        arrived << q.lastInsertId().toLongLong();
     }
+    QSqlQuery settle(m_db);
+    settle.prepare("UPDATE feeds SET backlog_revision = address_revision WHERE id = ? AND backlog_revision IS NOT address_revision");
+    settle.addBindValue(feedId);
+    if (!exec(settle, "upsertArticles/settle")) return false;
+    if (rules->acting && fetchedBefore && samePublisher)
+        for (auto id : std::as_const(arrived)) if (!noteArrival(id)) return false;
     // Only a complete fetch can show that the publisher dropped a pruned item.
     // Otherwise a corrected entry would come back as unread on the next refresh.
     if (complete && !items.isEmpty()) {
@@ -1633,7 +1694,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     const QString body = a.bodyText.isEmpty() ? HtmlText::toPlainText(a.contentHtml.isEmpty() ? a.readerHtml : a.contentHtml) : a.bodyText;
     const auto* rules = filterState();
     if (!rules) return 0;
-    const bool filtered = rules->hides(a.feedId, a.title, a.summary);
+    const auto hidden = [&](const QString& link) { return rules->hides({a.title, a.summary, a.author, body, link, a.feedId}); };
     if (!exec(find, "insertRemoteArticle/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
@@ -1654,7 +1715,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
                   "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END), filtered=? WHERE id=?");
         q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(a.title);
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
-        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(filtered ? 1 : 0);
+        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(hidden(url) ? 1 : 0);
         q.addBindValue(id);
         if (!exec(q, "insertRemoteArticle/update")) return 0;
         signalArticlesChanged();
@@ -1667,10 +1728,11 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     q.addBindValue(a.title); q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.publishedAt); q.addBindValue(a.summary);
     q.addBindValue(a.contentHtml); q.addBindValue(body); q.addBindValue(nullIfEmpty(a.readerHtml));
     q.addBindValue(a.isRead ? 1 : 0); q.addBindValue(a.isStarred ? 1 : 0); q.addBindValue(a.fetchedAt);
-    q.addBindValue(filtered ? 1 : 0);
+    q.addBindValue(hidden(a.url) ? 1 : 0);
     if (!exec(q, "insertRemoteArticle/insert")) return 0;
     signalArticlesChanged();
-    return q.lastInsertId().toLongLong();
+    const qint64 id = q.lastInsertId().toLongLong();
+    return !rules->acting || noteArrival(id) ? id : 0;
 }
 
 QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields,
@@ -2819,13 +2881,15 @@ int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds)
             + QStringList(accountIds.size(), "?").join(',') + "))";
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
     if (!beginBulk()) return 0;
-    // Locally fetched rows (no remote id) leave a tombstone so the next fetch of a feed that still
-    // carries them can't re-insert them as unread; a FreshRSS row only returns with the server's flags.
+    // Every row leaves a tombstone. It stops the next fetch of a local feed that still carries the
+    // article from re-inserting it as unread. A server's article may return, with the server's flags,
+    // but noteArrival then knows that it is not new. That one stays until the feed is removed: a
+    // server can return an article of any age, for instance after an edit on another device.
     QSqlQuery mark(m_db);
     // Historical rows cannot suppress a different publisher's current items.
     mark.prepare("INSERT OR REPLACE INTO pruned_articles(feed_id, guid, seen_at, address_revision) "
-                 "SELECT feed_id, COALESCE(source_guid, guid), ?, address_revision FROM articles WHERE remote_id IS NULL "
-                 "AND address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id) AND " + where);
+                 "SELECT feed_id, COALESCE(source_guid, guid), ?, address_revision FROM articles WHERE "
+                 "address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id) AND " + where);
     mark.addBindValue(now); mark.addBindValue(cutoff);
     for (auto id : accountIds) mark.addBindValue(id);
     int n = 0;
@@ -2840,7 +2904,7 @@ int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds)
     return endBulk() ? n : 0;
 }
 
-// ---- rules that hide articles ------------------------------------------
+// ---- rules --------------------------------------------------------------
 
 namespace {
 QString busy() { return QStringLiteral("The library is busy. Try again in a moment."); }
@@ -2852,15 +2916,41 @@ QString tooSlow(const FilterRule& rule) {
 std::optional<qint64> overBudget(const ContentFilter::Stats& stats, const Store::FilterBudget& budget) {
     for (auto it = stats.cbegin(); it != stats.cend(); ++it) {
         const auto samples = it->evaluations - 1;
-        if (samples >= std::max(budget.minSamples, 1) && it->nanos - it->worstNanos > budget.maxAverageNanos * samples)
+        const auto spent = it->nanos - it->worstNanos;
+        const int enough = std::max(budget.minSamples, 1);
+        // Long texts can cost so much that waiting for a fair average would freeze the window.
+        if (samples >= enough ? spent > budget.maxAverageNanos * samples : spent > budget.maxAverageNanos * enough * 20)
             return it.key();
     }
     return std::nullopt;
 }
 FilterRule normalized(FilterRule rule) {
-    if (!rule.regex) rule.pattern = rule.pattern.simplified();
+    if (!rule.regex || rule.pattern.trimmed().isEmpty()) rule.pattern = rule.pattern.simplified();
+    if (rule.kind == FilterRule::Kind::Hide) rule.markRead = rule.star = false;
+    if (rule.feedId) rule.folderId = 0;
+    if (rule.feedId || rule.folderId) rule.accountId = 0;
     return rule;
 }
+// What a rule sees of article `a`. The last columns are only read for a rule that needs them: a rule
+// change goes through the whole library, and the text is long.
+QString inputColumns(ContentFilter::Reads reads) {
+    QString sql = QStringLiteral("a.feed_id, a.title, a.summary");
+    if (reads.author) sql += QStringLiteral(", a.author");
+    if (reads.link) sql += QStringLiteral(", a.url");
+    if (reads.text) sql += QStringLiteral(", substr(a.body_text, 1, %1)").arg(ContentFilter::kMaxTextLength);
+    return sql;
+}
+FilterInput inputFrom(const QSqlQuery& q, int column, ContentFilter::Reads reads) {
+    FilterInput article;
+    article.feedId = q.value(column).toLongLong();
+    article.title = q.value(++column).toString();
+    article.summary = q.value(++column).toString();
+    if (reads.author) article.author = q.value(++column).toString();
+    if (reads.link) article.link = q.value(++column).toString();
+    if (reads.text) article.text = q.value(++column).toString();
+    return article;
+}
+bool hides(const FilterRule& rule) { return rule.enabled && rule.kind == FilterRule::Kind::Hide; }
 }
 
 Store::FilterBudget Store::setFilterBudget(FilterBudget budget) { return std::exchange(s_filterBudget, budget); }
@@ -2947,14 +3037,15 @@ bool Store::hasOrderedIndex() const {
     return *m_orderedIndex;
 }
 
-bool Store::FilterState::hides(qint64 feedId, const QString& title, const QString& summary) const {
-    return !filter.isEmpty() && !readLaterFeeds.contains(feedId) && filter.matchingRule(title, summary).has_value();
+bool Store::FilterState::hides(const FilterInput& article) const {
+    return !hide.isEmpty() && !readLaterFeeds.contains(article.feedId) && hide.matchingRule(article).has_value();
 }
 
 std::optional<QList<FilterRule>> Store::loadFilterRules() const {
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    if (!q.exec("SELECT id, pattern, is_regex, match_title, match_summary, enabled FROM filter_rules ORDER BY id")) {
+    if (!q.exec("SELECT id, pattern, is_regex, match_title, match_summary, enabled, match_author, match_text, match_link, "
+                "acts, mark_read, star, account_id, folder_id, feed_id FROM filter_rules ORDER BY id")) {
         qCWarning(rillStore) << "filterRules failed:" << q.lastError().text();
         return std::nullopt;
     }
@@ -2967,6 +3058,15 @@ std::optional<QList<FilterRule>> Store::loadFilterRules() const {
         r.title = q.value(3).toBool();
         r.summary = q.value(4).toBool();
         r.enabled = q.value(5).toBool();
+        r.author = q.value(6).toBool();
+        r.text = q.value(7).toBool();
+        r.link = q.value(8).toBool();
+        r.kind = q.value(9).toBool() ? FilterRule::Kind::Act : FilterRule::Kind::Hide;
+        r.markRead = q.value(10).toBool();
+        r.star = q.value(11).toBool();
+        r.accountId = q.value(12).toLongLong();
+        r.folderId = q.value(13).toLongLong();
+        r.feedId = q.value(14).toLongLong();
         rules << r;
     }
     if (q.lastError().isValid()) return std::nullopt;
@@ -2977,7 +3077,7 @@ QList<FilterRule> Store::filterRules() const { return loadFilterRules().value_or
 
 bool Store::hasActiveFilters() const {
     QSqlQuery q(m_db);
-    if (!q.exec("SELECT EXISTS (SELECT 1 FROM filter_rules WHERE enabled = 1)") || !q.next()) return true;
+    if (!q.exec("SELECT EXISTS (SELECT 1 FROM filter_rules WHERE enabled = 1 AND acts = 0)") || !q.next()) return true;
     return q.value(0).toBool();
 }
 
@@ -3001,14 +3101,53 @@ const Store::FilterState* Store::filterState() const {
     auto state = std::make_shared<FilterState>();
     state->rules = *rules;
     // Compile the rules only when they change.
-    state->filter = m_filterState && m_filterState->rules == *rules ? m_filterState->filter : ContentFilter(*rules);
+    if (m_filterState && m_filterState->rules == *rules) {
+        state->hide = m_filterState->hide;
+        state->act = m_filterState->act;
+        state->acting = m_filterState->acting;
+    } else {
+        QList<FilterRule> hide, act;
+        for (const auto& rule : *rules) (rule.kind == FilterRule::Kind::Hide ? hide : act) << rule;
+        state->hide = ContentFilter(hide);
+        state->act = ContentFilter(act);
+        state->acting = !act.isEmpty();
+    }
+    // Which feeds a limited rule covers changes on its own, when a feed or folder moves.
+    for (const auto& rule : *rules) {
+        if (!rule.enabled || !rule.limited()) continue;
+        const auto feeds = ruleFeeds(rule);
+        if (!feeds) return nullptr;
+        (rule.kind == FilterRule::Kind::Hide ? state->hide : state->act).limitTo(rule.id, *feeds);
+    }
     state->readLaterFeeds = std::move(readLater);
     m_filterState = std::move(state);
     m_filterSerial = m_bulkDepth > 0 ? m_bulkSerial : 0;
     return m_filterState.get();
 }
 
-QString Store::applyFilterRules(bool enforceBudget) {
+std::optional<QSet<qint64>> Store::ruleFeeds(const FilterRule& rule) const {
+    if (rule.feedId) return QSet<qint64>{rule.feedId};
+    if (rule.folderId) {
+        bool ok = false;
+        const auto feeds = folderFeedIds(rule.folderId, &ok);
+        return ok ? std::optional(feeds) : std::nullopt;
+    }
+    QSqlQuery q(m_db);
+    q.prepare("SELECT id FROM feeds WHERE account_id = ?");
+    q.addBindValue(rule.accountId);
+    if (!exec(q, "ruleFeeds")) return std::nullopt;
+    QSet<qint64> feeds;
+    while (q.next()) feeds.insert(q.value(0).toLongLong());
+    if (q.lastError().isValid()) return std::nullopt;
+    return feeds;
+}
+
+int Store::filterRuleCount() const {
+    QSqlQuery q(m_db);
+    return q.exec("SELECT COUNT(*) FROM filter_rules") && q.next() ? q.value(0).toInt() : -1;
+}
+
+QString Store::applyFilterRules(bool enforceBudget, const QList<qint64>& feeds) {
     Q_ASSERT(m_bulkDepth > 0);
     m_filterSerial = 0;
     const auto* state = filterState();
@@ -3018,14 +3157,17 @@ QString Store::applyFilterRules(bool enforceBudget) {
     QList<qint64> hide, show;
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    if (!q.exec("SELECT a.id, a.feed_id, a.title, a.summary, a.filtered FROM articles a")) return busy();
+    const auto reads = state->hide.reads();
     int row = 0;
+    if (!q.exec("SELECT a.id, a.filtered, " + inputColumns(reads) + " FROM articles a"
+                + (feeds.isEmpty() ? QString() : " WHERE a.feed_id IN (" + articleIds(feeds) + ')'))) return busy();
     while (q.next()) {
-        const auto id = q.value(0).toLongLong(), feedId = q.value(1).toLongLong();
-        const bool want = !state->readLaterFeeds.contains(feedId)
-            && state->filter.matchingRule(q.value(2).toString(), q.value(3).toString(), enforceBudget ? &stats : nullptr);
-        if (want != q.value(4).toBool()) (want ? hide : show) << id;
-        if (enforceBudget && ++row % 32 == 0) {
+        const auto id = q.value(0).toLongLong();
+        const auto article = inputFrom(q, 2, reads);
+        const bool want = !state->readLaterFeeds.contains(article.feedId)
+            && state->hide.matchingRule(article, enforceBudget ? &stats : nullptr);
+        if (want != q.value(1).toBool()) (want ? hide : show) << id;
+        if (enforceBudget && (reads.text || ++row % 32 == 0)) {
             if (const auto slow = overBudget(stats, budget)) {
                 for (const auto& rule : state->rules) if (rule.id == *slow) return tooSlow(rule);
                 return tooSlow({});
@@ -3053,12 +3195,94 @@ QString Store::applyFilterRules(bool enforceBudget) {
     return {};
 }
 
+bool Store::refilterMovedFeeds() {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT feed_id FROM refilter_feeds");
+    if (!exec(q, "refilterMovedFeeds")) return false;
+    QList<qint64> feeds;
+    while (q.next()) feeds << q.value(0).toLongLong();
+    if (q.lastError().isValid()) return false;
+    q.finish();
+    if (feeds.isEmpty()) return true;
+    if (!applyFilterRules(false, feeds).isEmpty()) return false;
+    q.prepare("DELETE FROM refilter_feeds");
+    return exec(q, "refilterMovedFeeds/clear");
+}
+
+bool Store::noteArrival(qint64 articleId) {
+    QSqlQuery q(m_db);
+    q.prepare("INSERT INTO arrived_articles(article_id, last_rule) SELECT a.id, (SELECT MAX(id) FROM filter_rules) "
+              "FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.id = ? AND f.backlog_revision = f.address_revision "
+              "AND NOT EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = a.feed_id AND p.guid = a.guid)");
+    q.addBindValue(articleId);
+    return exec(q, "noteArrival");
+}
+
+bool Store::hasArrivedArticles(qint64 accountId) const {
+    QSqlQuery q(m_db);
+    q.prepare("SELECT 1 FROM arrived_articles n JOIN articles a ON a.id = n.article_id "
+              "JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? LIMIT 1");
+    q.addBindValue(accountId);
+    return !exec(q, "hasArrivedArticles") || q.next();   // a failed lookup leaves the answer to the run
+}
+
+std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::optional<QSet<QString>>& remoteFeeds) {
+    const auto fail = [this] { endBulk(false); return std::nullopt; };
+    if (!beginBulk(/*reserveWriter=*/true)) return std::nullopt;
+    const auto* state = filterState();
+    if (!state) return fail();
+    QHash<qint64, FilterRule> rules;
+    for (const auto& rule : state->rules) rules.insert(rule.id, rule);
+    QSqlQuery q(m_db);
+    q.setForwardOnly(true);
+    const auto reads = state->act.reads();
+    q.prepare("SELECT a.id, n.last_rule, a.is_read, a.is_starred, f.remote_id, " + inputColumns(reads)
+              + " FROM arrived_articles n JOIN articles a ON a.id = n.article_id JOIN feeds f ON f.id = a.feed_id "
+                "WHERE f.account_id = ? ORDER BY a.id");
+    q.addBindValue(accountId);
+    if (!exec(q, "runArrivalRules")) return fail();
+    RuleActions done;
+    QList<qint64> noted;
+    while (q.next()) {
+        if (remoteFeeds && !remoteFeeds->contains(q.value(4).toString())) continue;
+        const auto id = q.value(0).toLongLong(), lastRule = q.value(1).toLongLong();
+        noted << id;
+        bool read = false, star = false;
+        for (auto rule : state->act.matchingRules(inputFrom(q, 5, reads))) {
+            if (rule > lastRule) continue;   // made after the article arrived
+            read |= rules[rule].markRead;
+            star |= rules[rule].star;
+        }
+        if (read && !q.value(2).toBool()) done.read << id;
+        if (star && !q.value(3).toBool()) done.starred << id;
+    }
+    if (q.lastError().isValid()) return fail();
+    q.finish();
+    for (auto id : std::as_const(done.read)) setRead(id, true);
+    for (auto id : std::as_const(done.starred)) setStarred(id, true);
+    constexpr int kChunk = 500;
+    for (qsizetype i = 0; i < noted.size(); i += kChunk) {
+        QSqlQuery clear(m_db);
+        clear.prepare("DELETE FROM arrived_articles WHERE article_id IN (" + articleIds(noted.mid(i, kChunk)) + ')');
+        if (!exec(clear, "runArrivalRules/clear")) return fail();
+    }
+    if (!endBulk()) return std::nullopt;
+    return done;
+}
+
 // Writes and re-evaluates in one reserved transaction, so a rejected rule
 // leaves the stored rules and every article as they were.
 QString Store::changeFilterRules(const std::function<QString()>& write, bool enforceBudget) {
     if (!beginBulk(/*reserveWriter=*/true)) return busy();
-    auto error = write();
-    if (error.isEmpty()) error = applyFilterRules(enforceBudget);
+    const auto hiding = [this] {
+        auto rules = loadFilterRules();
+        if (rules) rules->removeIf([](const FilterRule& rule) { return !hides(rule); });
+        return rules;
+    };
+    const auto before = hiding();
+    auto error = before ? write() : busy();
+    // A rule that acts, or is off, hides nothing.
+    if (error.isEmpty() && hiding() != before) error = applyFilterRules(enforceBudget);
     if (error.isEmpty()) m_pendingRulesChanged = true;
     if (!endBulk(error.isEmpty()) && error.isEmpty()) error = busy();
     m_filterSerial = 0;
@@ -3071,10 +3295,27 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
     qint64 id = rule.id;
     const auto error = changeFilterRules([&]() -> QString {
         QSqlQuery q(m_db);
-        if (id) q.prepare("UPDATE filter_rules SET pattern=?, is_regex=?, match_title=?, match_summary=?, enabled=? WHERE id=?");
-        else q.prepare("INSERT INTO filter_rules(pattern, is_regex, match_title, match_summary, enabled) VALUES (?, ?, ?, ?, ?)");
-        q.addBindValue(rule.pattern); q.addBindValue(rule.regex ? 1 : 0); q.addBindValue(rule.title ? 1 : 0);
-        q.addBindValue(rule.summary ? 1 : 0); q.addBindValue(rule.enabled ? 1 : 0);
+        q.prepare("SELECT (? IS NULL OR EXISTS (SELECT 1 FROM accounts WHERE id = ?)) "
+                  "AND (? IS NULL OR EXISTS (SELECT 1 FROM folders WHERE id = ?)) "
+                  "AND (? IS NULL OR EXISTS (SELECT 1 FROM feeds WHERE id = ?))");
+        const auto target = [](qint64 id) { return id ? QVariant(id) : QVariant(); };
+        for (auto limit : {rule.accountId, rule.folderId, rule.feedId}) { q.addBindValue(target(limit)); q.addBindValue(target(limit)); }
+        if (!exec(q, "saveFilterRule/limit") || !q.next()) return busy();
+        if (!q.value(0).toBool()) return QStringLiteral("The account, folder or feed of this rule was removed.");
+        q.finish();
+        if (rule.enabled && rule.kind == FilterRule::Kind::Act)
+            if (auto slow = scanFilterRule(rule, 0).error; !slow.isEmpty()) return slow;
+        const std::pair<const char*, QVariant> values[] = {
+            {"pattern", notNullText(rule.pattern)}, {"is_regex", int(rule.regex)}, {"match_title", int(rule.title)},
+            {"match_summary", int(rule.summary)}, {"match_author", int(rule.author)}, {"match_text", int(rule.text)},
+            {"match_link", int(rule.link)}, {"enabled", int(rule.enabled)}, {"acts", int(rule.kind == FilterRule::Kind::Act)},
+            {"mark_read", int(rule.markRead)}, {"star", int(rule.star)}, {"account_id", target(rule.accountId)},
+            {"folder_id", target(rule.folderId)}, {"feed_id", target(rule.feedId)}};
+        QStringList names, marks;
+        for (const auto& [name, value] : values) { names << QString::fromLatin1(name); marks << QStringLiteral("?"); }
+        if (id) q.prepare("UPDATE filter_rules SET " + names.join(" = ?, ") + " = ? WHERE id = ?");
+        else q.prepare("INSERT INTO filter_rules(" + names.join(", ") + ") VALUES (" + marks.join(", ") + ')');
+        for (const auto& [name, value] : values) q.addBindValue(value);
         if (id) q.addBindValue(id);
         if (!exec(q, "saveFilterRule")) return busy();
         if (id && q.numRowsAffected() != 1) return QStringLiteral("This rule was removed.");
@@ -3093,6 +3334,8 @@ QString Store::setFilterRuleEnabled(qint64 id, bool enabled) {
             const auto it = std::find_if(rules->cbegin(), rules->cend(), [id](const FilterRule& r) { return r.id == id; });
             if (it == rules->cend()) return QStringLiteral("This rule was removed.");
             if (auto error = ContentFilter::validate(*it); !error.isEmpty()) return error;
+            if (it->kind == FilterRule::Kind::Act)
+                if (auto slow = scanFilterRule(*it, 0).error; !slow.isEmpty()) return slow;
         }
         QSqlQuery q(m_db);
         q.prepare("UPDATE filter_rules SET enabled = ? WHERE id = ?");
@@ -3114,31 +3357,43 @@ bool Store::removeFilterRule(qint64 id) {
 }
 
 FilterPreview Store::previewFilterRule(const FilterRule& input, int samples) const {
-    auto rule = normalized(input);
+    const auto rule = normalized(input);
+    if (const auto error = ContentFilter::validate(rule); !error.isEmpty()) return {0, 0, {}, error};
+    return scanFilterRule(rule, samples);
+}
+
+FilterPreview Store::scanFilterRule(FilterRule rule, int samples) const {
     rule.enabled = true;
     FilterPreview preview;
-    if (preview.error = ContentFilter::validate(rule); !preview.error.isEmpty()) return preview;
-    const ContentFilter filter({rule});
+    ContentFilter filter({rule});
+    QString where = QStringLiteral("ac.kind <> 'readlater'");
+    if (rule.kind == FilterRule::Kind::Hide) where += QStringLiteral(" AND a.is_starred = 0");
+    if (rule.limited()) {
+        const auto feeds = ruleFeeds(rule);
+        if (!feeds) return {0, 0, {}, busy()};
+        filter.limitTo(rule.id, *feeds);
+        where += " AND a.feed_id IN (" + articleIds(*feeds) + ')';
+    }
     const auto budget = s_filterBudget;
     ContentFilter::Stats stats;
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     // Starred and Read Later articles are never hidden.
-    if (!q.exec("SELECT a.title, a.summary, a.is_read FROM articles a JOIN feeds f ON f.id = a.feed_id "
-                "JOIN accounts ac ON ac.id = f.account_id WHERE ac.kind <> 'readlater' AND a.is_starred = 0 "
-                "ORDER BY a.published_at DESC, a.id DESC")) {
+    const auto reads = filter.reads();
+    int row = 0;
+    if (!q.exec("SELECT a.is_read, " + inputColumns(reads) + " FROM articles a JOIN feeds f ON f.id = a.feed_id "
+                "JOIN accounts ac ON ac.id = f.account_id WHERE " + where + " ORDER BY a.published_at DESC, a.id DESC")) {
         preview.error = busy();
         return preview;
     }
-    int row = 0;
     while (q.next()) {
-        const auto title = q.value(0).toString();
-        if (filter.matchingRule(title, q.value(1).toString(), &stats)) {
+        const auto article = inputFrom(q, 1, reads);
+        if (filter.matchingRule(article, &stats)) {
             ++preview.count;
-            if (!q.value(2).toBool()) ++preview.unread;
-            if (preview.titles.size() < samples) preview.titles << title;
+            if (!q.value(0).toBool()) ++preview.unread;
+            if (preview.titles.size() < samples) preview.titles << article.title;
         }
-        if (++row % 32 == 0 && overBudget(stats, budget)) return {0, 0, {}, tooSlow(rule)};
+        if ((reads.text || ++row % 32 == 0) && overBudget(stats, budget)) return {0, 0, {}, tooSlow(rule)};
     }
     if (q.lastError().isValid()) return {0, 0, {}, busy()};
     if (overBudget(stats, budget)) return {0, 0, {}, tooSlow(rule)};

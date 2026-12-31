@@ -2303,21 +2303,30 @@ void AppController::setStatus(const QString& s, bool error) {
     emit statusMessageChanged();
 }
 
-// ---- rules that hide articles ------------------------------------------
+// ---- rules --------------------------------------------------------------
 
 namespace {
 QVariantMap ruleMap(const FilterRule& rule) {
     return {{"id", itemKey(rule.id)}, {"pattern", rule.pattern}, {"regex", rule.regex},
-            {"title", rule.title}, {"summary", rule.summary}, {"enabled", rule.enabled}};
+            {"title", rule.title}, {"summary", rule.summary}, {"author", rule.author}, {"text", rule.text},
+            {"link", rule.link}, {"enabled", rule.enabled}, {"acts", rule.kind == FilterRule::Kind::Act},
+            {"markRead", rule.markRead}, {"star", rule.star}, {"account", itemKey(rule.accountId)},
+            {"folder", itemKey(rule.folderId)}, {"feed", itemKey(rule.feedId)}};
 }
-FilterRule ruleFrom(const QVariantMap& map) {
+// An editor that leaves something out keeps what the stored rule says.
+FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
     FilterRule rule;
-    rule.id = map.value("id").toLongLong();
-    rule.pattern = map.value("pattern").toString();
-    rule.regex = map.value("regex", false).toBool();
-    rule.title = map.value("title", true).toBool();
-    rule.summary = map.value("summary", true).toBool();
-    rule.enabled = map.value("enabled", true).toBool();
+    const auto id = map.value("id").toLongLong();
+    if (id) for (const auto& stored : store.filterRules()) if (stored.id == id) rule = stored;
+    rule.id = id;
+    rule.pattern = map.value("pattern", rule.pattern).toString();
+    for (const auto& [key, field] : {std::pair{"regex", &rule.regex}, {"title", &rule.title}, {"summary", &rule.summary},
+                                     {"author", &rule.author}, {"text", &rule.text}, {"link", &rule.link},
+                                     {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star}})
+        *field = map.value(key, *field).toBool();
+    for (const auto& [key, field] : {std::pair{"account", &rule.accountId}, {"folder", &rule.folderId}, {"feed", &rule.feedId}})
+        *field = map.value(key, *field).toLongLong();
+    if (map.contains("acts")) rule.kind = map.value("acts").toBool() ? FilterRule::Kind::Act : FilterRule::Kind::Hide;
     return rule;
 }
 }
@@ -2330,7 +2339,7 @@ QVariantList AppController::hideRules() const {
 
 void AppController::requestHideRulePreview(const QVariantMap& map) {
     const auto generation = ++*m_previewGeneration;
-    const auto rule = ruleFrom(map);
+    const auto rule = ruleFrom(map, m_store);
     const auto report = [this, generation](const FilterPreview& p) {
         if (generation != *m_previewGeneration) return;   // superseded or cancelled
         emit hideRulePreviewReady({{"count", p.count}, {"unread", p.unread}, {"titles", p.titles}, {"error", p.error}});
@@ -2357,7 +2366,7 @@ void AppController::requestHideRulePreview(const QVariantMap& map) {
 }
 
 QString AppController::saveHideRule(const QVariantMap& rule) {
-    return m_store.saveFilterRule(ruleFrom(rule)).error;
+    return m_store.saveFilterRule(ruleFrom(rule, m_store)).error;
 }
 
 QString AppController::setHideRuleEnabled(const QVariant& id, bool enabled) {

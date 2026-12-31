@@ -14,7 +14,7 @@ FilterRule regex(const QString& pattern) {
     return r;
 }
 bool hides(const FilterRule& rule, const QString& title, const QString& summary = {}) {
-    return ContentFilter({rule}).matchingRule(title, summary).has_value();
+    return ContentFilter({rule}).matchingRule({title, summary}).has_value();
 }
 }
 
@@ -45,6 +45,71 @@ private slots:
         QVERIFY(hides(plain("deal", false, true), "Today", "Great deal"));
         QVERIFY(!hides(plain("deal", false, true), "Great deal", "Today"));
     }
+    void anyChosenFieldMatches() {
+        const FilterInput article{"Title one", "Summary two", "Ada Three", "Body four", "https://x.example/tag/five"};
+        for (const auto& [word, field] : {std::pair{"one", &FilterRule::title}, {"two", &FilterRule::summary},
+                                          {"three", &FilterRule::author}, {"four", &FilterRule::text}, {"five", &FilterRule::link}}) {
+            auto rule = plain(word, false, false);
+            rule.*field = true;
+            QVERIFY2(ContentFilter({rule}).matchingRule(article), word);
+            // Every field but this one.
+            auto others = plain(word);
+            others.author = others.text = others.link = true;
+            others.*field = false;
+            QVERIFY2(!ContentFilter({others}).matchingRule(article), word);
+            others.*field = true;
+            QVERIFY2(ContentFilter({others}).matchingRule(article), word);
+        }
+        QVERIFY(!ContentFilter({plain("four")}).reads().text);
+        auto text = plain("four"); text.text = true;
+        QVERIFY(ContentFilter({text}).reads().text);
+        text.enabled = false;
+        QVERIFY(!ContentFilter({text}).reads().text);
+    }
+    void onlyTheStartOfALongTextCounts() {
+        auto rule = plain("needle"); rule.text = true;
+        const auto at = [&](int position) {
+            FilterInput article;
+            article.text = QString("a ").repeated(position / 2) + "needle";
+            return ContentFilter({rule}).matchingRule(article).has_value();
+        };
+        QVERIFY(at(ContentFilter::kMaxTextLength - 6));
+        QVERIFY(!at(ContentFilter::kMaxTextLength));
+    }
+    void everyMatchingRuleIsListed() {
+        auto first = plain("alpha"); first.id = 7;
+        auto second = plain("beta"); second.id = 9;
+        auto feed = plain("alpha"); feed.id = 11; feed.feedId = 3;
+        ContentFilter filter({first, second, feed});
+        QCOMPARE(filter.matchingRules({"beta and alpha"}), (QList<qint64>{7, 9}));   // a limited rule waits for its feeds
+        filter.limitTo(11, {3, 4});
+        FilterInput article{"alpha"};
+        article.feedId = 4;
+        QCOMPARE(filter.matchingRules(article), (QList<qint64>{7, 11}));
+        article.feedId = 5;
+        QCOMPARE(filter.matchingRules(article), QList<qint64>{7});
+    }
+    void actingRulesNeedAnActionAndAPlace() {
+        auto rule = plain("news"); rule.kind = FilterRule::Kind::Act;
+        QVERIFY(ContentFilter::validate(rule).contains("what the rule does"));
+        rule.star = true;
+        QVERIFY(ContentFilter::validate(rule).isEmpty());
+        // Everything new in one feed or folder, but never everywhere.
+        for (const bool isRegex : {false, true}) {
+            auto all = plain(" "); all.regex = isRegex; all.kind = FilterRule::Kind::Act; all.markRead = true;
+            QVERIFY(ContentFilter::validate(all).contains("Enter"));
+            all.accountId = 1;
+            QVERIFY(ContentFilter::validate(all).contains("Enter"));
+            all.accountId = 0; all.feedId = 3;
+            QVERIFY(ContentFilter::validate(all).isEmpty());
+            ContentFilter filter({all});
+            filter.limitTo(0, {3});
+            FilterInput article; article.feedId = 3;
+            QCOMPARE(filter.matchingRules(article).size(), 1);
+            all.kind = FilterRule::Kind::Hide;
+            QVERIFY(ContentFilter::validate(all).contains("Enter"));
+        }
+    }
     void regularExpressionsIgnoreCaseByDefault() {
         QVERIFY(hides(regex("^\\[ad\\]"), "[AD] Buy now"));
         QVERIFY(!hides(regex("^\\[ad\\]"), "Read [ad] later"));
@@ -57,12 +122,12 @@ private slots:
     void disabledAndInvalidRulesNeverMatch() {
         auto off = plain("news"); off.enabled = false;
         QVERIFY(ContentFilter({off}).isEmpty());
-        QVERIFY(!ContentFilter({off}).matchingRule("news", "news"));
+        QVERIFY(!ContentFilter({off}).matchingRule({"news", "news"}));
         QVERIFY(ContentFilter({regex("(unclosed")}).isEmpty());
         auto first = plain("alpha"); first.id = 7;
         auto second = plain("beta"); second.id = 9;
-        QCOMPARE(*ContentFilter({first, second}).matchingRule("beta and alpha", {}), 7);
-        QCOMPARE(*ContentFilter({first, second}).matchingRule("beta", {}), 9);
+        QCOMPARE(*ContentFilter({first, second}).matchingRule({"beta and alpha"}), 7);
+        QCOMPARE(*ContentFilter({first, second}).matchingRule({"beta"}), 9);
     }
     void validationExplainsRejectedRules_data() {
         QTest::addColumn<QString>("pattern");
@@ -107,13 +172,13 @@ private slots:
         QVERIFY(ContentFilter::validate(rule).startsWith("This pattern is too slow"));
         const ContentFilter filter({rule});
         QVERIFY(!filter.isEmpty());
-        QVERIFY(filter.matchingRule("aaaa", {}));
-        QVERIFY(!filter.matchingRule("aaab", {}));
+        QVERIFY(filter.matchingRule({"aaaa"}));
+        QVERIFY(!filter.matchingRule({"aaab"}));
         for (int i = 0; i < 200; ++i)
             QVERIFY(!ContentFilter({regex("\\b(bitcoin|ethereum|nft)s?\\b")}).isEmpty());
     }
     void validationNeedsAField() {
-        QVERIFY(ContentFilter::validate(plain("x", false, false)).contains("title or summary"));
+        QVERIFY(ContentFilter::validate(plain("x", false, false)).contains("at least one part"));
     }
     void validationAcceptsOrdinaryPatterns_data() {
         QTest::addColumn<QString>("pattern");
@@ -156,8 +221,8 @@ private slots:
         auto b = plain("beta"); b.id = 2;
         ContentFilter filter({a, b});
         ContentFilter::Stats stats;
-        QVERIFY(!filter.matchingRule("gamma", "delta", &stats));
-        QVERIFY(filter.matchingRule("alpha", {}, &stats));
+        QVERIFY(!filter.matchingRule({"gamma", "delta"}, &stats));
+        QVERIFY(filter.matchingRule({"alpha"}, &stats));
         QCOMPARE(stats.value(1).evaluations, 2);
         QCOMPARE(stats.value(2).evaluations, 1);
     }

@@ -2,11 +2,11 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 9;
+inline constexpr int kVersion = 10;
 // The oldest version the read-only query commands read. Version 5 only adds an
 // index and version 6 only Read Later's items and tags, which no query command
-// reads, version 7 only highlights and version 8 only Read Later sync's journal, which no query
-// command reads either, so a library an older window still holds at version 4 reads the same.
+// reads, version 7 only highlights, versions 8 and 9 only Read Later sync, and version 10 only what
+// rules need while Rill runs, so a library an older window still holds at version 4 reads the same.
 // Raise it with any change that queries depend on.
 inline constexpr int kOldestReadable = 4;
 // Keep the pre-release v1 baseline intact. New databases take the same
@@ -306,6 +306,48 @@ CREATE TABLE readlater_sync_location (
   last_success INTEGER NOT NULL DEFAULT 0
 );
 UPDATE schema_version SET version = 9;
+)SQL";
+
+// Rules that act on new articles, and rules limited to an account, folder or feed (RILL-120).
+// Existing rules keep hiding, everywhere, by title and summary.
+// feeds.backlog_revision: the address_revision whose first articles are stored, NULL before the first
+// fetch. Rules act only on what a feed brings after that.
+// arrived_articles: new articles the acting rules have not run on yet. last_rule: the newest rule when
+// the article arrived; a later one leaves it alone.
+// refilter_feeds: feeds that moved while a rule was limited to a folder, so their articles may have to
+// be hidden or shown. Moving a folder moves every feed below it; naming the whole account is enough.
+inline constexpr char kUpgradeToV10[] = R"SQL(
+ALTER TABLE filter_rules ADD COLUMN match_author INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE filter_rules ADD COLUMN match_text INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE filter_rules ADD COLUMN match_link INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE filter_rules ADD COLUMN acts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE filter_rules ADD COLUMN mark_read INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE filter_rules ADD COLUMN star INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE filter_rules ADD COLUMN account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE;
+ALTER TABLE filter_rules ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE CASCADE;
+ALTER TABLE filter_rules ADD COLUMN feed_id INTEGER REFERENCES feeds(id) ON DELETE CASCADE;
+ALTER TABLE feeds ADD COLUMN backlog_revision INTEGER;
+UPDATE feeds SET backlog_revision = address_revision WHERE EXISTS (
+  SELECT 1 FROM accounts ac WHERE ac.id = feeds.account_id AND ac.kind <> 'readlater'
+    AND (ac.kind = 'local' OR ac.last_sync_at > 0))
+  AND (resolved_url_hash IS NOT NULL
+    OR EXISTS (SELECT 1 FROM accounts ac WHERE ac.id = feeds.account_id AND ac.kind <> 'local')
+    OR EXISTS (SELECT 1 FROM articles a WHERE a.feed_id = feeds.id)
+    OR EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = feeds.id));
+CREATE TABLE arrived_articles (
+  article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+  last_rule INTEGER NOT NULL
+);
+CREATE TABLE refilter_feeds (feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE);
+CREATE TRIGGER refilter_moved_feed AFTER UPDATE OF folder_id ON feeds
+  WHEN new.folder_id IS NOT old.folder_id AND EXISTS (SELECT 1 FROM filter_rules WHERE folder_id IS NOT NULL) BEGIN
+  INSERT OR IGNORE INTO refilter_feeds(feed_id) VALUES (new.id);
+END;
+CREATE TRIGGER refilter_moved_folder AFTER UPDATE OF parent_id ON folders
+  WHEN new.parent_id IS NOT old.parent_id AND EXISTS (SELECT 1 FROM filter_rules WHERE folder_id IS NOT NULL) BEGIN
+  INSERT OR IGNORE INTO refilter_feeds(feed_id) SELECT id FROM feeds WHERE account_id = new.account_id;
+END;
+UPDATE schema_version SET version = 10;
 )SQL";
 
 }

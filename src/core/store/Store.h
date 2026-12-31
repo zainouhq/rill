@@ -76,6 +76,8 @@ struct OpmlDocument;
 struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
 
 struct UpsertResult { int inserted = 0; int updated = 0; bool ok = false; };
+// Articles that acting rules changed, for the caller to queue for the server.
+struct RuleActions { QList<qint64> read, starred; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;
@@ -88,7 +90,7 @@ struct FilterSaveResult {
     QString error;     // empty on success
 };
 
-// What a rule would hide now, among articles it may hide (not starred, not Read Later).
+// What a rule matches now. Read Later is left out, and for a rule that hides so are starred articles.
 struct FilterPreview {
     int count = 0, unread = 0;
     QStringList titles;    // newest first
@@ -440,10 +442,10 @@ public:
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
     int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});
 
-    // Rules that hide articles. Each change re-evaluates the library in one
+    // Rules that hide articles or act on new ones. Each change re-evaluates what is hidden in one
     // transaction and either applies completely or leaves everything as it was.
     QList<FilterRule> filterRules() const;
-    // Whether any rule is enabled. A failed lookup also answers true.
+    // Whether any rule that hides is enabled. A failed lookup also answers true.
     bool hasActiveFilters() const;
     // Articles rules hide now, read or not.
     std::optional<qint64> hiddenCount() const;
@@ -452,6 +454,12 @@ public:
     QString setFilterRuleEnabled(qint64 id, bool enabled);
     bool removeFilterRule(qint64 id);
     FilterPreview previewFilterRule(const FilterRule& rule, int samples = 5) const;
+    // Storing an article notes it as arrived when it is new, not part of a feed's or account's
+    // backlog, and a rule that acts exists. Run the rules once the server's flags are applied: it
+    // marks and stars what they match and clears the notes, in the caller's transaction or its own.
+    // With remote feed ids, only for those: articles of the others keep waiting for their flags.
+    bool hasArrivedArticles(qint64 accountId) const;
+    std::optional<RuleActions> runArrivalRules(qint64 accountId, const std::optional<QSet<QString>>& remoteFeeds = {});
     // A rule whose average match on this library takes longer is too slow to enable.
     struct FilterBudget { qint64 maxAverageNanos = 100'000; int minSamples = 100; };
     static FilterBudget setFilterBudget(FilterBudget budget);   // returns the previous budget
@@ -619,15 +627,22 @@ private:
     std::optional<qint64> readLaterFeed();
     struct FilterState {
         QList<FilterRule> rules;
-        ContentFilter filter;
+        ContentFilter hide, act;
+        bool acting = false;              // a rule that acts exists, enabled or not
         QSet<qint64> readLaterFeeds;
-        bool hides(qint64 feedId, const QString& title, const QString& summary) const;
+        bool hides(const FilterInput& article) const;
     };
     // Current rules as seen by this connection's transaction, or nullptr on failure.
     const FilterState* filterState() const;
     std::optional<QList<FilterRule>> loadFilterRules() const;
-    // Recompute every article's flag for the stored rules inside the caller's transaction.
-    QString applyFilterRules(bool enforceBudget);
+    std::optional<QSet<qint64>> ruleFeeds(const FilterRule& rule) const;
+    // Recompute the flag of every article, or of these feeds' articles, inside the caller's transaction.
+    QString applyFilterRules(bool enforceBudget, const QList<qint64>& feeds = {});
+    bool refilterMovedFeeds();
+    bool noteArrival(qint64 articleId);
+    int filterRuleCount() const;
+    // The preview of a valid rule. Also shows whether the rule is quick enough for this library.
+    FilterPreview scanFilterRule(FilterRule rule, int samples) const;
     QString changeFilterRules(const std::function<QString()>& write, bool enforceBudget);
 
     OpenError m_openError = OpenError::None;

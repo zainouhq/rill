@@ -21,6 +21,19 @@
 using namespace rill;
 
 namespace {
+// Takes a library back to version 9: rules only hide, everywhere, by title and summary.
+bool dropRuleActions(QSqlQuery& q) {
+    for (const auto* sql : {"DROP TRIGGER refilter_moved_feed", "DROP TRIGGER refilter_moved_folder", "DROP TABLE refilter_feeds",
+                            "DROP TABLE arrived_articles", "ALTER TABLE feeds DROP COLUMN backlog_revision",
+                            "CREATE TABLE old_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, "
+                            "is_regex INTEGER NOT NULL DEFAULT 0, match_title INTEGER NOT NULL DEFAULT 1, "
+                            "match_summary INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1)",
+                            "INSERT INTO old_rules SELECT id, pattern, is_regex, match_title, match_summary, enabled FROM filter_rules",
+                            "DROP TABLE filter_rules", "ALTER TABLE old_rules RENAME TO filter_rules",
+                            "UPDATE schema_version SET version=9"})
+        if (!q.exec(sql)) return false;
+    return true;
+}
 // Takes a library back before version 8: no Read Later sync tables or triggers.
 bool dropReadLaterSync(QSqlQuery& q) {
     if (!q.exec("SELECT type, name FROM sqlite_master WHERE name LIKE 'readlater_sync_%' AND type IN ('trigger', 'table') "
@@ -609,6 +622,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             QVERIFY(q.exec("ALTER TABLE feeds RENAME COLUMN reading_mode TO always_reader_view"));
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(q.exec(QString("UPDATE feeds SET always_reader_view=1 WHERE id=%1").arg(b)));
@@ -654,6 +668,7 @@ private slots:
             QVERIFY(q.exec("ALTER TABLE feeds RENAME COLUMN reading_mode TO always_reader_view"));
             // The v1 queue had no delivery information, even for requests on the wire.
             QVERIFY(q.exec("ALTER TABLE pending_actions DROP COLUMN delivery_started"));
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(q.exec("DROP INDEX articles_published"));
@@ -1827,6 +1842,38 @@ private slots:
         QCOMPARE(s.articles({ViewKind::Feed, f.feedB}).size(), 0);
     }
 
+    // What a rule on the text adds: 10,000 articles whose text is longer than the part that counts.
+    void textRuleTimings() {
+        QTemporaryDir dir;
+        Store s; QVERIFY(s.open(dir.filePath("text.db")));
+        const auto f = makeFixture(&s);
+        constexpr int rows = 10000, batch = 1000;
+        const QString prose = QString("<p>The quick brown fox, however, was not what the publisher expected; market "
+                                      "analysts said on Tuesday that growth would slow in 2026.</p>").repeated(100);
+        for (int start = 0; start < rows; start += batch) {
+            QList<ParsedItem> items;
+            for (int i = start; i < start + batch; ++i)
+                items << item(QString::number(i), "News " + QString::number(i), 1 + i % 28, (i % 10 ? "" : "<p>Sponsored</p>") + prose);
+            QCOMPARE(s.upsertArticles(f.feedA, items, 100).inserted, batch);
+        }
+        const auto time = [](const char* what, const auto& run) {
+            QElapsedTimer timer; timer.start();
+            run();
+            qInfo() << what << "ms" << timer.elapsed();
+        };
+        const auto pattern = [](const QString& text, bool regex) { FilterRule r; r.pattern = text; r.regex = regex; return r; };
+        for (auto rule : {pattern("sponsored", false), pattern("\\b(bitcoin|ethereum|nft)s?\\b|sponsored", true)}) {
+            qint64 id = 0;
+            time("save, title and summary", [&] { id = s.saveFilterRule(rule).id; });
+            QVERIFY(s.removeFilterRule(id));
+            rule.text = true;
+            time("preview with text", [&] { QCOMPARE(s.previewFilterRule(rule).count, rows / 10); });
+            time("save with text", [&] { const auto r = s.saveFilterRule(rule); QVERIFY2(r.error.isEmpty(), qPrintable(r.error)); id = r.id; });
+            QCOMPARE(s.hiddenCount(), std::optional<qint64>(rows / 10));
+            time("remove", [&] { QVERIFY(s.removeFilterRule(id)); });
+        }
+    }
+
     // Accounts and folders page through exactly their articles in list order, whatever share of the
     // library they hold: in both directions, across equal dates, with every filter and with hidden rows.
     void scopedPagesFollowTheListOrder_data() {
@@ -2802,6 +2849,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             // The v3 library as RILL-50 left it.
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(q.exec("DROP TABLE filter_rules"));
             QVERIFY(q.exec("ALTER TABLE articles DROP COLUMN filtered"));
             QVERIFY(dropReadLaterSync(q));                               // version 8
@@ -2872,6 +2920,7 @@ private slots:
             QSqlQuery q(db);
             // The v4 library as RILL-38 left it.
             QVERIFY(q.exec("DROP INDEX articles_published"));
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
@@ -3402,6 +3451,339 @@ private slots:
         QVERIFY(!s.previewFilterRule(rule).error.isEmpty());
     }
 
+    void ruleActionsUpgradeRollsBackAndRetries() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v9.db");
+        qint64 fetched = 0, waiting = 0, remote = 0, saved = 0;
+        QList<FilterRule> rules;
+        const auto hidden = [](const Store& s) {
+            ViewSelector all; all.includeHidden = true;
+            QStringList out;
+            for (const auto& a : s.articles(all)) if (a.filtered) out << a.guid;
+            return out;
+        };
+        QStringList before;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            fetched = f.feedA; saved = f.readLaterFeed;
+            QVERIFY(s.upsertArticles(f.feedA, {item("a1", "Crypto one", 1), item("a2", "Garden", 2), item("a3", "Weekly 7", 3)}, 10).ok);
+            FeedRecord feed; feed.accountId = f.acc; feed.url = "https://new/feed"; feed.title = "New"; waiting = s.upsertFeed(feed);
+            AccountRecord a; a.kind = "freshrss"; a.name = "R"; feed.accountId = rill::AccountFixture::insert(s, a);
+            feed.remoteId = "feed/1"; remote = s.upsertFeed(feed);
+            QVERIFY(s.setAccountSyncResult(feed.accountId, 1000, {}));
+            FilterRule rule; rule.pattern = "crypto";
+            QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+            rule = {}; rule.pattern = "weekly \\d"; rule.regex = true; rule.summary = false;
+            QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+            rule = {}; rule.pattern = "garden"; rule.title = false; rule.enabled = false;
+            QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+            rules = s.filterRules();
+            before = hidden(s);
+            QCOMPARE(before.size(), 2);
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v9"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v9");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(dropRuleActions(q));
+            QVERIFY(q.exec("CREATE TRIGGER reject_v10 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
+            {
+                Store failed; QString error;
+                QVERIFY(!failed.open(path, &error));
+                QVERIFY(!error.isEmpty());
+            }
+            QVERIFY(q.exec("SELECT version FROM schema_version"));
+            QVERIFY(q.next()); QCOMPARE(q.value(0).toInt(), 9);
+            q.finish();
+            QVERIFY(!q.exec("SELECT acts FROM filter_rules"));            // nothing half-applied
+            QVERIFY(!q.exec("SELECT article_id FROM arrived_articles"));
+            QVERIFY(!q.exec("SELECT backlog_revision FROM feeds"));
+            {
+                // The read-only commands still read a version 9 library.
+                Store snapshot; QString error;
+                QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+                QCOMPARE(snapshot.articles({ViewKind::All}).size(), 1);
+            }
+            QVERIFY(q.exec("DROP TRIGGER reject_v10"));
+            db.close();
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.schemaVersion(), schema::kVersion);
+        QCOMPARE(s.filterRules(), rules);                                // still hiding, everywhere, by title and summary
+        QCOMPARE(hidden(s), before);
+        // Feeds that were already fetched bring new articles; the others still bring a backlog.
+        FilterRule star; star.pattern = "fresh"; star.kind = FilterRule::Kind::Act; star.star = true;
+        QVERIFY(s.saveFilterRule(star).error.isEmpty());
+        for (auto feed : {fetched, waiting}) QVERIFY(s.upsertArticles(feed, {item("n" + QString::number(feed), "Fresh", 4)}, 20).ok);
+        ArticleRecord r; r.feedId = remote; r.remoteId = r.guid = "tag:9"; r.title = "Fresh"; r.publishedAt = r.fetchedAt = 20;
+        QVERIFY(s.insertRemoteArticle(r));
+        r.feedId = saved; r.remoteId.clear(); r.guid = "https://later";
+        QVERIFY(s.insertRemoteArticle(r));
+        QVERIFY(s.hasArrivedArticles(s.feed(remote)->accountId));
+        QVERIFY(!s.hasArrivedArticles(s.feed(saved)->accountId));
+        const auto done = s.runArrivalRules(s.feed(fetched)->accountId);
+        QVERIFY(done);
+        QCOMPARE(done->starred.size(), 1);
+        QCOMPARE(s.article(done->starred.first())->feedId, fetched);
+    }
+    void rulesFollowPublisherEditsOfEveryField() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const auto entry = [](const QString& author, const QString& body, const QString& url) {
+            auto it = item("a1", "Title", 1, "<p>" + body + "</p>");
+            it.author = author; it.url = url;
+            return it;
+        };
+        QVERIFY(s.upsertArticles(f.feedA, {entry("Ada", "plain", "https://x/plain")}, 10).ok);
+        const auto id = s.articles({ViewKind::Feed, f.feedA}).first().id;
+        FilterRule rule; rule.pattern = "ads"; rule.title = rule.summary = false; rule.author = rule.text = rule.link = true;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QVERIFY(!s.article(id)->filtered);
+        qint64 at = 20;
+        for (const auto& changed : {entry("Ads desk", "plain", "https://x/plain"), entry("Ada", "some <b>ads</b>", "https://x/plain"),
+                                    entry("Ada", "plain", "https://x/ads/1")}) {
+            QCOMPARE(s.upsertArticles(f.feedA, {changed}, at++).updated, 1);
+            QVERIFY(s.article(id)->filtered);
+            QCOMPARE(s.upsertArticles(f.feedA, {entry("Ada", "plain", "https://x/plain")}, at++).updated, 1);
+            QVERIFY(!s.article(id)->filtered);
+        }
+        // Markup is not text, and a page fetched for Reader View never counts.
+        QVERIFY(s.upsertArticles(f.feedA, {entry("Ada", "<i class=\"ads\">plain</i>", "https://x/plain")}, at++).ok);
+        QVERIFY(!s.article(id)->filtered);
+        QVERIFY(s.setReaderHtml(id, "https://x/plain", "<p>ads</p>"));
+        const auto rules = s.filterRules();
+        QVERIFY(s.setFilterRuleEnabled(rules.first().id, false).isEmpty());
+        QVERIFY(s.setFilterRuleEnabled(rules.first().id, true).isEmpty());
+        QVERIFY(!s.article(id)->filtered);
+        QCOMPARE(s.previewFilterRule(rule).count, 0);
+        // A changed rule reads the stored text of an article the same way.
+        rule.pattern = "plain";
+        QCOMPARE(s.previewFilterRule(rule).count, 1);
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QVERIFY(s.article(id)->filtered);
+
+        AccountRecord a; a.kind = "freshrss"; a.name = "R";
+        FeedRecord feed; feed.accountId = rill::AccountFixture::insert(s, a); feed.url = "https://r/feed"; feed.title = "R"; feed.remoteId = "feed/r";
+        ArticleRecord r; r.feedId = s.upsertFeed(feed); r.remoteId = r.guid = "tag:1"; r.title = "T"; r.author = "Ada";
+        r.contentHtml = "<p>calm</p>"; r.url = "https://x/calm"; r.publishedAt = r.fetchedAt = 1;
+        const auto remote = s.insertRemoteArticle(r);
+        QVERIFY(!s.article(remote)->filtered);
+        const auto calm = r;
+        for (const auto& field : {&ArticleRecord::author, &ArticleRecord::contentHtml, &ArticleRecord::url}) {
+            r = calm; r.*field = "https://x/ads";
+            QCOMPARE(s.insertRemoteArticle(r), remote);
+            QVERIFY(s.article(remote)->filtered);
+            QCOMPARE(s.insertRemoteArticle(calm), remote);
+            QVERIFY(!s.article(remote)->filtered);
+        }
+    }
+    void limitedRulesLeaveOtherArticlesAlone() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "Local"; const auto acc = rill::AccountFixture::insert(s, a);
+        a.kind = "freshrss"; a.name = "R"; const auto other = rill::AccountFixture::insert(s, a);
+        FolderRecord folder; folder.accountId = acc; folder.title = "Outer"; const auto outer = s.upsertFolder(folder);
+        folder.title = "Inner"; folder.parentId = outer; const auto inner = s.upsertFolder(folder);
+        const auto addFeed = [&](qint64 account, qint64 parent, const QString& name) {
+            FeedRecord f; f.accountId = account; if (parent) f.folderId = parent;
+            f.url = "https://" + name; f.title = name;
+            const auto id = s.upsertFeed(f);
+            s.upsertArticles(id, {item(name, "Advert", 1)}, 10);
+            return id;
+        };
+        const auto top = addFeed(acc, 0, "top"), inOuter = addFeed(acc, outer, "outer"), inInner = addFeed(acc, inner, "inner"),
+                   remote = addFeed(other, 0, "remote");
+        const auto hidden = [&] {
+            ViewSelector all; all.includeHidden = true;
+            QSet<qint64> out;
+            for (const auto& row : s.articles(all)) if (row.filtered) out << row.feedId;
+            return out;
+        };
+        QCOMPARE(hidden(), QSet<qint64>{});
+        const auto save = [&](qint64 account, qint64 parent, qint64 feed) {
+            FilterRule rule; rule.pattern = "advert"; rule.accountId = account; rule.folderId = parent; rule.feedId = feed;
+            const auto before = s.hiddenCount().value_or(-1);
+            const auto preview = s.previewFilterRule(rule);
+            const auto saved = s.saveFilterRule(rule);
+            return s.hiddenCount() == before + preview.count ? saved.id : -1;     // the preview and the rule agree
+        };
+        auto id = save(0, 0, top);
+        QCOMPARE(hidden(), QSet<qint64>{top});
+        QVERIFY(s.removeFilterRule(id));
+        id = save(acc, 0, 0);
+        QCOMPARE(hidden(), (QSet<qint64>{top, inOuter, inInner}));
+        QVERIFY(s.removeFilterRule(id));
+        id = save(0, outer, 0);
+        QVERIFY(id > 0);
+        QCOMPARE(hidden(), (QSet<qint64>{inOuter, inInner}));
+        // New articles follow the same limit.
+        for (auto feed : {top, inInner}) s.upsertArticles(feed, {item("later", "Advert", 2)}, 20);
+        for (const auto& row : s.articles({ViewKind::Feed, top})) QVERIFY(!row.filtered);
+        QCOMPARE(s.articles({ViewKind::Feed, inInner}).size(), 0);
+
+        // Moving a feed or a folder changes what the rule covers, in every way a move can happen.
+        QSignalSpy articles(&s, &Store::articlesChanged);
+        auto moved = *s.feed(top); moved.folderId = inner;
+        QVERIFY(s.editFeedDetails(moved, true));
+        QCOMPARE(hidden(), (QSet<qint64>{top, inOuter, inInner}));
+        QCOMPARE(articles.count(), 1);
+        moved = *s.feed(top); moved.folderId.reset();
+        QVERIFY(s.updateFeed(moved));
+        QCOMPARE(hidden(), (QSet<qint64>{inOuter, inInner}));
+        QVERIFY(s.moveFolder(inner, std::nullopt));
+        QCOMPARE(hidden(), QSet<qint64>{inOuter});
+        QVERIFY(s.reorderSubscription({acc, {ViewKind::Folder, inner}, outer, {}}));
+        QCOMPARE(hidden(), (QSet<qint64>{inOuter, inInner}));
+        QVERIFY(s.reorderSubscription({acc, {ViewKind::Feed, inOuter}, 0, {}}));
+        QCOMPARE(hidden(), QSet<qint64>{inInner});
+        auto listed = *s.feed(inOuter); listed.folderId = outer;
+        QCOMPARE(s.upsertFeed(listed), inOuter);
+        QCOMPARE(hidden(), (QSet<qint64>{inOuter, inInner}));
+        // Renaming moves nothing, so no article list has to reload.
+        articles.clear();
+        moved = *s.feed(top); moved.title = "Renamed";
+        QVERIFY(s.updateFeed(moved));
+        QCOMPARE(articles.count(), 0);
+
+        // Removing what a rule is limited to removes the rule, and its articles that stay come back.
+        QSignalSpy rules(&s, &Store::filterRulesChanged);
+        QVERIFY(s.removeFolder(outer));
+        QCOMPARE(hidden(), QSet<qint64>{});
+        QVERIFY(s.filterRules().isEmpty());
+        QCOMPARE(rules.count(), 1);
+        QVERIFY(save(0, 0, inInner) > 0);
+        QVERIFY(save(other, 0, 0) > 0);
+        FilterRule both; both.pattern = "advert"; both.feedId = remote;
+        QVERIFY(s.saveFilterRule(both).error.isEmpty());
+        rules.clear();
+        QVERIFY(s.removeFeed(inInner));
+        QCOMPARE(rules.count(), 1);
+        QCOMPARE(s.filterRules().size(), 2);
+        QVERIFY(s.removeFeed(top));
+        QCOMPARE(rules.count(), 1);                                        // no rule went with it
+        QVERIFY(s.removeAccount(other));
+        QCOMPARE(rules.count(), 2);
+        QVERIFY(s.filterRules().isEmpty());
+        FilterRule gone; gone.pattern = "x"; gone.feedId = remote;
+        QVERIFY(s.saveFilterRule(gone).error.contains("was removed"));
+    }
+    void actingRulesRunOnceOnNewArticles() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule read; read.pattern = "daily"; read.kind = FilterRule::Kind::Act; read.markRead = true;
+        FilterRule star; star.pattern = "rust"; star.kind = FilterRule::Kind::Act; star.star = true;
+        QVERIFY(s.saveFilterRule(read).error.isEmpty());
+        QVERIFY(s.saveFilterRule(star).error.isEmpty());
+        QVERIFY(!s.hasActiveFilters());                                    // neither hides
+        const auto row = [&](const QString& guid) {
+            ViewSelector all; all.includeHidden = true;
+            for (const auto& a : s.articles(all)) if (a.guid == guid) return a;
+            return ArticleRecord{};
+        };
+        const auto run = [&] { const auto done = s.runArrivalRules(f.acc); return done ? done->read.size() + done->starred.size() : -1; };
+
+        // The first fetch of a feed is its backlog.
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "Daily Rust", 1)}, 10).ok);
+        QVERIFY(!s.hasArrivedArticles(f.acc));
+        QCOMPARE(run(), 0);
+        QVERIFY(!row("a1").isRead && !row("a1").isStarred);
+        // An empty first fetch ends the backlog too.
+        QVERIFY(s.upsertArticles(f.feedB, {}, 10).ok);
+        QVERIFY(s.upsertArticles(f.feedB, {item("b1", "Rust", 1)}, 20).ok);
+        QCOMPARE(run(), 1);
+        QVERIFY(row("b1").isStarred && !row("b1").isRead);
+
+        // Every matching rule acts, on new articles only.
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "Daily Rust", 1), item("a2", "Daily Rust", 2), item("a3", "Garden", 3)}, 30).ok);
+        QVERIFY(!row("a2").isRead);                                        // noted, not run yet
+        QCOMPARE(run(), 2);
+        QVERIFY(row("a2").isRead && row("a2").isStarred);
+        QVERIFY(!row("a1").isRead && !row("a3").isRead && !row("a3").isStarred);
+        QVERIFY(!s.hasArrivedArticles(f.acc));
+        // Not again for a repeated refresh, a changed title or an article the user has changed since.
+        s.setRead(row("a2").id, false);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a2", "Daily Rust again", 2), item("a3", "Daily Garden", 3)}, 40).ok);
+        QCOMPARE(run(), 0);
+        QVERIFY(!row("a2").isRead && !row("a3").isRead);
+        // Nor for one that was deleted as old and is still in the feed.
+        s.setRead(row("a3").id, true);
+        QCOMPARE(s.prune(1, QDateTime::currentSecsSinceEpoch(), {f.acc}), 1);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a3", "Daily Garden", 3), item("a4", "Daily", 4)}, 50).ok);
+        QCOMPARE(run(), 1);
+        QVERIFY(!row("a3").id && row("a4").isRead);
+
+        // A rule leaves alone what arrived before it, and one that is switched off does nothing.
+        QVERIFY(s.upsertArticles(f.feedA, {item("a5", "Garden daily", 5)}, 60).ok);
+        FilterRule late; late.pattern = "garden"; late.kind = FilterRule::Kind::Act; late.star = true;
+        QVERIFY(s.saveFilterRule(late).error.isEmpty());
+        QVERIFY(s.setFilterRuleEnabled(s.filterRules().first().id, false).isEmpty());
+        QCOMPARE(run(), 0);
+        QVERIFY(!row("a5").isRead && !row("a5").isStarred);
+        QVERIFY(!s.hasArrivedArticles(f.acc));
+    }
+    void anotherPublisherBringsABacklog() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule star; star.kind = FilterRule::Kind::Act; star.star = true; star.feedId = f.feedA;   // everything new in the feed
+        QVERIFY(s.saveFilterRule(star).error.isEmpty());
+        const auto starred = [&] { return s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).size(); };
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1)}, 10).ok);
+        auto feed = *s.feed(f.feedA); feed.url = "https://other/feed";
+        QVERIFY(s.updateFeed(feed));
+        QVERIFY(s.upsertArticles(f.feedA, {item("x1", "Two", 2), item("x2", "Three", 3)}, 20).ok);
+        QVERIFY(s.runArrivalRules(f.acc));
+        QCOMPARE(starred(), 0);
+        QVERIFY(s.upsertArticles(f.feedA, {item("x3", "Four", 4)}, 30).ok);
+        QVERIFY(s.runArrivalRules(f.acc));
+        QCOMPARE(starred(), 1);
+        // The same publisher at a new address: what is new is new.
+        feed = *s.feed(f.feedA); feed.url = "https://moved/feed";
+        QVERIFY(s.saveValidatedFeed(feed, {item("x4", "Five", 5), item("x3", "Four", 4)}, 40));
+        QCOMPARE(starred(), 2);
+        QVERIFY(!s.hasArrivedArticles(f.acc));
+    }
+    void starredByARuleStaysVisible() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule hide; hide.pattern = "crypto";
+        FilterRule star; star.pattern = "rust"; star.kind = FilterRule::Kind::Act; star.star = true;
+        QVERIFY(s.saveFilterRule(hide).error.isEmpty());
+        QVERIFY(s.saveFilterRule(star).error.isEmpty());
+        QVERIFY(s.upsertArticles(f.feedA, {}, 10).ok);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "Crypto in Rust", 1), item("a2", "Crypto", 2)}, 20).ok);
+        QCOMPARE(s.articles({ViewKind::Feed, f.feedA}).size(), 0);
+        QVERIFY(s.runArrivalRules(f.acc));
+        const auto shown = s.articles({ViewKind::Feed, f.feedA});
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().guid, "a1");
+    }
+    void slowActingAndTextRulesAreRefused() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        QList<ParsedItem> items;
+        // In a long unbroken word this ordinary pattern reads the rest of it from every letter, which
+        // takes tens of milliseconds. The scan must give up long before the usual hundred articles.
+        for (int i = 0; i < 300; ++i) items << item(QString::number(i), "T", 1, "<p>" + QString(12000, 'a') + "</p>");
+        QVERIFY(s.upsertArticles(f.feedA, items, 10).ok);
+        FilterRule rule; rule.pattern = "(\\w+ )?zebra"; rule.regex = true;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());                   // titles and summaries are short
+        QVERIFY(s.removeFilterRule(s.filterRules().first().id));
+        rule.text = true;
+        QElapsedTimer timer; timer.start();
+        QVERIFY(s.previewFilterRule(rule).error.contains("too slow"));
+        QVERIFY(s.saveFilterRule(rule).error.contains("too slow"));
+        rule.kind = FilterRule::Kind::Act; rule.markRead = true;
+        QVERIFY(s.saveFilterRule(rule).error.contains("too slow"));
+        QVERIFY2(timer.elapsed() < 6000, qPrintable(QString::number(timer.elapsed())));
+        rule.enabled = false;
+        const auto off = s.saveFilterRule(rule);
+        QVERIFY(off.error.isEmpty());
+        QVERIFY(s.setFilterRuleEnabled(off.id, true).contains("too slow"));
+        QVERIFY(!s.filterRules().first().enabled);
+    }
+
     // ---- Read Later tags ----------------------------------------------------
 
     void savedItemsUpgradeRollsBackAndRetries() {
@@ -3426,6 +3808,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             // The v5 library as master left it.
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("DROP TABLE saved_item_tags"));
@@ -3508,6 +3891,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             // The v6 library as master left it.
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(dropReadLaterSync(q));                               // version 8
             QVERIFY(q.exec("DROP TABLE highlights"));
             QVERIFY(q.exec("UPDATE schema_version SET version=6"));
@@ -3565,6 +3949,7 @@ private slots:
             db.setDatabaseName(path);
             QVERIFY(db.open());
             QSqlQuery q(db);
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(dropReadLaterLocation(q));
             QVERIFY(q.exec("CREATE TRIGGER reject_v9 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));
             {
@@ -3626,6 +4011,7 @@ private slots:
             QVERIFY(db.open());
             QSqlQuery q(db);
             // The v7 library as master left it.
+            QVERIFY(dropRuleActions(q));                                 // version 10
             QVERIFY(dropReadLaterSync(q));
             QVERIFY(q.exec("UPDATE schema_version SET version=7"));
             QVERIFY(q.exec("CREATE TRIGGER reject_v8 BEFORE UPDATE ON schema_version BEGIN SELECT RAISE(ABORT,'stop'); END"));

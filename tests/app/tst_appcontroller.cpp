@@ -2882,6 +2882,27 @@ private slots:
         QTRY_COMPARE(ready.count(), 1);
         QVERIFY(ready.first().first().toMap().value("error").toString().contains("Invalid"));
     }
+    void savingARuleKeepsWhatTheEditorDoesNotShow() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://x/feed", 1);
+        FilterRule rule; rule.pattern = "t0"; rule.author = rule.text = rule.link = true; rule.kind = FilterRule::Kind::Act;
+        rule.markRead = rule.star = true; rule.feedId = feed;
+        rule.id = e.store.saveFilterRule(rule).id;
+        QVERIFY(rule.id);
+        // What today's dialog sends for an existing rule.
+        const auto shown = e.c.hideRules().first().toMap();
+        QVERIFY(e.c.saveHideRule({{"id", shown.value("id")}, {"pattern", "t9"}, {"regex", false}, {"title", true},
+                                  {"summary", false}, {"enabled", true}}).isEmpty());
+        rule.pattern = "t9"; rule.summary = false;
+        QCOMPARE(e.store.filterRules(), QList<FilterRule>{rule});
+        // And a complete description replaces everything.
+        auto edited = shown;
+        edited["acts"] = false; edited["author"] = false; edited["feed"] = 0;
+        QVERIFY(e.c.saveHideRule(edited).isEmpty());
+        rule.pattern = "t0"; rule.summary = true; rule.author = false; rule.feedId = 0;
+        rule.kind = FilterRule::Kind::Hide; rule.markRead = rule.star = false;
+        QCOMPARE(e.store.filterRules(), QList<FilterRule>{rule});
+    }
     void hideRuleApiValidatesAndPreviews() {
         Env e;
         e.addFeedWithArticles("https://x/feed", 3);
