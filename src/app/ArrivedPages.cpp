@@ -83,7 +83,8 @@ void ArrivedPages::look() {
     if (m_running || m_store.publishingImport()) return;
     const qint64 now = m_clock();
     qint64 wait = m_timing.restMs;
-    bool later = false, uncounted = false;
+    bool later = false;
+    QSet<QString> uncounted;                            // that could be asked for now
     std::optional<Store::ArrivedPage> page;
     const auto eligible = [&](const Store::ArrivedPage& candidate) {
         if (m_opened.contains(candidate.uid) || (!candidate.byRule && !m_others)) return false;
@@ -92,15 +93,15 @@ void ArrivedPages::look() {
         const bool due = !before || before->next <= now;
         if (due && !m_quiet.contains(QUrl(candidate.url).host())) {
             if (!m_uncounted.contains(candidate.uid)) return true;
-            uncounted = true;
+            uncounted.insert(candidate.uid);
         }
         if (!due) wait = std::min(wait, (before->next - now) * 1000);
         later = true;
         return false;
     };
     if (!m_store.readLaterArrivedPage(page, eligible)) return;
-    if (!page && uncounted && m_quiet.isEmpty()) {
-        m_uncounted.clear();
+    if (!page && !uncounted.isEmpty()) {
+        m_uncounted.subtract(uncounted);                // the pages of a quiet website keep their order
         if (!m_store.readLaterArrivedPage(page, eligible)) return;
     }
     if (!page) {

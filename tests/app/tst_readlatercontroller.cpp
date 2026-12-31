@@ -935,6 +935,23 @@ private slots:
         QFAIL("the third page was never asked for");
     }
 
+    // Nor do the dead links of another website, however many there are.
+    void aPageThatDidNotCountComesBeforeMoreDeadLinks() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QVERIFY(a.launchAgain());                                            // before the network is up
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.fail(false);
+        QCOMPARE(a.attempts(kOne), 0);
+        for (int i = 1; i <= 6; ++i) a.publish(QStringLiteral("https://dead.example/%1").arg(i), "T");
+        QVERIFY(a.refresh());
+        const auto asked = a.serve([](const QString& url) { return url.contains("dead") ? "" : "ok"; });
+        QVERIFY2(!a.text(kOne).isEmpty(), qPrintable(asked.join(' ')));
+        QVERIFY2(asked.indexOf(kOne) <= 2, qPrintable(asked.join(' ')));
+    }
+
     // The text that the background request brought is shown, although the person's own request fails.
     void aFailureDoesNotHideATextThatArrivedMeanwhile() {
         Device a;
