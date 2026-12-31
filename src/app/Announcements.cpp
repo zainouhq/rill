@@ -11,7 +11,9 @@ using namespace rill;
 namespace {
 // Whether a name seems to contain an address, or the login of one of its own addresses.
 bool holdsAddress(QString name, const QStringList& own) {
-    static const QRegularExpression address(QStringLiteral("//\\S|:\\S*@\\S|\\S@\\S*/\\S|\\S[/.]\\S*\\?\\w|[?#]\\S*="));
+    // C: what holds the parts of one together. Not East Asian letters: those languages write without spaces.
+    static const QRegularExpression address(QStringLiteral("//\\S|:C*@(?:C|\\S*\\.)|C@\\S*/\\S|\\S[/.]C*\\?\\w|[?#]C*=")
+                                                .replace(u'C', QStringLiteral("[^\\s\\x{2E80}-\\x{FFEF}]")));
     // Also escaped, more than once if it stood in another address.
     for (int round = 0; round < 4; ++round) {
         // FreshRSS replaces some punctuation by full-width characters.

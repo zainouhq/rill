@@ -3015,7 +3015,8 @@ private slots:
                                  "Rust //user:secret@example.com/feed", "https://user:se cret@x.example/a", "user:secret@x.example",
                                  "https:／／x.example／rss？token=secret", "x.example／rss？token＝secret", "x.example/#key=secret",
                                  "secret@x.example/feed", "https%3A%2F%2Fuser%3Asecret%40x.example", "https%253A%252F%252Fuser%253Asecret%2540x.example",
-                                 "x.example%2Frss%3Ftoken%3Dsecret", "secret@site.example"}) {
+                                 "x.example%2Frss%3Ftoken%3Dsecret", "secret@site.example", "user:sécret@x.example",
+                                 "user:secret@例え.jp", "例え.jp/rss?token=secret"}) {
             const auto one = n.arrive({QString::fromUtf8(name)});
             QCOMPARE(one.size(), 1);
             QCOMPARE(one.first().text, "site.example");
@@ -3024,7 +3025,8 @@ private slots:
         const auto cut = n.arrive({"https://x.example/?key=secret" + QString(170, 'x') + smile + smile});
         QCOMPARE(cut.size(), 1);
         QCOMPARE(cut.first().text, "site.example");
-        for (const auto& name : {"What's new? A/B=C", "owner/repo#123: Fix a = b", "Node.js 24, ask me@example.org", "Why? 10:30 and/or 1.5 @ home", "50% off: 100%25 wool",
+        for (const auto& name : {"What's new? A/B=C", "owner/repo#123: Fix a = b", "Node.js 24, ask me@example.org", "Why? 10:30 and/or 1.5 @ home", "50% off: 100%25 wool", "Node.jsとは？5分でわかる入門",
+                                 "iPhone/iPadの新機能は？Appleが発表", "AI/机器学习是什么？3个要点", "新製品発表会 19：00～@渋谷",
                                  "Alice (@alice@host.example)"}) {
             const auto one = n.arrive({name});
             QCOMPARE(one.size(), 1);
