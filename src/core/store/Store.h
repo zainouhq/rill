@@ -640,6 +640,7 @@ private:
     QString applyFilterRules(bool enforceBudget, const QList<qint64>& feeds = {});
     bool refilterMovedFeeds();
     bool noteArrival(qint64 articleId, const QList<qint64>& rules);
+    qint64 writeRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount, bool preserveMissingUrl);
     bool writeFolderMove(qint64 id, std::optional<qint64> parentId, const QString& newTitle);
     qint64 writeSubscription(const FeedRecord& f);
     bool writeFeedUpdate(const FeedRecord& f);

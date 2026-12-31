@@ -15,6 +15,7 @@
 #include <QRegularExpression>
 #include "store/Schema.h"
 #include "store/Store.h"
+#include "parse/FeedParser.h"
 #include "parse/HtmlText.h"
 #include "../OwnerOnlyFile.h"
 
@@ -25,7 +26,7 @@ namespace {
 bool dropRuleActions(QSqlQuery& q) {
     for (const auto* sql : {"DROP TRIGGER refilter_moved_feed", "DROP TRIGGER refilter_moved_folder", "DROP TABLE refilter_feeds",
                             "DROP TABLE rule_matches", "ALTER TABLE feeds DROP COLUMN backlog_revision",
-                            "ALTER TABLE pruned_articles DROP COLUMN gone",
+                            "DROP INDEX pruned_articles_seen", "ALTER TABLE pruned_articles DROP COLUMN gone",
                             "CREATE TABLE old_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, "
                             "is_regex INTEGER NOT NULL DEFAULT 0, match_title INTEGER NOT NULL DEFAULT 1, "
                             "match_summary INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1)",
@@ -3572,6 +3573,20 @@ private slots:
         QVERIFY(s.saveFilterRule(rule).error.isEmpty());
         QVERIFY(s.article(id)->filtered);
 
+        // Reading the stored text back must not end it at a NUL or cut it in another place.
+        for (const auto& start : {QString("first") + QChar(0), QString(ContentFilter::kMaxTextLength - 7, QChar(0x20ac))}) {
+            rule.pattern = "needle"; rule.enabled = true;
+            QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+            QVERIFY(s.upsertArticles(f.feedA, {entry("Ada", start + " needle tail", "https://x/calm")}, at++).ok);
+            QVERIFY(s.article(id)->filtered);
+            QCOMPARE(s.previewFilterRule(rule).count, 1);
+            QVERIFY(s.setFilterRuleEnabled(s.filterRules().last().id, false).isEmpty());
+            QVERIFY(!s.article(id)->filtered);
+            QVERIFY(s.setFilterRuleEnabled(s.filterRules().last().id, true).isEmpty());
+            QVERIFY(s.article(id)->filtered);
+            QVERIFY(s.removeFilterRule(s.filterRules().last().id));
+        }
+
         AccountRecord a; a.kind = "freshrss"; a.name = "R";
         FeedRecord feed; feed.accountId = rill::AccountFixture::insert(s, a); feed.url = "https://r/feed"; feed.title = "R"; feed.remoteId = "feed/r";
         ArticleRecord r; r.feedId = s.upsertFeed(feed); r.remoteId = r.guid = "tag:1"; r.title = "T"; r.author = "Ada";
@@ -3797,7 +3812,8 @@ private slots:
         QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1)}, 10).ok);
         auto feed = *s.feed(f.feedA); feed.url = "https://other/feed";
         QVERIFY(s.updateFeed(feed));
-        QVERIFY(s.upsertArticles(f.feedA, {item("x1", "Two", 2), item("x2", "Three", 3)}, 20).ok);
+        // Its own repeated entry does not make it the publisher of what was here.
+        QVERIFY(s.upsertArticles(f.feedA, {item("x1", "Two", 2), item("x1", "Two", 2), item("x2", "Three", 3)}, 20).ok);
         QVERIFY(s.runArrivalRules(f.acc));
         QCOMPARE(starred(), 0);
         QVERIFY(s.upsertArticles(f.feedA, {item("x3", "Four", 4)}, 30).ok);
@@ -3815,6 +3831,87 @@ private slots:
         feed = *s.feed(f.feedA); feed.url = "https://alias/feed";
         QVERIFY(s.saveValidatedFeed(feed, {item("x5", "Six", 6)}, 60));
         QCOMPARE(starred(), 3);
+    }
+    void aMovedPublisherDoesNotRepeatActions() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.star = true; rule.feedId = f.feedA;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        const auto starred = [&] {
+            const auto done = s.runArrivalRules(f.acc);
+            if (!done) return qsizetype(-1);
+            for (auto id : done->starred) s.setStarred(id, false);
+            return done->starred.size();
+        };
+        const auto prune = [&](const QString& guid) {
+            for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) if (a.guid == guid) s.setRead(a.id, true);
+            return s.prune(1, QDateTime::currentSecsSinceEpoch(), {f.acc});
+        };
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1)}, 10).ok);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1), item("a2", "Two", 2), item("a3", "Three", 3)}, 20).ok);
+        QCOMPARE(starred(), 2);
+        QCOMPARE(prune("a2"), 1);
+        auto feed = *s.feed(f.feedA); feed.url = "https://moved/feed";
+        QVERIFY(s.updateFeed(feed));
+        // a1 shows that it is the same publisher, so a2 is not new. Nor is a3, deleted only after the move.
+        QVERIFY(s.upsertArticles(f.feedA, {item("a2", "Two", 2), item("a1", "One", 1)}, 30).ok);
+        QCOMPARE(starred(), 0);
+        QCOMPARE(prune("a3"), 1);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a1", "One", 1), item("a3", "Three", 3), item("a4", "Four", 4)}, 40).ok);
+        QCOMPARE(starred(), 1);
+    }
+    void aRepeatedGuidThatBecomesUniqueIsNotNew() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.star = true; rule.feedId = f.feedA;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        const auto entry = [](const char* title, int day) {
+            return QString("<item><guid>same</guid><title>%1</title><link>https://x/%1</link>"
+                           "<pubDate>0%2 Jan 2026 10:00:00 GMT</pubDate></item>").arg(title).arg(day);
+        };
+        const auto fetch = [&](const QString& entries, qint64 at) {
+            const auto parsed = FeedParser::parse(("<rss version=\"2.0\"><channel><title>F</title>" + entries + "</channel></rss>").toUtf8(), QUrl("https://x/feed"));
+            return parsed.ok ? s.upsertArticles(f.feedA, parsed.feed.items, at).inserted : -1;
+        };
+        QCOMPARE(fetch(entry("one", 1) + entry("two", 2), 10), 2);
+        QCOMPARE(fetch(entry("two", 2), 20), 0);
+        QVERIFY(!s.hasArrivedArticles(f.acc));
+        // Also when it was deleted as old in between.
+        for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
+        QCOMPARE(s.prune(1, QDateTime::currentSecsSinceEpoch(), {f.acc}), 2);
+        QCOMPARE(fetch(entry("two", 2), 30), 0);
+        QCOMPARE(fetch(entry("three", 3), 40), 1);
+    }
+    void aNewServerArticleAndItsRulesAreStoredTogether() {
+        Store s; QVERIFY(s.open(":memory:"));
+        AccountRecord a; a.kind = "freshrss"; a.name = "R"; const auto acc = rill::AccountFixture::insert(s, a);
+        FeedRecord feed; feed.accountId = acc; feed.url = "https://r/feed"; feed.title = "R"; feed.remoteId = "feed/1";
+        ArticleRecord r; r.feedId = s.upsertFeed(feed); r.remoteId = r.guid = "1"; r.title = "New"; r.publishedAt = r.fetchedAt = 1;
+        QVERIFY(s.setAccountSyncResult(acc, 1, {}));
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.star = true; rule.feedId = r.feedId;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec("CREATE TRIGGER reject_match BEFORE INSERT ON rule_matches BEGIN SELECT RAISE(ABORT,'stop'); END"));
+        QCOMPARE(s.insertRemoteArticle(r), 0);
+        QVERIFY(!s.articleByRemoteId(acc, "1"));
+        QVERIFY(q.exec("DROP TRIGGER reject_match"));
+        QVERIFY(s.insertRemoteArticle(r));
+        QCOMPARE(s.runArrivalRules(acc)->starred.size(), 1);
+    }
+    void removedAccountsReportTheirRulesOnCommit() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.pattern = "x"; rule.accountId = f.acc;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QSignalSpy changed(&s, &Store::filterRulesChanged);
+        QVERIFY(s.beginBulk());
+        QVERIFY(s.removeAccount(f.acc));
+        QVERIFY(!s.endBulk(false));
+        QCOMPARE(changed.count(), 0);
+        QCOMPARE(s.filterRules().size(), 1);
+        QVERIFY(s.removeAccount(f.acc));
+        QCOMPARE(changed.count(), 1);
+        QVERIFY(s.filterRules().isEmpty());
     }
     void starredByARuleStaysVisible() {
         Store s; QVERIFY(s.open(":memory:"));

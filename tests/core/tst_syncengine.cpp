@@ -1680,6 +1680,14 @@ private slots:
         e.arrive("40", "Rust old", "feed/30");
         e.refresh();
         QVERIFY(e.row("40").id && !e.row("40").isRead);
+        // Or with the ids it had: those are its backlog, and what follows is new.
+        f.remoteId = "feed/31"; e.store.upsertFeed(f);
+        e.batch.remoteArticles.clear();
+        e.arrive("40", "Rust old", "feed/31");
+        e.refresh();
+        e.arrive("41", "Rust new", "feed/31");
+        e.refresh();
+        QVERIFY(e.row("41").isRead && !e.row("40").isRead);
     }
     void rulesSurviveFeedsThatSwapAddresses() {
         RuleEnv e;

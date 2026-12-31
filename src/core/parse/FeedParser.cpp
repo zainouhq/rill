@@ -379,9 +379,9 @@ void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl, QHash<QString, int> ke
     // Articles are keyed by (feed, key), so items sharing one (a repeated guid, or guid-less items
     // that all link to the same page) would collapse into a single row. Re-key just those.
     for (auto& it : feed.items) {
-        if (keyUses.value(it.guid) < 2) continue;
-        it.repeatedGuid = it.guid;
-        it.guid = sha1Hex(it.guid + '|' + it.title + '|' + (it.publishedAt.isValid() ? it.publishedAt.toUTC().toString(Qt::ISODate) : QString()));
+        const auto split = sha1Hex(it.guid + '|' + it.title + '|' + (it.publishedAt.isValid() ? it.publishedAt.toUTC().toString(Qt::ISODate) : QString()));
+        if (keyUses.value(it.guid) < 2) { it.splitGuid = split; continue; }
+        it.repeatedGuid = std::exchange(it.guid, split);
     }
     feed.siteUrl = webLink(feed.siteUrl);
 }

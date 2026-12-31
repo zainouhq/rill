@@ -34,6 +34,7 @@ These are not new, so no rule acts on them:
 - articles that were deleted as old and come back. Miniflux, for instance, lists recent entries again
   every day. `pruned_articles` remembers them until the feed is removed; `gone` marks those that the
   feed itself has dropped, which may be stored again.
+- what a feed had before it moved to another address, when an article shows that it is the same publisher
 
 ## Text and time limits
 
@@ -50,8 +51,8 @@ characters of text (Debug build, Ryzen 7 7800X3D, library already in memory):
 | Rule | Preview (ms) | Save (ms) |
 |---|---:|---:|
 | Title and summary, one word | | 21 |
-| With the text, one word | 323 | 252 |
-| With the text, a regular expression with four alternatives | 425 | 343 |
+| With the text, one word | 300 | 202 |
+| With the text, a regular expression with four alternatives | 391 | 292 |
 
 Ordinary patterns take 3 to 60 µs for 10,000 characters, inside the limit of 100 µs. At 20,000 characters
 a pattern such as `[\s\S]*needle` passes it. Patterns with several `.*` are over it already at 5,000 and

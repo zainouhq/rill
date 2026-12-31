@@ -12,6 +12,7 @@ struct ParsedItem {
     QString guid, url, title, author, summary, contentHtml;
     QDateTime publishedAt;
     QString repeatedGuid;  // Original key when the feed repeats an identifier.
+    QString splitGuid;     // The key it had if the feed repeated its identifier before.
     QString mediaHtml;     // Media RSS picture and description, for an item without content.
 };
 

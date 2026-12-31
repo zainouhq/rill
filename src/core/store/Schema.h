@@ -336,6 +336,7 @@ UPDATE feeds SET backlog_revision = address_revision WHERE EXISTS (
     OR EXISTS (SELECT 1 FROM articles a WHERE a.feed_id = feeds.id)
     OR EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = feeds.id));
 ALTER TABLE pruned_articles ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX pruned_articles_seen ON pruned_articles(feed_id, seen_at) WHERE gone = 0;
 CREATE TABLE rule_matches (
   article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
   rule_id INTEGER NOT NULL REFERENCES filter_rules(id) ON DELETE CASCADE,

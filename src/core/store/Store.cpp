@@ -770,7 +770,10 @@ bool Store::removeAccount(qint64 id, const std::optional<QString>& expectedToken
     if (expectedToken) q.addBindValue(nullIfEmpty(*expectedToken));
     if (!exec(q, "removeAccount") || q.numRowsAffected() != 1) return false;
     signalFeedsChanged();
-    if (filterRuleCount() != rules) emit filterRulesChanged();   // those limited to it went with it
+    if (filterRuleCount() != rules) {   // those limited to it went with it
+        if (m_bulkDepth) m_pendingRulesChanged = true;
+        else emit filterRulesChanged();
+    }
     signalArticlesChanged();
     emit accountsChanged();
     signalPendingActionsChanged();
@@ -1597,6 +1600,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     bool samePublisher = fetchedBefore && backlog.value(0).toLongLong() == revision;
     backlog.finish();
     QList<std::pair<qint64, QList<qint64>>> arrived;   // new articles and the rules to act on them
+    QSet<qint64> inserted, earlier;                    // new articles, and the revisions of known ones from another address
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
@@ -1613,12 +1617,15 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         find.addBindValue(feedId); find.addBindValue(it.guid);
         find.addBindValue(feedId); find.addBindValue(it.guid);
         if (!exec(find, "upsertArticles/find")) return false;
-        qint64 match = 0;
+        qint64 match = 0, matchRevision = revision;
         bool conflict = false;
         while (find.next()) {
             const bool sameLink = find.value(1).toString() == it.url
                 && (!it.url.isEmpty() || find.value(2).toString() == it.title);
-            if (sameLink || find.value(3).toLongLong() == revision) match = find.value(0).toLongLong();
+            if (sameLink || find.value(3).toLongLong() == revision) {
+                match = find.value(0).toLongLong();
+                matchRevision = find.value(3).toLongLong();
+            }
             if (sameLink) break;
             conflict = true;
         }
@@ -1638,8 +1645,19 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
             if (original.next()) match = original.value(0).toLongLong();
             if (original.lastError().isValid()) return false;
         }
+        if (!match && !it.splitGuid.isEmpty()) {
+            // The other way round: the feed no longer repeats the identifier of this article.
+            QSqlQuery split(m_db);
+            split.prepare("SELECT id FROM articles WHERE feed_id=? AND guid=? AND address_revision=?");
+            split.addBindValue(feedId); split.addBindValue(it.splitGuid); split.addBindValue(revision);
+            if (!exec(split, "upsertArticles/split")) return false;
+            if (split.next()) match = split.value(0).toLongLong();
+            if (split.lastError().isValid()) return false;
+        }
         if (match) {
-            samePublisher = true;
+            // An entry repeated in this response says nothing about what was here before.
+            if (!inserted.contains(match)) samePublisher = true;
+            if (matchRevision != revision) earlier << matchRevision;
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET reader_html=CASE WHEN url IS ? THEN reader_html END, "
                       "url=?, title=?, author=?, summary=?, content_html=?, body_text=?, address_revision=?, filtered=? WHERE id=? "
@@ -1658,8 +1676,9 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         // re-inserting it would bring it back as unread on every fetch. Touching seen_at keeps the
         // tombstone alive for as long as the feed carries the item.
         QSqlQuery pruned(m_db);
-        pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid = ? AND address_revision = ? AND gone = 0");
-        pruned.addBindValue(fetchedAt); pruned.addBindValue(feedId); pruned.addBindValue(it.guid); pruned.addBindValue(revision);
+        pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid IN (?, ?) AND address_revision = ? AND gone = 0");
+        pruned.addBindValue(fetchedAt); pruned.addBindValue(feedId); pruned.addBindValue(it.guid); pruned.addBindValue(it.splitGuid);
+        pruned.addBindValue(revision);
         if (!exec(pruned, "upsertArticles/pruned")) return false;
         if (pruned.numRowsAffected() > 0) { samePublisher = true; continue; }
         // Leave the original row intact. Only conflicting rows need a separate
@@ -1675,6 +1694,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         if (!exec(q, "upsertArticles/insert") || q.numRowsAffected() != 1) return false;
         ++result.inserted;
         const qint64 id = q.lastInsertId().toLongLong();
+        inserted << id;
         if (fetchedBefore && !rules->act.isEmpty())
             if (const auto matches = rules->act.matchingRules(input); !matches.isEmpty()) arrived.append({id, matches});
     }
@@ -1682,6 +1702,18 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     settle.prepare("UPDATE feeds SET backlog_revision = address_revision WHERE id = ? AND backlog_revision IS NOT address_revision");
     settle.addBindValue(feedId);
     if (!exec(settle, "upsertArticles/settle")) return false;
+    // The same publisher at another address: nothing it had is new, deleted or not. These records only
+    // keep rules from acting again, so they are marked as gone and do not stop an entry from being stored.
+    for (auto old : std::as_const(earlier)) {
+        QSqlQuery q(m_db);
+        q.prepare("UPDATE pruned_articles SET address_revision = ?, gone = 1 WHERE feed_id = ? AND address_revision = ?");
+        q.addBindValue(revision); q.addBindValue(feedId); q.addBindValue(old);
+        if (!exec(q, "upsertArticles/keepPruned")) return false;
+        q.prepare("INSERT OR IGNORE INTO pruned_articles(feed_id, guid, seen_at, address_revision, gone) "
+                  "SELECT feed_id, COALESCE(source_guid, guid), ?, ?, 1 FROM articles WHERE feed_id = ? AND address_revision = ?");
+        q.addBindValue(fetchedAt); q.addBindValue(revision); q.addBindValue(feedId); q.addBindValue(old);
+        if (!exec(q, "upsertArticles/keepKnown")) return false;
+    }
     if (samePublisher)
         for (const auto& [id, matches] : std::as_const(arrived)) if (!noteArrival(id, matches)) return false;
     // Only a complete fetch can show that the publisher dropped a pruned item.
@@ -1696,6 +1728,11 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
 }
 
 qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount, bool preserveMissingUrl) {
+    qint64 id = 0;
+    return inTransaction([&] { return (id = writeRemoteArticle(a, uniqueInAccount, preserveMissingUrl)) != 0; }) ? id : 0;
+}
+
+qint64 Store::writeRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount, bool preserveMissingUrl) {
     // Check both keys in the existing lookup, before the batch can commit.
     // The remote ID may already belong to a row from an earlier refresh.
     QSqlQuery find(m_db);
@@ -1713,6 +1750,13 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     const auto* rules = filterState();
     if (!rules) return 0;
     const auto input = [&](const QString& link) { return FilterInput{a.title, a.summary, a.author, body, link, a.feedId}; };
+    if (!m_suppliedFeeds.contains(a.feedId)) {
+        QSqlQuery supplied(m_db);
+        supplied.prepare("UPDATE feeds SET backlog_revision = -1 WHERE id = ? AND backlog_revision IS NULL");
+        supplied.addBindValue(a.feedId);
+        if (!exec(supplied, "insertRemoteArticle/backlog")) return 0;
+        m_suppliedFeeds.insert(a.feedId);
+    }
     if (!exec(find, "insertRemoteArticle/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
@@ -1750,13 +1794,6 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     if (!exec(q, "insertRemoteArticle/insert")) return 0;
     signalArticlesChanged();
     const qint64 id = q.lastInsertId().toLongLong();
-    if (!m_suppliedFeeds.contains(a.feedId)) {
-        QSqlQuery supplied(m_db);
-        supplied.prepare("UPDATE feeds SET backlog_revision = -1 WHERE id = ? AND backlog_revision IS NULL");
-        supplied.addBindValue(a.feedId);
-        if (!exec(supplied, "insertRemoteArticle/backlog")) return 0;
-        if (m_bulkDepth) m_suppliedFeeds.insert(a.feedId);
-    }
     return rules->act.isEmpty() || noteArrival(id, rules->act.matchingRules(input(a.url))) ? id : 0;
 }
 
@@ -2957,12 +2994,13 @@ FilterRule normalized(FilterRule rule) {
     return rule;
 }
 // What a rule sees of article `a`. The last columns are only read for a rule that needs them: a rule
-// change goes through the whole library, and the text is long.
+// change goes through the whole library, and the text is long. Its start is cut in bytes, at most
+// three for each unit of UTF-16: SQLite ends a text at a NUL, which the matcher reads past.
 QString inputColumns(ContentFilter::Reads reads) {
     QString sql = QStringLiteral("a.feed_id, a.title, a.summary");
     if (reads.author) sql += QStringLiteral(", a.author");
     if (reads.link) sql += QStringLiteral(", a.url");
-    if (reads.text) sql += QStringLiteral(", substr(a.body_text, 1, %1)").arg(ContentFilter::kMaxTextLength);
+    if (reads.text) sql += QStringLiteral(", substr(CAST(a.body_text AS BLOB), 1, %1)").arg(3 * (ContentFilter::kMaxTextLength + 1));
     return sql;
 }
 FilterInput inputFrom(const QSqlQuery& q, int column, ContentFilter::Reads reads) {
@@ -2972,7 +3010,7 @@ FilterInput inputFrom(const QSqlQuery& q, int column, ContentFilter::Reads reads
     article.summary = q.value(++column).toString();
     if (reads.author) article.author = q.value(++column).toString();
     if (reads.link) article.link = q.value(++column).toString();
-    if (reads.text) article.text = q.value(++column).toString();
+    if (reads.text) article.text = QString::fromUtf8(q.value(++column).toByteArray());
     return article;
 }
 bool hides(const FilterRule& rule) { return rule.enabled && rule.kind == FilterRule::Kind::Hide; }
@@ -3248,8 +3286,9 @@ bool Store::noteArrival(qint64 articleId, const QList<qint64>& rules) {
 
 bool Store::hasArrivedArticles(qint64 accountId) const {
     QSqlQuery q(m_db);
-    q.prepare("SELECT 1 FROM rule_matches n JOIN articles a ON a.id = n.article_id "
-              "JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? LIMIT 1");
+    // CROSS JOIN starts from the few matches. SQLite would start from every article of the account.
+    q.prepare("SELECT 1 FROM rule_matches n CROSS JOIN articles a ON a.id = n.article_id "
+              "CROSS JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? LIMIT 1");
     q.addBindValue(accountId);
     return !exec(q, "hasArrivedArticles") || q.next();   // a failed lookup leaves the answer to the run
 }
@@ -3260,9 +3299,9 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     // A rule switched off since then does nothing.
-    q.prepare("SELECT a.id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled) "
-              "FROM rule_matches n JOIN filter_rules r ON r.id = n.rule_id JOIN articles a ON a.id = n.article_id "
-              "JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY a.id ORDER BY a.id");
+    q.prepare("SELECT n.article_id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled) "
+              "FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
+              "CROSS JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY n.article_id ORDER BY n.article_id");
     q.addBindValue(accountId);
     if (!exec(q, "runArrivalRules")) return fail();
     RuleActions done;
