@@ -1070,9 +1070,10 @@ QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
     if (!m_store.endBulk() || !counts) return {};
     QByteArray identity;
     QDataStream out(&identity, QIODevice::WriteOnly);
-    out << feedId << feed->accountId << feed->remoteId << feed->title << feed->url << feed->addressRevision << counts->fingerprint;
+    const int rules = rulesLimitedTo("feed", feedId);
+    out << feedId << feed->accountId << feed->remoteId << feed->title << feed->url << feed->addressRevision << counts->fingerprint << rules;
     const auto token = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
-    return {{"articles", counts->articles}, {"starred", counts->starred}, {"title", feed->title},
+    return {{"articles", counts->articles}, {"starred", counts->starred}, {"rules", rules}, {"title", feed->title},
             {"url", QUrl(feed->url).toDisplayString(QUrl::RemoveUserInfo)}, {"token", QString::fromLatin1(token)}};
 }
 
@@ -2306,12 +2307,14 @@ void AppController::setStatus(const QString& s, bool error) {
 // ---- rules --------------------------------------------------------------
 
 namespace {
+QString scopeKey(const QString& kind, qint64 id) { return kind + ':' + QString::number(id); }
 QVariantMap ruleMap(const FilterRule& rule) {
     return {{"id", itemKey(rule.id)}, {"pattern", rule.pattern}, {"regex", rule.regex},
             {"title", rule.title}, {"summary", rule.summary}, {"author", rule.author}, {"text", rule.text},
             {"link", rule.link}, {"enabled", rule.enabled}, {"acts", rule.kind == FilterRule::Kind::Act},
-            {"markRead", rule.markRead}, {"star", rule.star}, {"account", itemKey(rule.accountId)},
-            {"folder", itemKey(rule.folderId)}, {"feed", itemKey(rule.feedId)}};
+            {"markRead", rule.markRead}, {"star", rule.star},
+            {"scope", rule.feedId ? scopeKey("feed", rule.feedId) : rule.folderId ? scopeKey("folder", rule.folderId)
+                      : rule.accountId ? scopeKey("account", rule.accountId) : QString()}};
 }
 // An editor that leaves something out keeps what the stored rule says.
 FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
@@ -2324,8 +2327,14 @@ FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
                                      {"author", &rule.author}, {"text", &rule.text}, {"link", &rule.link},
                                      {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star}})
         *field = map.value(key, *field).toBool();
-    for (const auto& [key, field] : {std::pair{"account", &rule.accountId}, {"folder", &rule.folderId}, {"feed", &rule.feedId}})
-        *field = map.value(key, *field).toLongLong();
+    if (map.contains("scope")) {
+        const auto scope = map.value("scope").toString();
+        const auto kind = scope.section(':', 0, 0);
+        const auto id = scope.section(':', 1).toLongLong();
+        rule.accountId = kind == "account" ? id : 0;
+        rule.folderId = kind == "folder" ? id : 0;
+        rule.feedId = kind == "feed" ? id : 0;
+    }
     if (map.contains("acts")) rule.kind = map.value("acts").toBool() ? FilterRule::Kind::Act : FilterRule::Kind::Hide;
     return rule;
 }
@@ -2375,6 +2384,75 @@ QString AppController::setHideRuleEnabled(const QVariant& id, bool enabled) {
 
 bool AppController::removeHideRule(const QVariant& id) {
     return m_store.removeFilterRule(id.toLongLong());
+}
+
+QVariantList AppController::ruleScopes() {
+    QVariantList scopes{QVariantMap{{"key", ""}, {"name", "Everywhere"}, {"kind", ""}, {"suffix", ""}, {"depth", 0}, {"path", "Everywhere"}}};
+    const auto add = [&](const QString& kind, qint64 id, const QString& name, int depth, const QString& above) {
+        // A name that looks like a path itself is quoted in one.
+        const auto part = name.contains(QStringLiteral(" › ")) ? QStringLiteral("“") + name + QStringLiteral("”") : name;
+        const auto path = above.isEmpty() ? part : above + " › " + part;
+        // A feed needs its kind only when its own name ends like the label of another place.
+        static const QRegularExpression likeLabel(" \\((account|folder|feed)\\)$");
+        const auto suffix = kind != "feed" || name.contains(likeLabel) ? " (" + kind + ')' : QString();
+        scopes << QVariantMap{{"key", scopeKey(kind, id)}, {"name", name}, {"kind", kind}, {"suffix", suffix}, {"depth", depth}, {"path", path}};
+        return path;
+    };
+    // Neighbors of the same name are told apart by number, never by one that another of them has as its name.
+    const auto numbered = [](const QStringList& names) {
+        const QSet<QString> taken(names.cbegin(), names.cend());
+        QSet<QString> used;
+        QStringList out;
+        for (const auto& name : names) {
+            auto label = name;
+            for (int n = 2; used.contains(label) || (label != name && taken.contains(label)); ++n)
+                label = name + " (" + QString::number(n) + ')';
+            used.insert(label);
+            out << label;
+        }
+        return out;
+    };
+    // First by what tells them apart in other ways: accounts and feeds have an address.
+    const auto labels = [&](const auto& items, const auto& name, const auto& detailed) {
+        QHash<QString, int> count;
+        for (const auto& item : items) ++count[name(item)];
+        QStringList out;
+        for (const auto& item : items) out << (count[name(item)] > 1 ? detailed(item) : name(item));
+        return numbered(out);
+    };
+    auto accounts = m_store.accounts();
+    accounts.removeIf([](const AccountRecord& account) { return account.kind == "readlater"; });
+    const auto accountNames = labels(accounts, [](const AccountRecord& account) { return account.name; }, accountLabel);
+    for (qsizetype a = 0; a < accounts.size(); ++a) {
+        const auto tree = m_store.subscriptions(accounts[a].id);
+        const auto inside = [&](auto& self, qint64 parent, int depth, const QString& path) -> void {
+            const auto title = [](const FolderRecord& folder) { return folder.title; };
+            const auto folders = tree.folders.value(parent);
+            const auto folderNames = labels(folders, title, title);
+            for (qsizetype i = 0; i < folders.size(); ++i)
+                self(self, folders[i].id, depth + 1, add("folder", folders[i].id, folderNames[i], depth, path));
+            const auto feeds = tree.feeds.value(parent);
+            const auto feedNames = labels(feeds, displayTitle, [](const FeedRecord& feed) {
+                return displayTitle(feed) + " · " + QUrl(feed.url).toDisplayString(QUrl::RemoveUserInfo);
+            });
+            for (qsizetype i = 0; i < feeds.size(); ++i) add("feed", feeds[i].id, feedNames[i], depth, path);
+        };
+        inside(inside, 0, 1, add("account", accounts[a].id, accountNames[a], 0, {}));
+    }
+    return scopes;
+}
+
+int AppController::rulesLimitedTo(const QString& kind, const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
+    int count = 0;
+    for (const auto& rule : m_store.filterRules()) {
+        if (kind == "feed") count += rule.feedId == id;
+        else if (kind == "folder") count += rule.folderId == id;   // what is inside it moves up
+        else if (rule.accountId) count += rule.accountId == id;
+        else if (rule.folderId) count += m_store.folder(rule.folderId).value_or(FolderRecord{}).accountId == id;
+        else if (rule.feedId) count += m_store.feed(rule.feedId).value_or(FeedRecord{}).accountId == id;
+    }
+    return count;
 }
 
 QVariantMap AppController::hideRuleSummary() const {

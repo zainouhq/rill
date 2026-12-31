@@ -1,7 +1,7 @@
 # How rules work
 
-This page is for people who change the code. [Using Rill](using-rill.md#hide-articles) describes
-the rules that hide articles. Rules that act are stored and run, but Settings has no editor for them yet.
+This page is for people who change the code. [Using Rill](using-rill.md#rules) describes
+what rules do and how to set them up.
 
 A rule hides articles, or it acts on new ones: it marks them read, stars them, or both. It applies
 everywhere, or to one account, folder with its subfolders, or feed. Its pattern can match the title,

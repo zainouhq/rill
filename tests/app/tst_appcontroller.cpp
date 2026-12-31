@@ -33,6 +33,7 @@
 #include "../core/FakeHttpServer.h"
 #include "../core/YouTubeAt.h"
 #include "Url.h"
+#include "models/FeedTitle.h"
 #include "parse/Opml.h"
 #include "../core/FakeSource.h"
 
@@ -2897,11 +2898,155 @@ private slots:
         QCOMPARE(e.store.filterRules(), QList<FilterRule>{rule});
         // And a complete description replaces everything.
         auto edited = shown;
-        edited["acts"] = false; edited["author"] = false; edited["feed"] = 0;
+        edited["acts"] = false; edited["author"] = false; edited["scope"] = "";
         QVERIFY(e.c.saveHideRule(edited).isEmpty());
         rule.pattern = "t0"; rule.summary = true; rule.author = false; rule.feedId = 0;
         rule.kind = FilterRule::Kind::Hide; rule.markRead = rule.star = false;
         QCOMPARE(e.store.filterRules(), QList<FilterRule>{rule});
+    }
+    void ruleScopesListAccountsFoldersAndFeedsInTheirPlaces() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "News";
+        const auto news = e.store.upsertFolder(folder);
+        folder.title = "Tech"; folder.parentId = news;
+        const auto tech = e.store.upsertFolder(folder);
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://ars.example/feed"; feed.title = "Ars"; feed.folderId = tech;
+        const auto ars = e.store.upsertFeed(feed);
+        // Neighbors of the same name get what tells them apart.
+        folder.title = "Twins"; folder.parentId = news;
+        const auto twins = e.store.upsertFolder(folder);
+        feed.folderId = twins; feed.title = "News"; feed.url = "https://user:secret@one.example/feed";
+        const auto one = e.store.upsertFeed(feed);
+        feed.url = "https://two.example/feed?tag=a";
+        const auto two = e.store.upsertFeed(feed);
+        feed.url = "http://one.example/feed";
+        const auto plain = e.store.upsertFeed(feed);
+        feed.url = "https://other:secret@one.example/feed";
+        const auto other = e.store.upsertFeed(feed);
+        feed.url = "https://untitled.example/feed"; feed.title.clear(); feed.folderId.reset();
+        const auto untitled = e.store.upsertFeed(feed);
+        AccountRecord account; account.kind = "freshrss"; account.name = "Work"; account.endpoint = "https://a.example"; account.username = "me";
+        const auto first = rill::AccountFixture::insert(e.store, account);
+        account.endpoint = "https://b.example";
+        const auto second = rill::AccountFixture::insert(e.store, account);
+        QStringList got;
+        for (const auto& value : e.c.ruleScopes()) {
+            const auto scope = value.toMap();
+            got << QStringList{scope["key"].toString(), scope["name"].toString(), scope["kind"].toString(),
+                               scope["depth"].toString(), scope["path"].toString()}.join('|');
+        }
+        const auto key = [](const char* kind, qint64 id) { return QString::fromLatin1(kind) + ':' + QString::number(id); };
+        const auto untitledName = displayTitle(*e.store.feed(untitled));
+        QCOMPARE(got, QStringList({
+            "|Everywhere||0|Everywhere",
+            key("account", e.local()) + "|Local|account|0|Local",
+            key("folder", news) + "|News|folder|1|Local › News",
+            key("folder", tech) + "|Tech|folder|2|Local › News › Tech",
+            key("feed", ars) + "|Ars|feed|3|Local › News › Tech › Ars",
+            key("folder", twins) + "|Twins|folder|2|Local › News › Twins",
+            key("feed", one) + "|News · https://one.example/feed|feed|3|Local › News › Twins › News · https://one.example/feed",
+            key("feed", two) + "|News · https://two.example/feed?tag=a|feed|3|Local › News › Twins › News · https://two.example/feed?tag=a",
+            key("feed", plain) + "|News · http://one.example/feed|feed|3|Local › News › Twins › News · http://one.example/feed",
+            key("feed", other) + "|News · https://one.example/feed (2)|feed|3|Local › News › Twins › News · https://one.example/feed (2)",
+            key("feed", untitled) + '|' + untitledName + "|feed|1|Local › " + untitledName,
+            // Two accounts of the same name are told apart by where they are. Read Later is never matched.
+            key("account", first) + "|Work · me@a.example|account|0|Work · me@a.example",
+            key("account", second) + "|Work · me@b.example|account|0|Work · me@b.example"}));
+    }
+    void numberedPlacesNeverShareAName() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local();
+        folder.title = "Tmp";
+        const auto tmp = e.store.upsertFolder(folder);
+        for (const auto* title : {"News", "News (2)"}) { folder.title = title; QVERIFY(e.store.upsertFolder(folder)); }
+        folder.title = "News"; folder.parentId = tmp;
+        QVERIFY(e.store.upsertFolder(folder));
+        QVERIFY(e.c.removeFolder(tmp));                       // its News moves next to the other one
+        // Nor does a feed that is called like the label of a folder.
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://x/feed"; feed.title = "News (folder)";
+        QVERIFY(e.store.upsertFeed(feed));
+        feed.url = "https://y/feed"; feed.title = "News";
+        QVERIFY(e.store.upsertFeed(feed));
+        QStringList labels;
+        for (const auto& value : e.c.ruleScopes()) {
+            const auto scope = value.toMap();
+            if (scope["depth"].toInt() == 1) labels << scope["name"].toString() + scope["suffix"].toString();
+        }
+        labels.sort();
+        QCOMPARE(labels, QStringList({"News", "News (2) (folder)", "News (3) (folder)", "News (folder)", "News (folder) (feed)"}));
+    }
+    void placesKeepUnusualNames() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "Top %1";
+        const auto top = e.store.upsertFolder(folder);
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://x/feed"; feed.title = "Tech"; feed.folderId = top;
+        QVERIFY(e.store.upsertFeed(feed));
+        feed.url = "https://y/feed"; feed.title = "Top %1 › Tech"; feed.folderId.reset();
+        QVERIFY(e.store.upsertFeed(feed));
+        folder.title = "Tmp";
+        const auto tmp = e.store.upsertFolder(folder);
+        folder.title = "Top %1"; folder.parentId = tmp;
+        QVERIFY(e.store.upsertFolder(folder));
+        QVERIFY(e.c.removeFolder(tmp));
+        QStringList paths;
+        for (const auto& scope : e.c.ruleScopes()) paths << scope.toMap()["path"].toString();
+        paths.sort();
+        QCOMPARE(paths, QStringList({"Everywhere", "Local", "Local › Top %1", "Local › Top %1 (2)", "Local › Top %1 › Tech",
+                                     "Local › “Top %1 › Tech”"}));
+    }
+    void removalSaysHowManyRulesGoWithIt() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "News";
+        const auto news = e.store.upsertFolder(folder);
+        folder.title = "Tech"; folder.parentId = news;
+        const auto tech = e.store.upsertFolder(folder);
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://ars.example/feed"; feed.title = "Ars"; feed.folderId = tech;
+        const auto ars = e.store.upsertFeed(feed);
+        AccountRecord account; account.kind = "freshrss"; account.name = "Work";
+        const auto work = rill::AccountFixture::insert(e.store, account);
+        const auto limited = [&](const char* to, qint64 id) {
+            return e.c.saveHideRule({{"pattern", "ad"}, {"title", true}, {"scope", id ? QString::fromLatin1(to) + ':' + QString::number(id) : QString()}});
+        };
+        for (const auto& [to, id] : {std::pair{"feed", ars}, {"feed", ars}, {"folder", tech}, {"folder", news}, {"account", e.local()}, {"account", work}, {"feed", 0}})
+            QCOMPARE(limited(to, id), QString());
+        QCOMPARE(e.c.rulesLimitedTo("feed", ars), 2);
+        QCOMPARE(e.c.rulesLimitedTo("folder", tech), 1);      // its feeds and subfolders move up and keep their rules
+        QCOMPARE(e.c.rulesLimitedTo("folder", news), 1);
+        QCOMPARE(e.c.rulesLimitedTo("account", e.local()), 5);
+        QCOMPARE(e.c.rulesLimitedTo("account", work), 1);
+        // A rule made after the question was shown is asked about before it goes.
+        const auto shown = e.c.removalCounts(ars);
+        QCOMPARE(shown["rules"].toInt(), 2);
+        QCOMPARE(limited("feed", ars), QString());
+        QVERIFY(!e.c.removeFeed(ars, shown));
+        const auto now = e.c.removalCounts(ars);
+        QCOMPARE(now["rules"].toInt(), 3);
+        QVERIFY(now["token"] != shown["token"]);
+        // What was announced is what goes.
+        QVERIFY(e.c.removeFeed(ars, now));
+        QCOMPARE(e.c.hideRules().size(), 5);
+        QVERIFY(e.c.removeFolder(news));
+        QCOMPARE(e.c.hideRules().size(), 4);
+        const auto left = e.c.rulesLimitedTo("account", e.local());
+        QCOMPARE(left, 2);
+        QVERIFY(e.store.removeAccount(e.local()));
+        QCOMPARE(e.c.hideRules().size(), 4 - left);
+    }
+    void aRuleWithoutAPatternNeedsAFeedOrFolder() {
+        Env e;
+        const auto feed = e.addFeedWithArticles("https://x/feed", 1);
+        QVariantMap rule{{"pattern", " "}, {"title", true}, {"acts", true}, {"star", true}};
+        for (const auto& scope : {QString(), "account:" + QString::number(e.local())}) {
+            rule["scope"] = scope;
+            QCOMPARE(e.c.saveHideRule(rule), QString("Enter a word, phrase or regular expression. Only a rule that acts on new articles in one folder or feed can go without one."));
+        }
+        rule["scope"] = "feed:" + QString::number(feed); rule["star"] = false;
+        QCOMPARE(e.c.saveHideRule(rule), QString("Choose what the rule does with new articles."));
+        rule["star"] = true;
+        QCOMPARE(e.c.saveHideRule(rule), QString());
+        rule["acts"] = false;
+        QVERIFY(e.c.saveHideRule(rule).startsWith("Enter a word"));
+        QCOMPARE(e.c.hideRules().size(), 1);
     }
     void hideRuleApiValidatesAndPreviews() {
         Env e;

@@ -135,18 +135,44 @@ the rows loaded so far, and never the article itself. The menu shows how many it
 arrive while it is open stay unread. Undo restores exactly those articles. The same keys open a sidebar
 row's menu, where **Refresh folder** fetches every feed in a folder and its subfolders once.
 
-## Hide articles
+## Rules
 
-In Settings (`Ctrl+,`) → Filters, choose **Add rule** and enter a
-word, phrase or regular expression to match in titles, summaries or both. Words and phrases
-match whole words, and case is ignored (a regular expression can start with `(?-i)` to match
-case). The editor previews what the rule hides before you save it, and rejects invalid
-patterns and patterns too slow to run on every article. Hidden articles stay unread, here and
-on a FreshRSS server, and are left out of lists, search, counts and Mark all read. Starred and
-Read Later articles are never hidden. Switch a rule off or edit it to bring its articles back,
-or turn on **Show hidden articles** to list them, marked “Hidden”. While shown, they count and
-are marked read like other articles. Because hidden articles stay unread, **Keep read articles**
-never removes them. Show them and mark them read to let them go.
+A rule hides articles, or it acts on new ones: it marks them as read, stars them, or both. In
+Settings (`Ctrl+,`) → Rules, choose **Add rule** and set:
+
+- **What to look for:** a word, a phrase or a regular expression. Words and phrases match whole
+  words, and case is ignored (a regular expression can start with `(?-i)` to match case).
+- **Where to look:** in titles, summaries, authors, text and links. One match is enough. A new rule
+  starts with titles and summaries. The text is what the feed sent, not what Reader View fetched, and
+  only its first 10,000 characters are examined. The link is the article's address.
+- **Where it applies:** everywhere, or in one account, folder or feed. A folder includes its
+  subfolders. Removing a feed, folder or account also removes the rules that apply only there, and
+  Rill says how many before you confirm.
+- **What to do:** hide, or act on new articles.
+
+The editor shows which articles match now. It rejects invalid patterns and patterns too slow to run
+on every article. A rule can be edited, switched off or removed at any time. Read Later is never matched.
+
+### Hide articles
+
+A rule that hides applies to old and new articles alike. Hiding does not mark them as read, here or
+on a server, but leaves them out of lists, search, counts and Mark all read. Starred and Read Later
+articles are never hidden. Switch a rule off or edit it to bring its articles back, or turn on
+**Show hidden articles** to list them, marked “Hidden”. While shown, they count and are marked read
+like other articles. **Keep read articles** removes only read articles, so hidden ones that are
+unread stay. Show them and mark them read to let them go. A rule that marks new articles as read
+does so for hidden ones too.
+
+### Mark new articles as read or star them
+
+A rule that acts changes only articles that arrive after you save it, each of them once. The preview
+shows what matches in your library now, but those articles stay as they are, and removing the rule does
+not undo what it did. The first articles of a feed you add, and the first sync of an account, are not new.
+If several rules match an article, all of them act, and an article that a rule stars is not hidden. On
+a server account the changes are sent to the server like your own.
+
+If such a rule applies to one folder or feed, you can leave the pattern empty. It then acts on
+everything new there.
 
 ## Web page view
 

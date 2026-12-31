@@ -2747,7 +2747,7 @@ TestCase {
             const win = makeWin(1400, true)
             activate(win)
             win.parts.settings.show()
-            findItem(win.parts.settings, c => c.glyph === "Filters").Accessible.pressAction()
+            findItem(win.parts.settings, c => c.glyph === "Rules").Accessible.pressAction()
             const add = findItem(win.parts.settings, c => c.label === "Add rule…", "children")
             add.forceActiveFocus()
             tryCompare(add, "activeFocus", true)                      // the window's focus arrives asynchronously
@@ -4277,7 +4277,7 @@ TestCase {
         keyClick(Qt.Key_Slash)
         const search = win.activeFocusItem
         keyClick(Qt.Key_Comma, Qt.ControlModifier)
-        findItem(page, c => c.glyph === "Filters").Accessible.pressAction()
+        findItem(page, c => c.glyph === "Rules").Accessible.pressAction()
         const add = findItem(page, c => c.label === "Add rule…")
         add.forceActiveFocus()
         keyClick(Qt.Key_Return)

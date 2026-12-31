@@ -329,6 +329,46 @@ Item {
                 TestSeed.removeFolder(parent)
             }
         }
+        function test_removalSaysHowManyRulesGo() {
+            const feed = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(feed, "Places")
+            const local = App.ruleScopes().find(s => s.kind === "account").key.split(":")[1]
+            const win = makeWindow({ height: 600 })
+            try {
+                const rule = scope => compare(App.saveHideRule({ pattern: "nothing", title: true, enabled: true, scope: scope }), "")
+                const message = findChild(win.contentItem, "removalMessage")
+                const asked = (kind, id) => {
+                    App.selectView(kind, id)
+                    win.focusPane(1)
+                    tryVerify(() => win.parts.sidebar.activeFocus)
+                    keyClick(Qt.Key_Delete)
+                    verify(win.modal)
+                    const text = message.text
+                    keyClick(Qt.Key_Escape)
+                    tryVerify(() => !win.modal)
+                    return text
+                }
+                rule("")
+                compare(asked(4, folder), "Its feeds and subfolders will move up one level.")
+                compare(asked(5, feed).indexOf("rule"), -1)
+                rule("folder:" + folder)
+                compare(asked(4, folder), "Its feeds and subfolders will move up one level. 1 rule that applies only there is removed too.")
+                rule("feed:" + feed); rule("feed:" + feed)
+                verify(asked(5, feed).endsWith("? 2 rules that apply only there are removed too."), message.text)
+                win.parts.settings.removeAccount(Number(local))
+                verify(win.modal)
+                const question = it => it.open && typeof it.message === "string" ? it.message
+                                     : Array.from(it.children).reduce((found, child) => found || question(child), "")
+                compare(question(win.contentItem), "Remove this account and its articles from Rill? 3 rules that apply only there are removed too.")
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !win.modal)
+                compare(App.hideRules.length, 4)
+            } finally {
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+                App.selectView(3, 0)
+            }
+        }
         function test_remoteCategoryEditor() {
             const account = TestSeed.addRemoteAccount(false, true)
             const id = TestSeed.addRemoteCategory(account, "World")

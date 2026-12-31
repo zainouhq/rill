@@ -53,7 +53,8 @@ class AppController : public QObject {
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
     Q_PROPERTY(bool showWelcome READ showWelcome NOTIFY showWelcomeChanged)
-    // Rules that hide articles: {id, pattern, regex, title, summary, enabled}, oldest first.
+    // Rules that hide articles or act on new ones, oldest first: {id, pattern, regex, enabled}, the fields {title,
+    // summary, author, text, link}, {acts, markRead, star} and the scope, a key of ruleScopes().
     Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
@@ -266,6 +267,11 @@ public:
     Q_INVOKABLE QString saveHideRule(const QVariantMap& rule);
     Q_INVOKABLE QString setHideRuleEnabled(const QVariant& id, bool enabled);
     Q_INVOKABLE bool removeHideRule(const QVariant& id);
+    // Where a rule can apply, as a tree in display order: {key, name, kind, suffix, depth, path}. The key is ""
+    // for everywhere, otherwise the kind and id, such as "feed:12". The suffix tells kinds apart in a label.
+    Q_INVOKABLE QVariantList ruleScopes();
+    // How many rules go when this "feed", "folder" or "account" is removed.
+    Q_INVOKABLE int rulesLimitedTo(const QString& kind, const QVariant& id);
     // {hidden}: how many articles rules hide now.
     Q_INVOKABLE QVariantMap hideRuleSummary() const;
 

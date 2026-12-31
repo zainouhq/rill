@@ -176,7 +176,7 @@ QString checkStructure(const FilterRule& rule) {
     if (pattern.trimmed().isEmpty()) {
         // Everything new in one feed or folder. Elsewhere that would be a mistake.
         if (acts && (rule.feedId || rule.folderId)) return {};
-        return QStringLiteral("Enter a word, phrase or regular expression.");
+        return QStringLiteral("Enter a word, phrase or regular expression. Only a rule that acts on new articles in one folder or feed can go without one.");
     }
     if (pattern.size() > ContentFilter::kMaxPatternLength)
         return QStringLiteral("Use at most %1 characters.").arg(ContentFilter::kMaxPatternLength);

@@ -682,7 +682,7 @@ Item {
             return null
         }
         function test_showHiddenArticles() {
-            selectCategory("Filters")
+            selectCategory("Rules")
             try {
                 compare(App.articles.count, 5)
                 compare(App.saveHideRule({pattern: "beta", regex: false, title: true, summary: true, enabled: true}), "")
@@ -713,7 +713,7 @@ Item {
         }
         function test_ruleRowsKeepKeyboardFocus_data() { return [{ tag: "dark-small", dark: true, size: 12 }, { tag: "light-large", dark: false, size: 20 }] }
         function test_ruleRowsKeepKeyboardFocus(data) {
-            selectCategory("Filters")
+            selectCategory("Rules")
             try {
                 verify(TestSeed.setTheme(data.dark, data.size))
                 compare(App.saveHideRule({pattern: "alpha one", regex: false, title: true, summary: false, enabled: true}), "")
@@ -722,7 +722,7 @@ Item {
                 tryCompare(labels(), "length", 2)
                 compare(labels()[0], "alpha one")
                 const second = find(page, c => c.label === "^beta" && c.hint !== undefined)
-                compare(second.hint, "Regular expression in titles and summaries")
+                compare(second.hint, "Hide · Regular expression in titles and summaries · Everywhere")
                 const toggle = tabTo(f => f && f.objectName === "hideRuleEnabled" && inside(f, find(page, c => c.label === "^beta" && c.hint !== undefined)))
                 verify(toggle, "the rule's switch is reachable with Tab")
                 keyClick(Qt.Key_Space)
@@ -783,6 +783,362 @@ Item {
                 root.width = 1000
                 root.height = 700
                 TestSeed.setTheme(true, 12)
+            }
+        }
+        // A rule as it was stored by an earlier version, with one of each limit a rule can have.
+        function place(kind) { return App.ruleScopes().find(s => s.kind === kind) }
+        function control(name) { return findChild(ruleDialog, name) }
+        function pick(key) {
+            const where = control("ruleScope")
+            where.currentIndex = App.ruleScopes().findIndex(s => s.key === key)
+            where.activated(where.currentIndex)
+        }
+        function press(name, key) { control(name).forceActiveFocus(Qt.TabFocusReason); keyClick(key || Qt.Key_Space) }
+        function kind(acts) { return find(ruleDialog, c => c.objectName === "ruleKind" && c.modelData === acts) }
+        function test_ruleEditorSavesAnExistingRuleUnchanged_data() {
+            return [{ tag: "hide", rule: {pattern: "beta", regex: false, title: true, summary: false, enabled: true} },
+                    { tag: "switched off", rule: {pattern: "^b", regex: true, title: true, summary: true, enabled: false} },
+                    { tag: "acting", rule: {pattern: "beta", title: false, summary: false, author: true, text: true, link: true, enabled: true,
+                                            acts: true, markRead: true, star: true}, kind: "feed" },
+                    { tag: "folder, no pattern", rule: {pattern: "", title: true, summary: true, enabled: true, acts: true, star: true}, kind: "folder" },
+                    { tag: "account", rule: {pattern: "beta", title: true, summary: true, enabled: true}, kind: "account" }]
+        }
+        function test_ruleEditorSavesAnExistingRuleUnchanged(data) {
+            page.close()
+            const feed = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(feed, "Places")
+            try {
+                const rule = Object.assign({}, data.rule, { scope: data.kind ? place(data.kind).key : "" })
+                compare(App.saveHideRule(rule), "")
+                const stored = App.hideRules[0]
+                compare(stored.scope, rule.scope)
+                for (const field of ["author", "text", "link"]) compare(stored[field], rule[field] === true, field)
+                ruleDialog.begin(stored)
+                tryCompare(ruleDialog, "opacity", 1)
+                keyClick(Qt.Key_Return)
+                verify(!ruleDialog.open, control("ruleError").text)
+                compare(App.hideRules.length, 1)
+                compare(JSON.stringify(App.hideRules[0]), JSON.stringify(stored))
+            } finally {
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
+        function test_ruleEditorSetsFieldsScopeAndActionsFromTheKeyboard_data() { return [{ tag: "dark-small", dark: true, size: 12, width: 1000 }, { tag: "light-large-narrow", dark: false, size: 20, width: 480 }] }
+        function test_ruleEditorSetsFieldsScopeAndActionsFromTheKeyboard(data) {
+            page.close()
+            const feed = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(feed, "Places")
+            try {
+                verify(TestSeed.setTheme(data.dark, data.size))
+                root.width = data.width
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                // The order of Tab, with a name for each stop, all of it in view when reached.
+                const area = control("dialogContent"), reached = []
+                const walk = () => {
+                    reached.length = 0
+                    const first = root.Window.activeFocusItem
+                    do {
+                        const item = root.Window.activeFocusItem
+                        reached.push(item.Accessible.name)
+                        if (inside(item, area)) {
+                            const p = () => item.mapToItem(area, 0, 0)
+                            tryVerify(() => p().x >= -0.5 && p().x + item.width <= area.width + 0.5 && p().y >= -0.5 && p().y + item.height <= area.height + 0.5,
+                                      1000, item.Accessible.name + " at " + p())
+                        }
+                        keyClick(Qt.Key_Tab)
+                        wait(0)
+                    } while (root.Window.activeFocusItem !== first && reached.length < 30)
+                }
+                walk()
+                compare(reached.join(), ["Word or phrase", "Regular expression", "Match titles", "Match summaries", "Match authors", "Match text", "Match links",
+                                         "Where the rule applies", "Hide articles", "Enabled", "Cancel (Esc)", "Save (Enter)"].join())
+                compare(JSON.stringify(ruleDialog.current()), JSON.stringify({ id: 0, pattern: "", regex: false, enabled: true, acts: false, markRead: false, star: false,
+                                                                               scope: "", title: true, summary: true, author: false, text: false, link: false }))
+                const note = () => find(ruleDialog, c => c.label === "What to do" && c.hint !== undefined).hint
+                verify(note().indexOf("never hidden") > 0)
+                keyClick("b"); keyClick("e"); keyClick("t"); keyClick("a")
+                for (const name of ["ruleTitle", "ruleAuthor", "ruleText", "ruleLink"]) press(name)
+                // The list of places opens, finds one by its first letter and gives its way there.
+                const where = control("ruleScope")
+                compare(where.displayText, "Everywhere")
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                keyClick("p")
+                keyClick(Qt.Key_Return)
+                tryVerify(() => !where.popup.visible)
+                verify(ruleDialog.open)
+                compare(where.displayText, "Places (folder)")
+                verify(find(ruleDialog, c => c.label === "Where" && c.hint !== undefined).hint.endsWith(" › Places, with its subfolders"))
+                // Escape in the open list closes only the list.
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                keyClick(Qt.Key_Escape)
+                tryVerify(() => !where.popup.visible)
+                verify(ruleDialog.open)
+                verify(!control("ruleStar").visible && !control("ruleMarkRead").visible)
+                kind(false).forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Right)
+                verify(ruleDialog.acts && kind(true).activeFocus)
+                compare(note(), "Only articles that arrive from now on are changed.")
+                walk()
+                compare(reached.slice(1, 5).join(), "Mark as read,Star,Enabled,Cancel (Esc)")
+                // Without an action it cannot be saved, says why and keeps what was entered.
+                const before = JSON.stringify(ruleDialog.current())
+                press("saveRule", Qt.Key_Return)
+                verify(ruleDialog.open)
+                compare(control("ruleError").text, "Choose what the rule does with new articles.")
+                compare(JSON.stringify(ruleDialog.current()), before)
+                press("ruleStar")
+                compare(control("ruleError").text, "")
+                press("ruleMarkRead")
+                press("saveRule", Qt.Key_Return)
+                verify(!ruleDialog.open, control("ruleError").text)
+                const rule = App.hideRules[0]
+                compare(rule.pattern + rule.title + rule.summary + rule.author + rule.text + rule.link, "betafalsetruetruetruetrue")
+                compare(rule.scope, "folder:" + folder)
+                verify(rule.acts && rule.markRead && rule.star && rule.enabled)
+                compare(App.articles.count, 5)                             // nothing already here changes
+                // The list says all of it.
+                page.show()
+                selectCategory("Rules")
+                const row = find(page, c => c.label === "beta" && c.hint !== undefined)
+                compare(row.hint, "Mark as read and star · Words in summaries, authors, text and links · " + App.ruleScopes().find(s => s.key === rule.scope).path + " (folder)")
+            } finally {
+                ruleDialog.close()
+                root.width = 1000
+                TestSeed.setTheme(true, 12)
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
+        function test_ruleEditorKeepsWhatWasEnteredForASlowRule() {
+            page.close()
+            // In a long unbroken word this ordinary pattern reads the rest of it from every letter.
+            const articles = [1, 2, 3, 4].map(n => TestSeed.addArticle("Long " + n, "<p>" + "a".repeat(12000) + "</p>", "https://fixture.example/" + n))
+            const feed = App.articleDetails(articles[0]).feedId
+            try {
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                control("rulePattern").text = "(\\w+ )?zebra"
+                pick("feed:" + feed)
+                for (const name of ["ruleRegex", "ruleText", "ruleTitle"]) press(name)
+                kind(true).clicked()
+                press("ruleStar")
+                const before = JSON.stringify(ruleDialog.current())
+                TestSeed.setSlowRuleLimit(true)
+                press("saveRule", Qt.Key_Return)
+                verify(ruleDialog.open)
+                verify(control("ruleError").visible && control("ruleError").text.indexOf("too slow to run on every article") > 0, control("ruleError").text)
+                compare(JSON.stringify(ruleDialog.current()), before)
+                compare(ruleDialog.current().scope + ruleDialog.current().text + ruleDialog.current().star, "feed:" + feed + "truetrue")
+                compare(App.hideRules.length, 0)
+                tryVerify(() => control("rulePreview").text.indexOf("too slow") > 0, 3000, control("rulePreview").text)
+                // Without the text it is fast enough.
+                TestSeed.setSlowRuleLimit(false)
+                press("ruleText")
+                press("saveRule", Qt.Key_Return)
+                verify(!ruleDialog.open, control("ruleError").text)
+            } finally {
+                TestSeed.setSlowRuleLimit(false)
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFeed(feed)
+            }
+        }
+        function test_rulePlaceFollowsAMove() {
+            const beta = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(beta, "Places")
+            try {
+                compare(App.saveHideRule({ pattern: "nothing", title: true, enabled: true, scope: "feed:" + beta }), "")
+                selectCategory("Rules")
+                const row = () => find(page, c => c.label === "nothing" && c.hint !== undefined)
+                verify(row().hint.endsWith(" › Places › Beta"), row().hint)
+                const edit = find(row(), c => c.label === "Edit rule…")
+                edit.forceActiveFocus(Qt.TabFocusReason)
+                TestSeed.removeFolder(folder)                             // as a sync can, with Settings open
+                tryVerify(() => row().hint.indexOf("Places") < 0 && row().hint.endsWith(" › Beta"), 1000, row().hint)
+                verify(edit.activeFocus)
+            } finally {
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
+        function test_openEditorFollowsItsPlace() {
+            page.close()
+            const beta = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(beta, "Places")
+            try {
+                const where = control("ruleScope"), preview = control("rulePreview")
+                const hint = () => find(ruleDialog, c => c.label === "Where" && c.hint !== undefined).hint
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                control("rulePattern").text = "beta"
+                pick("folder:" + folder)
+                tryVerify(() => preview.text.indexOf("Hides 2 articles") === 0, 2000, preview.text)
+                // A feed leaves the folder while the editor is open.
+                const other = TestSeed.putInFolder(beta, "Elsewhere")
+                tryCompare(preview, "text", "Matches no articles now.", 2000)
+                compare(where.displayText, "Places (folder)")
+                pick("feed:" + beta)
+                verify(hint().endsWith(" › Elsewhere › Beta"), hint())
+                // An open list keeps its rows and catches up when it closes.
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const rows = where.count
+                TestSeed.removeFolder(other)
+                wait(50)
+                compare(where.count, rows)
+                keyClick(Qt.Key_Escape)
+                tryCompare(where, "count", rows - 1)
+                compare(where.displayText, "Beta")
+                verify(hint().indexOf("Elsewhere") < 0 && hint().endsWith(" › Beta"), hint())
+                // A place that is gone is not replaced by another one.
+                pick("folder:" + folder)
+                TestSeed.removeFolder(folder)
+                tryVerify(() => hint() === "This place was removed.", 1000, hint())
+                compare(where.displayText, "")
+                failOnWarning(/TypeError/)
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                keyClick(Qt.Key_Return)                                   // without choosing another one
+                tryVerify(() => !where.popup.visible)
+                compare(ruleDialog.current().scope, "folder:" + folder)
+                press("saveRule", Qt.Key_Return)
+                verify(ruleDialog.open)
+                compare(control("ruleError").text, "The account, folder or feed of this rule was removed.")
+                compare(App.hideRules.length, 0)
+            } finally {
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
+        function test_longNamesAreShownInFull() {
+            page.close()
+            const name = "An account with a rather long name that differs only at the very end "
+            const accounts = ["one", "two"].map(end => TestSeed.addRemoteAccount(false, true, "", name + end))
+            try {
+                verify(TestSeed.setTheme(true, 20))
+                root.width = 480
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                pick("account:" + accounts[1])
+                compare(find(ruleDialog, c => c.label === "Where" && c.hint !== undefined).hint, name + "two")
+                press("ruleScope")
+                const where = control("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const option = find(where.popup.contentItem, c => c.text === name + "two (account)" && c.contentItem !== undefined)
+                const text = option.contentItem
+                verify(!text.truncated && text.lineCount > 1 && text.contentHeight <= text.height + 0.5 && text.contentWidth <= text.width + 0.5)
+                keyClick(Qt.Key_Escape)
+            } finally {
+                ruleDialog.close()
+                root.width = 1000
+                TestSeed.setTheme(true, 12)
+                accounts.forEach(id => TestSeed.removeAccount(id))
+            }
+        }
+        function test_deepPlacesStayReadable() {
+            page.close()
+            const folders = [TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), "Level 0")]
+            try {
+                for (let i = 1; i < 30; ++i) folders.push(TestSeed.wrapFolder(folders[i - 1], "Level " + i))
+                verify(folders.every(id => id > 0))
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                const where = control("ruleScope")
+                pick("folder:" + folders[0])
+                compare(App.ruleScopes()[where.currentIndex].depth, 30)
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const option = find(where.popup.contentItem, c => c.text === "Level 0 (folder)" && c.contentItem !== undefined)
+                verify(option.contentItem.width >= option.contentItem.implicitWidth, "room for the name: " + option.contentItem.width)
+                keyClick(Qt.Key_Escape)
+            } finally {
+                ruleDialog.close()
+                folders.forEach(id => TestSeed.removeFolder(id))
+            }
+        }
+        // Feeds name themselves: markup in a name is shown, never rendered or loaded.
+        function test_ruleScopeNamesArePlainText() {
+            page.close()
+            const name = "<img src='https://tracker.example/x.png'><b>Bold</b>"
+            const folder = TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), name)
+            try {
+                compare(App.saveHideRule({ pattern: "beta", title: true, enabled: true, scope: "folder:" + folder }), "")
+                ruleDialog.begin(App.hideRules[0])
+                tryCompare(ruleDialog, "opacity", 1)
+                const where = control("ruleScope")
+                compare(where.contentItem.text, name + " (folder)")
+                compare(where.contentItem.textFormat, Text.PlainText)
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const option = find(where.popup.contentItem, c => c.text === name + " (folder)" && c.contentItem !== undefined)
+                compare(option.contentItem.textFormat, Text.PlainText)
+            } finally {
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
+        function test_ruleEditorRefusesWhatCannotWork() {
+            page.close()
+            const feed = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(feed, "Places")
+            try {
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                const pattern = control("rulePattern"), error = control("ruleError"), preview = control("rulePreview")
+                const refuse = why => {
+                    const before = JSON.stringify(ruleDialog.current())
+                    press("saveRule", Qt.Key_Return)
+                    verify(ruleDialog.open)
+                    verify(error.visible && error.text.indexOf(why) === 0, error.text)
+                    compare(JSON.stringify(ruleDialog.current()), before)
+                    compare(App.hideRules.length, 0)
+                }
+                // Nothing to look in.
+                pattern.text = "beta"
+                press("ruleTitle"); press("ruleSummary")
+                refuse("Choose at least one part")
+                press("ruleTitle")
+                tryVerify(() => preview.text.indexOf("Hides ") === 0, 2000, preview.text)
+                // The preview follows the fields. Until it does, it does not describe the rule before.
+                const height = preview.height
+                press("ruleTitle"); press("ruleAuthor")
+                compare(preview.text, "Checking what matches…")
+                compare(preview.height, height)
+                tryCompare(preview, "text", "Matches no articles now.", 2000)
+                press("ruleTitle"); press("ruleAuthor")
+                // An empty pattern: for hiding never, for acting only in a folder or feed.
+                pattern.text = " "
+                refuse("Enter a word")
+                kind(true).clicked()
+                press("ruleStar")
+                refuse("Enter a word")
+                pick(place("account").key)
+                refuse("Enter a word")
+                tryCompare(preview, "text", "", 2000)
+                pick("folder:" + folder)
+                // The preview shows the matches in that place, also before an action is chosen.
+                press("ruleStar")
+                tryVerify(() => preview.text.indexOf("Matches 2 articles now (") === 0, 2000, preview.text)
+                refuse("Choose what the rule does")
+                press("ruleStar")
+                press("saveRule", Qt.Key_Return)
+                verify(!ruleDialog.open, error.text)
+                compare(App.hideRules[0].scope, "folder:" + folder)
+                page.show()
+                selectCategory("Rules")
+                const row = find(page, c => c.label === "Every new article" && c.hint !== undefined)
+                verify(row.hint.indexOf("Star · Local") === 0 && row.hint.indexOf(" in ") < 0, row.hint)
+            } finally {
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
             }
         }
         function test_ruleDialogValidatesPreviewsAndSaves() {

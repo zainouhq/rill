@@ -11,6 +11,7 @@ Rectangle {
     required property var value
     required property var describe
     property var format: v => String(v)
+    property color surface: Theme.background
     signal chosen(var value)
 
     radius: Style.desktop.selectionRadius
@@ -44,7 +45,7 @@ Rectangle {
                 width: Math.max(Style.fit(36), Math.ceil(implicitWidth) + 18)
                 height: Math.max(28, Math.ceil(implicitHeight) + 10)
                 textColor: Style.readable(active ? Theme.brightForeground : Theme.foreground,
-                                          Qt.tint(Theme.background, active ? activeFill : group.color))
+                                          Qt.tint(group.surface, active ? activeFill : group.color))
                 font.family: Style.desktop.uiFamily
                 font.pixelSize: Style.px(13)
                 font.weight: Font.Medium
