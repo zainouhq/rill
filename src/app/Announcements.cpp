@@ -2,11 +2,23 @@
 #include <QLocale>
 #include <QRegularExpression>
 #include <QUrl>
-#include "Logins.h"
 #include "Settings.h"
+#include "Url.h"
 #include "models/FeedTitle.h"
 
 using namespace rill;
+
+namespace {
+// The name in one line, or the host of `address` for a name that is empty or seems to contain an address. An
+// address may carry a login or a key, in more ways than can be cut out safely.
+QString nameOrHost(const QString& name, const QString& address) {
+    static const QRegularExpression suspicious(QStringLiteral("//\\S|:\\S*@\\S|\\S[/.]\\S*\\?\\w|[?#]\\S*="));
+    const auto line = Announcements::plainLine(name);
+    // As sent, as shown, and with ordinary punctuation: FreshRSS replaces some of it by full-width characters.
+    const auto match = suspicious.match((name + u'\n' + line).normalized(QString::NormalizationForm_KC));
+    return line.isEmpty() || match.hasMatch() || !match.isValid() ? QUrl(address).host() : line;
+}
+}
 
 Announcements::Announcements(const Store& store, const Settings& settings, std::unique_ptr<Notifier> notifier,
                              std::function<bool()> windowActive, QObject* parent)
@@ -38,21 +50,15 @@ void Announcements::announce(const QList<RuleNotice>& notices) {
     struct News { qint64 id; QString title, feed; };
     QList<News> news;
     QHash<qint64, QString> feeds;
-    // An address in a name may carry a login or a key. Far more than is shown is enough to find them.
-    const auto name = [](const QString& title, const QStringList& addresses) {
-        static const QRegularExpression query(QStringLiteral("([^\\s?#]*[/.][^\\s?#]*)[?#]\\S*=\\S*"));
-        return plainLine(titleWithoutLogin(title.left(2000), addresses).replace(query, QStringLiteral("\\1")));
-    };
     for (const auto& [id, readByRule] : notices) {
         // As it is now: another rule, the server or the person may have read it since it was stored.
         const auto a = m_store.article(id);
         if (!a || (a->isRead && !readByRule) || (a->filtered && !a->isStarred)) continue;
         if (!feeds.contains(a->feedId)) {
             const auto feed = m_store.feed(a->feedId);
-            feeds[a->feedId] = feed ? name(displayTitle(*feed), {feed->url, feed->siteUrl}) : QString();
+            feeds[a->feedId] = feed ? nameOrHost(displayTitle(*feed), isWebUrl(QUrl(feed->siteUrl)) ? feed->siteUrl : feed->url) : QString();
         }
-        const auto title = name(a->title, {a->url});
-        news.append({id, title.isEmpty() ? QUrl(a->url).host() : title, feeds[a->feedId]});
+        news.append({id, nameOrHost(a->title, a->url), feeds[a->feedId]});
     }
     if (news.size() <= kOneByOne) {
         for (const auto& n : std::as_const(news)) m_notifier->show(n.feed.isEmpty() ? QStringLiteral("Rill") : n.feed, n.title, n.id);

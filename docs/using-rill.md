@@ -186,12 +186,15 @@ everything new there.
 
 On Linux, a rule with **Notify** announces new articles on the desktop while Rill is open. For everything
 new in one feed or folder, choose **Notify about new articles** in its context menu. That switches a rule
-without a pattern on or off, and the rule is listed in Settings like the others.
+without a pattern on or off, and the rule is listed in Settings like the others. If a rule without a pattern
+already does something else with all articles of that feed or folder, it gets **Notify** instead.
 
 Up to three articles of one refresh are announced one by one, and more as one summary. Clicking a
 notification opens its article. Clicking a summary brings Rill forward. Articles that are hidden or
 already read, here or on the server, are not announced, and nothing is shown if Rill's window is active
-when the refresh ends. A rule that marks articles as read and notifies still announces what it marks. **Show notifications** in Settings → Rules pauses all of them and leaves the rules as they are.
+when the refresh ends. A rule that marks articles as read and notifies still announces what it marks.
+A name that contains a web address is replaced by the name of its website, because the address may carry a
+password or key. **Show notifications** in Settings → Rules pauses all of them and leaves the rules as they are.
 If no notification service runs on the desktop, Settings says so, and rules do everything else.
 
 ## Web page view

@@ -1,5 +1,4 @@
 #include "AppController.h"
-#include "Logins.h"
 #include "BrowserFocus.h"
 #include "SignInError.h"
 #include <QPointer>
@@ -1048,13 +1047,15 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
             feed->lastError.clear();
             feed->nextRefreshAt = 0;
         }
+        QList<RuleNotice> notices;
         const bool ok = candidate
             ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch(),
-                                        move, candidate->validated->legacyRootHash)
+                                        move, candidate->validated->legacyRootHash, &notices)
             : m_store.editFeedDetails(*feed, move);
         if (ok && candidate) {
             m_readLater.setOnline(true);
             emit feedAddressChanged(feed->accountId);
+            if (m_announcements && !notices.isEmpty()) m_announcements->announce(notices);
         }
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };
@@ -1301,6 +1302,92 @@ QString AppController::importOpml(const QString& path, bool refreshAfter) {
     if (refreshAfter && result->imported > 0) m_engine.refreshAll(true);
     return QStringLiteral("Imported %1 feeds in %2 folders (%3 skipped)")
         .arg(result->imported).arg(result->folders).arg(result->skipped);
+}
+
+namespace {
+// A remote feed's address or title may carry the login its server uses to fetch the feed. The export leaves that
+// out by cutting text: QUrl would also rewrite the escapes, and returns nothing for an address it can't parse.
+
+// A pattern that also matches punctuation escaped once or more, as in an address inside another one's ?url=.
+// <end> ends a host, and is what a login that can be cut out safely doesn't contain.
+QRegularExpression pattern(QString text) {
+    static const QList<std::pair<QString, QString>> names{
+        // Parts of an address, then of a title.
+        {"<login>", "(?!(?:acct|mailto)<colon>)(?:(?!<end>|<equals>|<colon>).)+<colon>(?:(?!<end>).)+<at>"},
+        {"<start>", R"((?<![^\s()<>"'/?&=;,]))"},
+        {"<user>", R"((?!(?:acct|mailto)<colon>)(?:(?!<colon>)[^\s/?#()<>"'])+)"},
+        {"<port>", R"(\d{1,5}(?:<end>|$))"},
+        {"<end>", "(?:[/?#&;,]|%(?:25)*(?:2F|3F|23|26|3B|2C))"},
+        {"<colon>", "(?::|%(?:25)*3A)"},
+        {"<slash>", "(?:/|%(?:25)*2F)"},
+        {"<equals>", "(?:=|%(?:25)*3D)"},
+        {"<at>", "(?:@|%(?:25)*40)"}};
+    for (const auto& [name, value] : names) text.replace(name, value);
+    return QRegularExpression(text, QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption
+                                        | QRegularExpression::UseUnicodePropertiesOption);
+}
+
+// QRegularExpression reports no match on text too long for it, which here would let a login through. Longer
+// addresses and titles are left out.
+constexpr qsizetype kLongestText = 10'000;
+
+// The start of an address: scheme, login and host. As in QUrl, a login ends at the last @ before the path. "feed:"
+// may precede another scheme.
+const QRegularExpression& addressStart() {
+    static const auto re = pattern(R"(^(\s*(?:[a-z][a-z0-9+.-]*:)*//)([^/?#]*@)?(\[[^\]]*\]|[^/?#:]*))");
+    return re;
+}
+
+// The address without user:password@, nor one in an address it contains. Nothing if something that may be a login
+// remains, such as one whose password has a separator in it: where it ends is then a guess.
+std::optional<QString> addressWithoutLogin(QString address) {
+    if (address.size() > kLongestText) return {};
+    static const auto inner = pattern("(<colon><slash>{2})(?:(?!<end>).)+<at>");
+    address.replace(addressStart(), "\\1\\3").replace(inner, "\\1");
+    static const auto at = pattern("<at>");
+    const auto url = normalizeWebUrl(address);
+    if ((url.isEmpty() || !url.userInfo().isEmpty()) && address.contains(at)) return {};
+
+    // The rest may hold another address. Where its host belongs, name:anything@ unless it is host.name:port.
+    static const auto atHost = pattern(
+        R"((?:<colon><slash>{1,2}|<slash>{2})(?!\[)(?!(?:localhost|(?:(?!<end>|<colon>).)+\.(?:(?!<end>|<colon>).)+)<colon><port>))"
+        "(?:(?!<end>|<colon>).)+<colon>(?!<slash>{2}).*<at>");
+    // Without a scheme: name:word@ as a path segment, or as a value if a path or port follows its host. A search
+    // such as ?q=from:me@host.example has neither.
+    static const auto bare = pattern(
+        "(?:<slash><login>|(?:<end>|<equals>)<login>[\\w.-]+(?:<slash>|<colon>))");
+    const auto rest = QStringView(address).mid(addressStart().match(address).capturedLength());
+    for (const auto* re : {&atHost, &bare})
+        if (const auto match = re->matchView(rest); match.hasMatch() || !match.isValid()) return {};   // invalid: it gave up
+    return address;
+}
+
+// A title may be the feed's address, contain one, or have it without the scheme.
+QString titleWithoutLogin(QString title, const QStringList& addresses = {}) {
+    if (title.size() > kLongestText) return {};
+    // Before the feed's own host: its own login, or any other whatever the password contains.
+    for (const auto& address : addresses) {
+        const auto start = addressStart().match(address);
+        const auto login = start.captured(2), host = start.captured(3);
+        if (host.isEmpty()) continue;
+        if (!login.isEmpty())
+            for (const auto& text : {login, QUrl::fromPercentEncoding(login.toUtf8())})
+                title.replace(text + host, host, Qt::CaseInsensitive);
+        title.remove(pattern(R"((?:(?<=//)[^\s:/]+:(?!\d{1,5}(?:[\s/?#]|$)).*|<start><user>:(?!\s|//)\S*)@(?=)"
+                             + QRegularExpression::escape(host) + ")"));
+    }
+    static const auto address = pattern(R"([a-z][a-z0-9+.-]*<colon><slash>{2}\S*)");
+    qsizetype from = 0;
+    for (auto m = address.match(title); m.hasMatch(); m = address.match(title, from)) {
+        const auto clean = addressWithoutLogin(m.captured()).value_or(QString());
+        title.replace(m.capturedStart(), m.capturedLength(), clean);
+        from = m.capturedStart() + clean.size();
+    }
+    // user:password@ before something like a host. "Podcast:Live@Home" is a name.
+    static const auto bare = pattern(R"(<start><user><colon>[^\s/?#]+<at>(?=\[|localhost|[\w-]+(?:\.\w|:\d|/)))");
+    title.remove(bare);
+    return title.trimmed().isEmpty() ? QString() : title;
+}
 }
 
 Result<AppController::OpmlExport> AppController::subscriptionsOpml(const Store& store, qint64 accountId) {
@@ -2341,6 +2428,16 @@ bool AppController::announces(const QString& scope) const {
 QString AppController::setAnnounces(const QString& scope, bool on) {
     if (on == announces(scope)) return {};
     const auto only = [](const FilterRule& rule) { return !rule.markRead && !rule.star && !rule.saveLater; };
+    // An enabled rule that does something else with all of these articles announces them too. The one that marks
+    // them read comes first: beside it, no other rule would find any news.
+    if (on) {
+        std::optional<FilterRule> found;
+        for (auto rule : m_store.filterRules()) {
+            rule.notify = true;
+            if (rule.enabled && announcesAll(rule, scope) && (!found || (rule.markRead && !found->markRead))) found = rule;
+        }
+        if (found) return m_store.saveFilterRule(*found).error;
+    }
     for (auto rule : m_store.filterRules()) {
         if (!announcesAll(rule, scope)) continue;
         if (on) {

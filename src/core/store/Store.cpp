@@ -1341,7 +1341,7 @@ std::optional<qint64> Store::subscribedFeed(qint64 accountId, const QUrl& url, q
 }
 
 bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& items, qint64 fetchedAt, bool move,
-                              const QByteArray& legacyResolved) {
+                              const QByteArray& legacyResolved, QList<RuleNotice>* notices) {
     // The editor needs the final commit result. Reserve the writer before checking
     // ownership so the destination cannot change between validation and insertion.
     if (m_bulkDepth || !beginBulk(/*reserveWriter=*/true)) return false;
@@ -1383,7 +1383,10 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
         signalFeedsChanged();
     }
     // A corrected address of the same publisher can bring new articles. No server state follows.
-    return endBulk(upsertArticles(id, items, fetchedAt).ok && runArrivalRules(f.accountId));
+    if (!upsertArticles(id, items, fetchedAt).ok) return endBulk(false);
+    const auto done = runArrivalRules(f.accountId);
+    if (done && notices) *notices = done->notify;
+    return endBulk(done.has_value());
 }
 
 void Store::updateFeedState(const FeedRecord& f) {

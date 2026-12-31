@@ -3010,27 +3010,35 @@ private slots:
         QVERIFY(texts.contains("site.example"));                           // never what an address may carry
         const QString smile = QString::fromUtf8("\xF0\x9F\x98\x80");
         QCOMPARE(Announcements::plainLine(QString(198, 'x') + smile + smile), QString(198, 'x') + u'…');
-        const auto keys = n.arrive({"Private x.example/rss?token=secret", "https://x.example/a.xml?b=c&key=secret#d", "What's new? A/B=C"});
-        QCOMPARE(keys.size(), 3);
-        texts.clear();
-        for (const auto& s : keys) texts << s.text;
-        texts.sort();
-        QCOMPARE(texts, (QStringList{"Private x.example/rss", "What's new? A/B=C", "https://x.example/a.xml"}));
-        // Nor a name that holds such an address.
-        const auto logins = n.arrive({"Via https://user:secret@x.example/@ada and a@b", "Rust //user:secret@example.com/feed",
-                                      "https://user:se cret@site.example/a"});
-        QCOMPARE(logins.size(), 3);
-        texts.clear();
-        for (const auto& s : logins) texts << s.text;
-        QVERIFY2(!texts.join(' ').contains("cret"), qPrintable(texts.join('|')));
-        QVERIFY2(texts.contains("Via https://x.example/@ada and a@b"), qPrintable(texts.join('|')));
+        // A name with an address in it, which may carry a login or a key, gives way to the host.
+        for (const auto& name : {"Private x.example/rss?token=secret", "https://x.example/a.xml?b=c&key=secret#d", "Via https://user:secret@x.example/@ada",
+                                 "Rust //user:secret@example.com/feed", "https://user:se cret@x.example/a", "user:secret@x.example",
+                                 "https:／／x.example／rss？token=secret", "x.example／rss？token＝secret", "x.example/#key=secret"}) {
+            const auto one = n.arrive({QString::fromUtf8(name)});
+            QCOMPARE(one.size(), 1);
+            QCOMPARE(one.first().text, "site.example");
+        }
+        // One cut in the middle of a character is still looked at.
+        const auto cut = n.arrive({"https://x.example/?key=secret" + QString(170, 'x') + smile + smile});
+        QCOMPARE(cut.size(), 1);
+        QCOMPARE(cut.first().text, "site.example");
+        for (const auto& name : {"What's new? A/B=C", "owner/repo#123: Fix a = b", "Node.js 24, ask me@example.org", "Why? 10:30 and/or 1.5 @ home"}) {
+            const auto one = n.arrive({name});
+            QCOMPARE(one.size(), 1);
+            QCOMPARE(one.first().text, name);
+        }
         // A feed without a name of its own.
         auto feed = *n.e.store.feed(n.feed);
         feed.title.clear();
         QVERIFY(n.e.store.editFeedDetails(feed, false));
         const auto unnamed = n.arrive({"Unnamed"});
         QCOMPARE(unnamed.size(), 1);
-        QVERIFY2(!unnamed.first().title.contains("secret"), qPrintable(unnamed.first().title));
+        QCOMPARE(unnamed.first().title, "x");
+        feed.title = "Mine https://user:secret@x/feed";
+        QVERIFY(n.e.store.editFeedDetails(feed, false));
+        const auto named = n.arrive({"Named"});
+        QCOMPARE(named.size(), 1);
+        QCOMPARE(named.first().title, "x");
     }
     void aNotificationOpensItsArticle() {
         News n;
@@ -3088,8 +3096,20 @@ private slots:
         QCOMPARE(c.setAnnounces(n.scope(), true), QString());
         QVERIFY(c.announces(n.scope()));
         QVERIFY(n.e.store.filterRules().contains(more));
-        // One with a pattern announces some articles, not the feed.
+        // Off and on again beside rules that act on the same articles: the one that marks them read announces them.
         QCOMPARE(c.setAnnounces(n.scope(), false), QString());
+        FilterRule read; read.kind = FilterRule::Kind::Act; read.markRead = true; read.feedId = n.feed;
+        read.id = n.e.store.saveFilterRule(read).id;
+        const auto count = c.hideRules().size();
+        n.arrive({"Backlog"});
+        QCOMPARE(c.setAnnounces(n.scope(), true), QString());
+        QCOMPARE(c.hideRules().size(), count);
+        QCOMPARE(n.arrive({"News"}).size(), 1);
+        QCOMPARE(c.setAnnounces(n.scope(), false), QString());
+        QVERIFY(n.e.store.filterRules().contains(read));
+        QCOMPARE(n.arrive({"More"}).size(), 0);
+        QVERIFY(c.removeHideRule(read.id));
+        // One with a pattern announces some articles, not the feed.
         FilterRule some; some.pattern = "rust"; some.kind = FilterRule::Kind::Act; some.notify = true; some.feedId = n.feed;
         QVERIFY(n.e.store.saveFilterRule(some).error.isEmpty());
         QVERIFY(!c.announces(n.scope()));
@@ -3097,6 +3117,25 @@ private slots:
         QVERIFY(n.e.store.removeFeed(n.feed));
         QVERIFY(!c.setAnnounces(n.scope(), true).isEmpty());
         QVERIFY(!c.announces(n.scope()));
+    }
+    void aCorrectedAddressAnnouncesWhatItBrings() {
+        News n;
+        FakeHttpServer server;
+        const auto feed = [](const QByteArray& items) { return "<rss><channel>" + items + "</channel></rss>"; };
+        server.routeStatic("/one", 302, {}, {{"Location", "/feed"}});
+        server.routeStatic("/two", 302, {}, {{"Location", "/feed"}});
+        server.routeStatic("/feed", 200, feed("<item><title>Backlog</title><guid>1</guid></item>"));
+        QCOMPARE(n.e.c.setAnnounces(n.scope(), true), QString());
+        QSignalSpy edited(&n.e.c, &AppController::feedEditFinished);
+        n.e.c.editFeed(n.feed, "Daily", server.baseUrl() + "/one", 0);
+        QTRY_COMPARE(edited.size(), 1);
+        QCOMPARE(n.desktop->shown.size(), 0);                              // another publisher's first articles
+        server.routeStatic("/feed", 200, feed("<item><title>Fresh</title><guid>2</guid></item><item><title>Backlog</title><guid>1</guid></item>"));
+        n.e.c.editFeed(n.feed, "Daily", server.baseUrl() + "/two", 0);
+        QTRY_COMPARE(edited.size(), 2);
+        QCOMPARE(edited.last().first().toString(), QString());
+        QCOMPARE(n.desktop->shown.size(), 1);
+        QCOMPARE(n.desktop->shown.first().text, "Fresh");
     }
     void withoutNotificationsRulesStillAct() {
         Env e;
