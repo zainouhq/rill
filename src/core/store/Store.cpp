@@ -66,9 +66,9 @@ bool hasFilterColumns(const QSqlDatabase& db) {
 
 bool hasRuleActions(const QSqlDatabase& db) {
     QSqlQuery q(db);
-    return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.account_id, r.folder_id, "
-                  "r.feed_id, f.backlog_revision, p.gone, p.url, p.published_at, n.article_id, n.rule_id, m.feed_id "
-                  "FROM filter_rules r, feeds f, pruned_articles p, rule_matches n, refilter_feeds m LIMIT 0");
+    return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.save_later, r.account_id, r.folder_id, "
+                  "r.feed_id, f.backlog_revision, p.gone, p.url, p.published_at, n.article_id, n.rule_id, m.feed_id, i.text_wanted "
+                  "FROM filter_rules r, feeds f, pruned_articles p, rule_matches n, refilter_feeds m, saved_items i LIMIT 0");
 }
 
 // Rules hide an article unless it is starred. Read Later rows are never flagged.
@@ -587,6 +587,10 @@ bool Store::initializeSchema(QString* error) {
         return refuse(OpenError::Incompatible, QStringLiteral("Incompatible feed preferences. Keep the original database as a backup."));
     if (version < 10) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV10)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (version < 11) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV11)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
     if (!hasFilterColumns(m_db) || !hasRuleActions(m_db))
@@ -2324,11 +2328,55 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
     return endBulk(saved) && saved ? id : 0;
 }
 
+bool Store::saveForRule(const ArticleRecord& article, int& saved) {
+    // Feed-supplied: an address without a scheme is not completed to one, as it is for a person.
+    if (!isWebUrl(QUrl(article.url))) return true;
+    auto target = readLaterUrl(article.url);
+    target.setUserInfo({});                             // a relative link has the feed's own login, which must not sync
+    // Nor must the feed's whole address, which a link such as "#entry" stands for. It has no page to save.
+    if (const auto source = this->feed(article.feedId)) {
+        auto own = QUrl(source->url);
+        own.setUserInfo({});
+        if (subscriptionHash(target) == subscriptionHash(own)
+            || (!source->resolvedUrlHash.isEmpty() && subscriptionHash(QUrl(article.url)) == source->resolvedUrlHash)) return true;
+    }
+    const auto url = target.toString();
+    const auto feed = readLaterFeed();
+    if (!feed) return false;
+    QSqlQuery find(m_db);
+    find.prepare("SELECT 1 FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?)");   // a person's has its login
+    find.addBindValue(*feed); find.addBindValue(url); find.addBindValue(readLaterUrl(article.url).toString());
+    find.addBindValue(normalizeWebUrl(article.url).toString());
+    if (!exec(find, "saveForRule/find")) return false;
+    if (find.next()) return true;
+    find.finish();
+    const auto id = saveReadLater(*feed, url, readLaterNow() / 1000);
+    if (!id) return false;
+    // Without a title its page gives it one. An address is none, and may have a login. Without a login but with a
+    // space in it, it may be the start of a sentence.
+    const auto title = article.title.trimmed();
+    const QUrl address(title);
+    const bool untitled = title == HtmlText::kUntitled
+        || (isWebUrl(address) && (!address.userInfo().isEmpty() || std::none_of(title.cbegin(), title.cend(), [](QChar c) { return c.isSpace(); })));
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE articles SET title = COALESCE(?, title), author = ? WHERE id = ?");
+    q.addBindValue(untitled ? QVariant() : nullIfEmpty(title));
+    q.addBindValue(nullIfEmpty(article.author)); q.addBindValue(id);
+    if (!exec(q, "saveForRule/title")) return false;
+    q.prepare("UPDATE saved_items SET text_wanted = 1 WHERE article_id = ?");
+    q.addBindValue(id);
+    if (!exec(q, "saveForRule/text")) return false;
+    ++saved;
+    return true;
+}
+
 void Store::setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html) {
     // An empty field is no content: keep whatever an earlier save stored rather than blank it.
     const QVariant content = nullIfEmpty(html);
     QSqlQuery q(m_db);
-    q.prepare("UPDATE articles SET title = COALESCE(?, title), author = COALESCE(?, author), content_html = COALESCE(?, content_html), "
+    // What a rule saved has its article's title. Only an article without one takes the website's.
+    q.prepare("UPDATE articles SET title = CASE WHEN title <> url AND EXISTS (SELECT 1 FROM saved_items s WHERE s.article_id = articles.id "
+              "AND s.text_wanted) THEN title ELSE COALESCE(?, title) END, author = COALESCE(?, author), content_html = COALESCE(?, content_html), "
               "reader_html = COALESCE(?, reader_html), body_text = COALESCE(?, body_text) WHERE id = ?");
     q.addBindValue(nullIfEmpty(title)); q.addBindValue(nullIfEmpty(author)); q.addBindValue(content); q.addBindValue(content);
     q.addBindValue(nullIfEmpty(HtmlText::toPlainText(html))); q.addBindValue(articleId);
@@ -3039,7 +3087,7 @@ std::optional<qint64> overBudget(const ContentFilter::Stats& stats, const Store:
 }
 FilterRule normalized(FilterRule rule) {
     if (!rule.regex || rule.pattern.trimmed().isEmpty()) rule.pattern = rule.pattern.simplified();
-    if (rule.kind == FilterRule::Kind::Hide) rule.markRead = rule.star = false;
+    if (rule.kind == FilterRule::Kind::Hide) rule.markRead = rule.star = rule.saveLater = false;
     if (rule.feedId) rule.folderId = 0;
     if (rule.feedId || rule.folderId) rule.accountId = 0;
     return rule;
@@ -3159,7 +3207,7 @@ std::optional<QList<FilterRule>> Store::loadFilterRules() const {
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     if (!q.exec("SELECT id, pattern, is_regex, match_title, match_summary, enabled, match_author, match_text, match_link, "
-                "acts, mark_read, star, account_id, folder_id, feed_id FROM filter_rules ORDER BY id")) {
+                "acts, mark_read, star, account_id, folder_id, feed_id, save_later FROM filter_rules ORDER BY id")) {
         qCWarning(rillStore) << "filterRules failed:" << q.lastError().text();
         return std::nullopt;
     }
@@ -3181,6 +3229,7 @@ std::optional<QList<FilterRule>> Store::loadFilterRules() const {
         r.accountId = q.value(12).toLongLong();
         r.folderId = q.value(13).toLongLong();
         r.feedId = q.value(14).toLongLong();
+        r.saveLater = q.value(15).toBool();
         rules << r;
     }
     if (q.lastError().isValid()) return std::nullopt;
@@ -3351,24 +3400,32 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     // A rule switched off since then does nothing.
-    q.prepare("SELECT n.article_id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled) "
-              "FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
+    q.prepare("SELECT n.article_id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled), "
+              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
               "CROSS JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY n.article_id ORDER BY n.article_id");
     q.addBindValue(accountId);
     if (!exec(q, "runArrivalRules")) return fail();
     RuleActions done;
     QList<qint64> matched;
+    QList<ArticleRecord> links;
     while (q.next()) {
         if (remoteFeeds && !remoteFeeds->contains(q.value(1).toString())) continue;
         const auto id = q.value(0).toLongLong();
         matched << id;
         if (q.value(2).toBool()) done.read << id;
         if (q.value(3).toBool()) done.starred << id;
+        if (q.value(4).toBool()) {
+            ArticleRecord link;
+            link.url = q.value(5).toString(); link.title = q.value(6).toString(); link.author = q.value(7).toString();
+            link.feedId = q.value(8).toLongLong();
+            links << link;
+        }
     }
     if (q.lastError().isValid()) return fail();
     q.finish();
     for (auto id : std::as_const(done.read)) setRead(id, true);
     for (auto id : std::as_const(done.starred)) setStarred(id, true);
+    for (const auto& link : std::as_const(links)) if (!saveForRule(link, done.saved)) return fail();
     constexpr int kChunk = 500;
     for (qsizetype i = 0; i < matched.size(); i += kChunk) {
         QSqlQuery clear(m_db);
@@ -3419,7 +3476,7 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
             const auto rules = loadFilterRules();
             if (!rules) return busy();
             for (auto old : *rules) {
-                old.markRead = rule.markRead; old.star = rule.star; old.enabled = rule.enabled;
+                old.markRead = rule.markRead; old.star = rule.star; old.saveLater = rule.saveLater; old.enabled = rule.enabled;
                 if (old.id != id || old == rule) continue;
                 q.prepare("DELETE FROM rule_matches WHERE rule_id = ?");
                 q.addBindValue(id);
@@ -3430,7 +3487,7 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
             {"pattern", notNullText(rule.pattern)}, {"is_regex", int(rule.regex)}, {"match_title", int(rule.title)},
             {"match_summary", int(rule.summary)}, {"match_author", int(rule.author)}, {"match_text", int(rule.text)},
             {"match_link", int(rule.link)}, {"enabled", int(rule.enabled)}, {"acts", int(rule.kind == FilterRule::Kind::Act)},
-            {"mark_read", int(rule.markRead)}, {"star", int(rule.star)}, {"account_id", target(rule.accountId)},
+            {"mark_read", int(rule.markRead)}, {"star", int(rule.star)}, {"save_later", int(rule.saveLater)}, {"account_id", target(rule.accountId)},
             {"folder_id", target(rule.folderId)}, {"feed_id", target(rule.feedId)}};
         QStringList names, marks;
         for (const auto& [name, value] : values) { names << QString::fromLatin1(name); marks << QStringLiteral("?"); }

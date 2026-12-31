@@ -98,6 +98,14 @@ private slots:
         QCOMPARE(r.feed.items[0].guid, "https://rdf.example/a");
         QCOMPARE(r.feed.items[0].publishedAt.toUTC(), QDateTime({2025, 8, 30}, {7, 0}, QTimeZone::UTC));
     }
+    // A link of spaces is none. Completed, it would be the folder of the feed's address.
+    void blankLinks() {
+        const auto r = FeedParser::parse(R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>F</title><link href=" "/>
+            <entry><id>1</id><title>A</title><link href="  "/></entry></feed>)", QUrl("https://feed.example/private/key/feed.xml"));
+        QVERIFY2(r.ok && r.feed.items.size() == 1, qPrintable(r.error));
+        QCOMPARE(r.feed.items[0].url, QString());
+        QVERIFY(!r.feed.siteUrl.contains("key"));
+    }
     void jsonFeed() {
         auto r = FeedParser::parse(fixture("jsonfeed.json"), QUrl("https://json.example/feed.json"));
         QVERIFY2(r.ok, qPrintable(r.error));
@@ -118,6 +126,7 @@ private slots:
         QTest::newRow("nullable-text") << QByteArray(R"({"id":"1","title":null,"summary":null,"content_html":null,"content_text":"post"})")
                                        << QString("1") << QString();
         QTest::newRow("url-only") << QByteArray(R"({"id":"2","url":"/post"})") << QString("2") << QString("https://site.test/post");
+        QTest::newRow("blank-url") << QByteArray(R"({"id":"5","url":"  ","content_text":"post"})") << QString("5") << QString();
         QTest::newRow("image-only") << QByteArray(R"({"id":"3","image":"image.png"})") << QString("3") << QString("https://site.test/image.png");
         QTest::newRow("attachment-only") << QByteArray(R"({"id":"4","attachments":[{"url":"audio.mp3"}]})")
                                          << QString("4") << QString("https://site.test/audio.mp3");

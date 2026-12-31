@@ -153,6 +153,7 @@ private slots:
         QVERIFY(result);
         QVERIFY(!result->ok);
         QCOMPARE(result->error, "HTTP 404");
+        QVERIFY(result->answered);
     }
     void publicAddresses_data() {
         QTest::addColumn<QString>("address");
@@ -216,6 +217,7 @@ private slots:
         auto result = get(local + "/post");
         QVERIFY(!result.ok);
         QCOMPARE(result.error, QStringLiteral("the address is in a local network"));
+        QVERIFY(!result.answered);
         QCOMPARE(paths(), QStringList());
         QVERIFY(!get(site + "/inside").ok);
         QCOMPARE(paths(), QStringList("/inside"));
@@ -224,7 +226,9 @@ private slots:
         ex.answer << QHostAddress("192.168.1.1");       // one of several is enough
         QVERIFY(!get(site + "/post").ok);
         ex.answer.clear();                              // no such name, or no network
-        QCOMPARE(get(site + "/post").error, QStringLiteral("the address was not found"));
+        result = get(site + "/post");
+        QCOMPARE(result.error, QStringLiteral("the address was not found"));
+        QVERIFY(!result.answered);
         QCOMPARE(paths(), QStringList());
         // Someone who asks for the page gets it, and does not share the refusal.
         std::optional<ExtractResult> refused, asked;
@@ -436,7 +440,7 @@ private slots:
         ReaderExtractor ex(&nam);
         ex.setDeadline(1500);
         const auto result = run(ex, QUrl(trickle.baseUrl() + "/slow"), 10000);
-        QVERIFY(result);
+        QVERIFY(result && result->answered);
         QCOMPARE(result->error, QStringLiteral("timed out"));
         QTRY_COMPARE_WITH_TIMEOUT(trickle.closed, 1, 5000);
     }
@@ -489,6 +493,13 @@ private slots:
         ex.setDeadline(1000);
         result = run(ex, QUrl(dead.baseUrl() + "/never"), 10000);
         QCOMPARE(result->error, QStringLiteral("timed out"));
+        QVERIFY(!result->answered);
+        QTcpServer closed;                                          // a port that nobody listens on
+        QVERIFY(closed.listen(QHostAddress::LocalHost));
+        const QUrl refused(QStringLiteral("http://127.0.0.1:%1/").arg(closed.serverPort()));
+        closed.close();
+        result = run(ex, refused, 10000);
+        QVERIFY(result && !result->answered);
         settle();
         ex.setDeadline(1);                                          // expires while the page loads
         result.reset();
@@ -530,6 +541,39 @@ private slots:
         QCOMPARE(QSet<QString>(dead.paths.cbegin(), dead.paths.cbegin() + 2), (QSet<QString>{"/0", "/1"}));
         QCOMPARE(QSet<QString>(dead.paths.cbegin() + 2, dead.paths.cbegin() + 4), (QSet<QString>{"/3", "/4"}));
         QCOMPARE(dead.paths.value(4), "/2");
+    }
+    // A page that nobody asked for waits for those that someone did, also when it came later.
+    void aPersonsPageGoesFirst() {
+        StreamServer dead;
+        ReaderExtractor ex(&nam);
+        ex.setDeadline(1500);
+        for (int i = 0; i < 4; ++i) ex.extract(QUrl(dead.baseUrl() + "/" + QString::number(i)), [](ExtractResult) {});
+        qsizetype askedBefore = -1;
+        ex.extractPublic(QUrl(dead.baseUrl() + "/background"), [&](ExtractResult) { askedBefore = dead.paths.size(); });   // refused at once
+        QTRY_VERIFY_WITH_TIMEOUT(askedBefore >= 0, 10000);
+        QCOMPARE(askedBefore, 4);
+    }
+    // Nor does it hold up the next one while it is under way itself.
+    void aPageNobodyAskedForTakesNoPlace() {
+        // Every name is public here, but the connection goes to this computer.
+        struct Extractor : ReaderExtractor {
+            using ReaderExtractor::ReaderExtractor;
+            void lookUp(const QString&, std::function<void(const QList<QHostAddress>&)> done) override {
+                QTimer::singleShot(0, this, [done] { done({QHostAddress("9.9.9.9")}); });
+            }
+        } ex(&nam);
+        StreamServer dead;
+        ex.setDeadline(20'000);
+        const auto url = [&](const char* path) { return QUrl(QString(dead.baseUrl()).replace("127.0.0.1", "localhost") + path); };
+        ex.extractPublic(url("/slow"), [](ExtractResult) {});
+        QTRY_COMPARE_WITH_TIMEOUT(dead.paths.size(), 1, 10'000);
+        ex.extract(url("/slow"), [](ExtractResult) {});
+        ex.extract(url("/next"), [](ExtractResult) {});
+        ex.extract(url("/third"), [](ExtractResult) {});
+        ex.extractPublic(url("/other"), [](ExtractResult) {});
+        QTRY_COMPARE_WITH_TIMEOUT(dead.paths.size(), 3, 5000);
+        QTest::qWait(300);
+        QCOMPARE(dead.paths, (QStringList{"/slow", "/slow", "/next"}));
     }
     void sharesOneFetchForTheSameUrl() {
         FakeHttpServer srv;

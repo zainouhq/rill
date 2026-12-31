@@ -170,7 +170,7 @@ QStringList probes(const QString& pattern) {
 QString checkStructure(const FilterRule& rule) {
     const auto pattern = rule.regex ? rule.pattern : rule.pattern.simplified();
     const bool acts = rule.kind == FilterRule::Kind::Act;
-    if (acts && !rule.markRead && !rule.star) return QStringLiteral("Choose what the rule does with new articles.");
+    if (acts && !rule.markRead && !rule.star && !rule.saveLater) return QStringLiteral("Choose what the rule does with new articles.");
     if (!rule.title && !rule.summary && !rule.author && !rule.text && !rule.link)
         return QStringLiteral("Choose at least one part of the article to match.");
     if (pattern.trimmed().isEmpty()) {

@@ -626,9 +626,14 @@ Rectangle {
     Connections {
         target: App.readLater
         function onPageFinished(id, error) {
-            if (id !== pane.articleId || pane.articleRemoved || !pane.textLoading) return
+            // A text may still arrive after an error: the page was also fetched by itself.
+            if (id !== pane.articleId || pane.articleRemoved || (error && !pane.textLoading)) return
             pane.textLoading = false
             if (error) { App.toast("Could not get this page's text: " + error); return }
+            // The other request may have brought it already: loading it anew would stop a video and hide its images.
+            const content = App.articleContent(id, pane.readerView)
+            if (pane.displayedContent && content.body === pane.displayedContent.body) return
+            App.cacheSavedPage(id)
             pane.selectContent(pane.readerView)
             pane.crossFade()
         }

@@ -1,4 +1,5 @@
 #include "../AccountFixture.h"
+#include "Url.h"
 #include <QJsonObject>
 #include <QtTest>
 #include <thread>
@@ -22,8 +23,14 @@
 using namespace rill;
 
 namespace {
+// Takes a library back to version 10: rules do not save to Read Later.
+bool dropRuleSaves(QSqlQuery& q) {
+    return q.exec("ALTER TABLE filter_rules DROP COLUMN save_later") && q.exec("ALTER TABLE saved_items DROP COLUMN text_wanted")
+        && q.exec("UPDATE schema_version SET version=10");
+}
 // Takes a library back to version 9: rules only hide, everywhere, by title and summary.
 bool dropRuleActions(QSqlQuery& q) {
+    if (!dropRuleSaves(q)) return false;
     for (const auto* sql : {"DROP TRIGGER refilter_moved_feed", "DROP TRIGGER refilter_moved_folder", "DROP TABLE refilter_feeds",
                             "DROP TABLE rule_matches", "ALTER TABLE feeds DROP COLUMN backlog_revision",
                             "DROP INDEX pruned_articles_seen", "ALTER TABLE pruned_articles DROP COLUMN gone",
@@ -3752,6 +3759,174 @@ private slots:
         QCOMPARE(run(), 0);
         QVERIFY(!row("a5").isRead && !row("a5").isStarred);
         QVERIFY(!s.hasArrivedArticles(f.acc));
+    }
+    // The address of a private feed may be its key. A link such as "#entry" is that address.
+    void aRuleNeverSavesTheFeedsOwnAddress() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.saveLater = true;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        auto feed = *s.feed(f.feedA);
+        feed.url = "https://reader:secret@feed.example/foo?token=secret";
+        feed.resolvedUrlHash = subscriptionHash(QUrl("https://cdn.example/foo?token=secret"));
+        QVERIFY(s.saveValidatedFeed(feed, {}, 10));
+        auto own = item("1", "Rust 1", 1), bare = item("2", "Rust 2", 2), route = item("3", "Rust 3", 3), moved = item("4", "Rust 4", 4),
+             page = item("5", "Rust 5", 5);
+        own.url = "https://reader:secret@feed.example/foo?token=secret#entry"; bare.url = "https://feed.example/foo?token=secret";
+        route.url = "https://feed.example/foo?token=secret#!/entry"; moved.url = "https://cdn.example/foo?token=secret#entry";
+        page.url = "https://reader:secret@feed.example/foo?page=5";
+        QVERIFY(s.upsertArticles(f.feedA, {own, bare, route, moved, page}, 20).ok);
+        const auto done = s.runArrivalRules(f.acc);
+        QVERIFY(done);
+        QStringList links;
+        for (const auto& a : s.articles({ViewKind::Feed, f.readLaterFeed})) links << a.url;
+        QVERIFY2(links.contains("https://feed.example/foo?page=5") && links.filter("secret").isEmpty(), qPrintable(links.join(' ')));
+        QCOMPARE(done->saved, 1);
+        // The rule finds what a person saved with a login.
+        const auto second = s.saveReadLater(f.readLaterFeed, "https://me:pw@x/two", 34, "https://me:pw@x/two#part");
+        auto two = item("6", "Rust 6", 6);
+        two.url = "https://me:pw@x/two#part";
+        const auto count = s.articles({ViewKind::Feed, f.readLaterFeed}).size();
+        QVERIFY(second && s.upsertArticles(f.feedA, {two}, 40).ok);
+        QCOMPARE(s.runArrivalRules(f.acc)->saved, 0);
+        QCOMPARE(s.articles({ViewKind::Feed, f.readLaterFeed}).size(), count);
+    }
+    // Nor does an address that stands for a title bring its login along. The page gives the link a title.
+    void aRuleSavesNoAddressAsTitle() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.saveLater = true; rule.feedId = f.feedA;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QVERIFY(s.upsertArticles(f.feedA, {}, 10).ok);
+        const QString address = "https://reader:secret@x/post#part";
+        auto bare = item("1", address, 1), about = item("2", "https://x is down", 2), at = item("3", "https://x/ is down", 3);
+        auto pipe = item("4", " https://reader:secret@x/a|b ", 4), space = item("5", "https://reader:secret@x/a b", 5);
+        bare.url = address; about.url = "https://x/down"; at.url = "https://x/at"; pipe.url = "https://reader:secret@x/a%7Cb"; space.url = "https://reader:secret@x/a%20b#part";
+        auto blank = item("6", "  ", 6);
+        blank.url = "https://x/blank";
+        QVERIFY(s.upsertArticles(f.feedA, {bare, about, at, pipe, space, blank}, 20).ok);
+        QCOMPARE(s.runArrivalRules(f.acc)->saved, 6);
+        for (const auto& a : s.articles({ViewKind::ReadLater})) QVERIFY2(!a.title.contains("secret"), qPrintable(a.title));
+        const auto title = [&](const QString& url) {
+            for (const auto& a : s.articles({ViewKind::ReadLater})) if (a.url == url) return qMakePair(a.id, a.title);
+            return qMakePair(qint64(0), QString());
+        };
+        QCOMPARE(title("https://x/post").second, "https://x/post");
+        QCOMPARE(title("https://x/down").second, "https://x is down");
+        QCOMPARE(title("https://x/at").second, "https://x/ is down");
+        QCOMPARE(title("https://x/blank").second, "https://x/blank");
+        s.setReadLaterContent(title("https://x/post").first, "The page's title", {}, "<p>Text</p>");
+        QCOMPARE(title("https://x/post").second, "The page's title");
+    }
+    void rulesSaveNewArticlesToReadLater() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("rules.db");
+        const auto wanted = [](const Store& s, std::optional<qint64> id = {}) {
+            std::optional<Store::ArrivedPage> page;
+            const bool read = s.readLaterArrivedPage(page, [](const auto&) { return true; }, id);
+            return read && page ? page->url : QString();
+        };
+        const auto saved = [](const Store& s) {
+            QHash<QString, ArticleRecord> out;
+            for (const auto& a : s.articles({ViewKind::ReadLater})) out.insert(a.url, *s.article(a.id));
+            return out;
+        };
+        qint64 acc = 0;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            acc = f.acc;
+            // Saved by hand, read since, with a text and all a person can add to it.
+            const auto mine = s.saveReadLater(f.readLaterFeed, "https://x/mine", 5);
+            s.setReadLaterContent(mine, "My title", {}, "<p>My text</p>");
+            QVERIFY(s.tagArticle(mine, "keep").ok());
+            HighlightRecord h; h.articleId = mine; h.quote = "text"; h.end = 4; h.note = "note"; h.textHash = "x";
+            QVERIFY(s.addHighlight(h, 5));
+            s.setRead(mine, true);
+            FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.saveLater = true;
+            rule.id = s.saveFilterRule(rule).id;
+            QCOMPARE(s.filterRules(), QList<FilterRule>{rule});
+            FilterRule hide; hide.pattern = "daily";
+            QVERIFY(s.saveFilterRule(hide).error.isEmpty());
+            QVERIFY(s.upsertArticles(f.feedA, {item("old", "Rust backlog", 1)}, 10).ok);
+            QVERIFY(s.upsertArticles(f.feedB, {}, 10).ok);
+            auto section = item("b1", "Rust elsewhere", 2), again = item("a5", "Rust again", 2), none = item("a2", "Rust without an address", 3),
+                 strange = item("a3", "Rust at a strange address", 3), hidden = item("a4", "Daily Rust", 4), kept = item("mine", "Rust kept", 5);
+            section.url = "https://x/page#part"; section.author = "Ada"; again.url = "https://x/page";
+            again.url = "https://reader:secret@x/page"; none.url.clear(); strange.url = "javascript:alert(1)"; kept.url = "https://x/mine#top";
+            QVERIFY(s.upsertArticles(f.feedA, {none, strange, hidden, kept, item("a6", "Garden", 6)}, 20).ok);
+            QVERIFY(s.upsertArticles(f.feedB, {section, again}, 20).ok);
+            QSignalSpy changed(&s, &Store::articlesChanged);
+            const auto done = s.runArrivalRules(f.acc);
+            QVERIFY(done);
+            QCOMPARE(done->saved, 2);                                      // one page is one link, and hiding does not stop it
+            QVERIFY(done->read.isEmpty() && done->starred.isEmpty());
+            QVERIFY(changed.count() > 0);
+            QVERIFY(!s.hasArrivedArticles(f.acc));
+            const auto links = saved(s);
+            QCOMPARE(QSet<QString>(links.keyBegin(), links.keyEnd()), (QSet<QString>{"https://x/mine", "https://x/page", "https://x/a4"}));
+            QCOMPARE(links["https://x/page"].title, "Rust elsewhere");
+            QCOMPARE(links["https://x/page"].author, "Ada");
+            QVERIFY(!links["https://x/page"].isRead && links["https://x/page"].readerHtml.isEmpty());
+            const auto same = links["https://x/mine"];
+            QVERIFY(same.id == mine && same.isRead && same.publishedAt == 5 && same.title == "My title" && same.readerHtml.contains("My text"));
+            QCOMPARE(s.articleTags(mine)->size(), 1);
+            QCOMPARE(s.highlights(mine)->value(0).note, "note");
+            QCOMPARE(wanted(s, mine), QString());
+            QCOMPARE(s.runArrivalRules(f.acc)->saved, 0);                  // once
+            // Deleted by the person: no later refresh brings it back.
+            QVERIFY(s.removeSavedItem(links["https://x/a4"].id));
+            QVERIFY(s.upsertArticles(f.feedA, {hidden, kept}, 30).ok);
+            QCOMPARE(s.runArrivalRules(f.acc)->saved, 0);
+        }
+        // Rill quit before the page was fetched.
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(saved(s).size(), 2);
+        QCOMPARE(wanted(s), "https://x/page");
+        s.setReadLaterContent(saved(s)["https://x/page"].id, "The website's title", {}, "<p>Text</p>");
+        QCOMPARE(saved(s)["https://x/page"].title, "Rust elsewhere");
+        QCOMPARE(wanted(s), QString());
+        // A link that cannot be stored leaves the match for the next refresh, and nothing half done.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec("CREATE TRIGGER reject_save BEFORE INSERT ON saved_items BEGIN SELECT RAISE(ABORT,'stop'); END"));
+        const auto feed = s.feeds(acc).first().id;
+        FilterRule star; star.pattern = "rust"; star.kind = FilterRule::Kind::Act; star.star = true;
+        QVERIFY(s.saveFilterRule(star).error.isEmpty());
+        QVERIFY(s.upsertArticles(feed, {item("a7", "Rust late", 7)}, 40).ok);
+        QVERIFY(!s.runArrivalRules(acc));
+        QVERIFY(s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).isEmpty());
+        QCOMPARE(saved(s).size(), 2);
+        QVERIFY(q.exec("DROP TRIGGER reject_save"));
+        QCOMPARE(s.runArrivalRules(acc)->saved, 1);
+        QCOMPARE(s.articles({ViewKind::All, 0, 0, ViewFilter::Starred}).size(), 1);
+        QCOMPARE(wanted(s), "https://x/a7");
+    }
+    void versionTenLibrariesGetRulesThatSave() {
+        QTemporaryDir dir;
+        const auto path = dir.filePath("v10.db");
+        FilterRule star; star.pattern = "rust"; star.kind = FilterRule::Kind::Act; star.star = true;
+        {
+            Store s; QVERIFY(s.open(path));
+            const auto f = makeFixture(&s);
+            QVERIFY(s.saveReadLater(f.readLaterFeed, "https://x/mine", 5));
+            star.id = s.saveFilterRule(star).id;
+        }
+        const auto cleanup = qScopeGuard([] { QSqlDatabase::removeDatabase("v10"); });
+        {
+            auto db = QSqlDatabase::addDatabase("QSQLITE", "v10");
+            db.setDatabaseName(path);
+            QVERIFY(db.open());
+            QSqlQuery q(db);
+            QVERIFY(dropRuleSaves(q));
+            Store snapshot; QString error;                                 // what the query commands do
+            QVERIFY2(snapshot.openSnapshot(path, &error), qPrintable(error));
+            QCOMPARE(snapshot.articles({ViewKind::ReadLater}).size(), 1);
+        }
+        Store s; QVERIFY(s.open(path));
+        QCOMPARE(s.schemaVersion(), schema::kVersion);
+        QCOMPARE(s.filterRules(), QList<FilterRule>{star});
+        std::optional<Store::ArrivedPage> page;                            // what was saved by hand stays as it was
+        QVERIFY(s.readLaterArrivedPage(page, [](const auto&) { return true; }) && !page);
     }
     void rulesDecideWhenAnArticleArrives() {
         Store s; QVERIFY(s.open(":memory:"));

@@ -19,7 +19,7 @@ QUrl normalizeWebUrl(const QString& input);
 // without the #section, so that one page is one item. A fragment that starts with "!" or contains "/"
 // stays: sites that load pages by script name them there (#!/post/1, #/post/1, #inbox/1). A marker alone
 // (#!, #/) names none. Links already stored keep theirs, and saving one of them as it is finds it. Every
-// save goes through this, in AppController::saveReadLater().
+// save goes through this, in AppController::saveReadLater() and Store::saveForRule().
 QUrl readLaterUrl(const QString& input);
 QString accountEndpoint(const QString& input, bool freshRss);
 

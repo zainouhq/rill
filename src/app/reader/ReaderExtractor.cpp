@@ -28,6 +28,7 @@ struct ReaderExtractor::Job {
     QWebEnginePage* page = nullptr;
     QTimer* deadline = nullptr;
     bool started = false, done = false, publicOnly = false;
+    bool answered = false;                  // by any website on the way
 };
 
 namespace {
@@ -209,15 +210,16 @@ void ReaderExtractor::extractFromHtml(const QString& html, const QUrl& baseUrl, 
 
 void ReaderExtractor::pump() {
     // Newest first: with J held in an always-reader-view feed, the article on screen is the latest
-    // request and the ones skipped past can wait.
+    // request and the ones skipped past can wait. Pages that nobody asked for come after all others
+    // and take no place from them.
     for (;;) {
-        int running = 0;
+        int running = 0, unasked = 0;
         JobPtr next;
         for (const auto& job : std::as_const(m_jobs)) {
-            if (job->started) ++running;
-            else next = job;
+            if (job->started) ++(job->publicOnly ? unasked : running);
+            else if (!next || next->publicOnly || !job->publicOnly) next = job;
         }
-        if (!next || running >= kMaxConcurrent) return;
+        if (!next || running + (next->publicOnly ? unasked : 0) >= kMaxConcurrent) return;
         next->started = true;
         start(next);
     }
@@ -245,6 +247,9 @@ void ReaderExtractor::fetch(const JobPtr& job) {
         req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     }
     job->reply = m_nam->get(req);
+    connect(job->reply, &QNetworkReply::metaDataChanged, this, [job] {
+        job->answered |= job->reply && job->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid();
+    });
     if (job->publicOnly)
         // reply->url() already names the target by the time redirected() fires, so each hop's source is kept.
         connect(job->reply, &QNetworkReply::redirected, this, [this, job, from = std::make_shared<QUrl>(job->url)](const QUrl& target) {
@@ -288,9 +293,10 @@ void ReaderExtractor::parse(const JobPtr& job) {
     job->page->setHtml(QStringLiteral("<!doctype html><title></title>"), job->baseUrl);
 }
 
-void ReaderExtractor::finish(JobPtr job, const ExtractResult& result) {
+void ReaderExtractor::finish(JobPtr job, ExtractResult result) {
     if (job->done) return;
     job->done = true;
+    result.answered = job->answered;
     m_jobs.removeOne(job);
     release(*job);
     if (!result.ok) qCInfo(rillReader) << "Reader extraction failed";

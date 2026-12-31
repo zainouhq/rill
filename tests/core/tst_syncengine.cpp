@@ -66,6 +66,7 @@ struct RuleEnv {
     // The article arrives unread and unstarred; the server's flags follow in the same refresh.
     void arrive(const QString& id, const QString& title, const QString& feed = "feed/1", qint64 published = kRuleNow) {
         ArticleRecord a; a.remoteId = a.guid = id; a.feedRemoteId = feed; a.title = title; a.publishedAt = published;
+        a.url = "https://r/article/" + id;
         batch.remoteArticles << a;
         state.unreadRemoteIds << id;
     }
@@ -1583,12 +1584,21 @@ private slots:
         RuleEnv e(dir.filePath("rules.db"));
         e.atomic = atomic;
         QVERIFY(e.rule("rust", true, true));
+        FilterRule save; save.pattern = "rust"; save.kind = FilterRule::Kind::Act; save.saveLater = true;
+        QVERIFY(e.store.saveFilterRule(save).error.isEmpty());
+        const auto saved = [&] {
+            QStringList urls;
+            for (const auto& a : e.store.articles({ViewKind::ReadLater})) urls << a.url;
+            urls.sort();
+            return urls;
+        };
         e.arrive("1", "Rust news"); e.arrive("2", "Garden"); e.arrive("3", "Rust, read and starred elsewhere");
         e.state.unreadRemoteIds.remove("3"); e.state.starredRemoteIds << "3";
         e.refresh();
         QVERIFY(e.row("1").isRead && e.row("1").isStarred);                // the fetched state did not undo it
         QVERIFY(!e.row("2").isRead && !e.row("2").isStarred);
         QCOMPARE(e.queued(), (QStringList{"read 1", "star 1"}));           // nothing to send for the third
+        QCOMPARE(saved(), (QStringList{"https://r/article/1", "https://r/article/3"}));
         QVERIFY(!e.store.hasArrivedArticles(e.account));
         // The next refresh sends both before it asks for the flags. Until the server lists them, they stay.
         e.state.unreadRemoteIds.remove("1"); e.state.starredRemoteIds << "1";
@@ -1603,6 +1613,51 @@ private slots:
         QVERIFY(!e.row("1").isRead && !e.row("1").isStarred);
         QCOMPARE(e.row("1").title, "Rust news, updated");
         QVERIFY(e.queued().isEmpty());
+        QCOMPARE(saved().size(), 2);
+    }
+    // Read Later fetches pages after a refresh that shows a connection.
+    void aRefreshTellsWhetherAnythingAnswered() {
+        Store store; QVERIFY(store.open(":memory:"));
+        AccountRecord a; a.kind = "local"; a.name = "L";
+        QVERIFY(store.addAccount(a));
+        QStringList errors;
+        QString serverError;
+        SyncEngine engine(store);
+        engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) -> Source* {
+            auto* source = new FakeSource(parent);
+            if (account.kind != "local") source->itemsError = serverError;
+            else for (const auto& error : errors) { FeedFetchResult r; r.error = error; source->batch.results << r; }
+            return source;
+        });
+        QSignalSpy checked(&engine, &SyncEngine::connectionChecked);
+        const auto online = [&]() -> QVariant {
+            checked.clear();
+            QSignalSpy done(&engine, &SyncEngine::finished);
+            engine.refreshAll(true);
+            if (!done.count()) done.wait();
+            return checked.count() == 1 ? checked.first().first() : QVariant(QStringLiteral("%1 signals").arg(checked.count()));
+        };
+        QCOMPARE(online(), QVariant("0 signals"));                                   // no feed was asked
+        errors = {"timeout", "timeout"};
+        QCOMPARE(online(), QVariant(false));
+        errors << "HTTP 404";                                              // a website that says no is there
+        QCOMPARE(online(), QVariant(true));
+        errors.last() = "";
+        QCOMPARE(online(), QVariant(true));
+        a.kind = "freshrss"; a.name = "R";
+        AccountFixture::insert(store, a);
+        errors = {"timeout"};
+        QCOMPARE(online(), QVariant(true));                                // the server answered
+        serverError = "network: request failed";
+        QCOMPARE(online(), QVariant(false));
+        for (const char* refusal : {"auth: http 401", "http 404: request rejected", "network: http 503"}) {
+            serverError = refusal;
+            QCOMPARE(online(), QVariant(true));
+        }
+        for (const char* own : {"keyring: locked", "Cannot acquire action queue lock"}) {   // nothing was asked
+            serverError = own;
+            QCOMPARE(online(), QVariant(false));
+        }
     }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;

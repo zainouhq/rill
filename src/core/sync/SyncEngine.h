@@ -60,6 +60,8 @@ signals:
     void accountFinished(qint64 accountId, const QString& error);
     // Emitted when the drain discards actions that hit the poison cap, so the UI can tell the user (spec §17).
     void actionsDropped(qint64 accountId, int count);
+    // After a run that asked servers or websites, before finished(): whether any of them answered, if only with a refusal.
+    void connectionChecked(bool online);
     void finished();
 
 private:
@@ -93,6 +95,7 @@ private:
     int m_retentionDays = 30;
     QHash<qint64, qint64> m_lastPruneAt;
     bool m_syncing = false;
+    bool m_asked = false, m_answered = false;           // servers and websites, in this run
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;
     QList<std::function<void()>> m_jobs;

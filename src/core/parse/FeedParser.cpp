@@ -66,7 +66,7 @@ QUrl baseOf(const QXmlStreamReader& r, const QUrl& inherited) {
     return base.isEmpty() ? inherited : limitBase(inherited.resolved(QUrl(base)), inherited);
 }
 QString resolveLink(const QUrl& base, const QString& link) {
-    return link.isEmpty() ? QString() : base.resolved(QUrl(link)).toString();
+    return link.trimmed().isEmpty() ? QString() : base.resolved(QUrl(link)).toString();   // of spaces: the base's folder
 }
 
 // Serialises the children of the current element back to XML text.
@@ -362,12 +362,12 @@ void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl, QHash<QString, int> ke
     // Feed content is untrusted: only web links survive (no file:, javascript: or custom schemes).
     const auto webLink = [&baseUrl](const QString& link) {
         const QUrl url = baseUrl.resolved(QUrl(link));
-        return !link.isEmpty() && isWebUrl(url) ? url.toString() : QString();
+        return !link.trimmed().isEmpty() && isWebUrl(url) ? url.toString() : QString();
     };
     for (auto& it : feed.items) {
         it.url = webLink(it.url);
         it.summary = HtmlText::summary(it.contentHtml);
-        if (it.title.isEmpty()) it.title = it.summary.isEmpty() ? QStringLiteral("(untitled)") : leftNoSplit(it.summary, 80);
+        if (it.title.isEmpty()) it.title = it.summary.isEmpty() ? HtmlText::kUntitled : leftNoSplit(it.summary, 80);
         it.guid = FeedParser::dedupeKey(it.guid, it.url, it.title, it.publishedAt);
         ++keyUses[it.guid];
         // Only now: the key and title find the stored article, so media must not change them.

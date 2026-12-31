@@ -12,6 +12,7 @@ Dialog {
     property bool acts: false                // on new articles, instead of hiding
     property bool markRead: false
     property bool star: false
+    property bool saveLater: false
     property bool ruleEnabled: true
     property var scopes: []                  // App.ruleScopes()
     property string scopeKey: ""             // of the chosen one
@@ -27,13 +28,14 @@ Dialog {
 
     function begin(rule) {
         const from = rule || { id: 0, pattern: "", regex: false, title: true, summary: true, author: false, text: false, link: false,
-                               enabled: true, acts: false, markRead: false, star: false, scope: "" }
+                               enabled: true, acts: false, markRead: false, star: false, saveLater: false, scope: "" }
         ruleId = from.id
         regex = from.regex
         fields = { title: from.title, summary: from.summary, author: from.author, text: from.text, link: from.link }
         acts = from.acts
         markRead = from.markRead
         star = from.star
+        saveLater = from.saveLater
         ruleEnabled = from.enabled
         scopeKey = from.scope
         showScopes(App.ruleScopes())
@@ -61,7 +63,7 @@ Dialog {
     }
     function current() {
         return Object.assign({ id: ruleId, pattern: pattern.text, regex: regex, enabled: ruleEnabled,
-                               acts: acts, markRead: markRead, star: star, scope: scope.key }, fields)
+                               acts: acts, markRead: markRead, star: star, saveLater: saveLater, scope: scope.key }, fields)
     }
     // A scan already running describes the old rule: drop its result.
     function changed() { error.text = ""; startPreview() }
@@ -94,7 +96,7 @@ Dialog {
             if (!dlg.previewable) { dlg.scanning = false; dlg.preview = ({}); return }
             // What matches does not depend on the action, so show it before one is chosen.
             const rule = dlg.current()
-            if (rule.acts && !rule.star) rule.markRead = true
+            if (rule.acts) rule.markRead = true
             App.requestHideRulePreview(rule)
         }
     }
@@ -189,6 +191,7 @@ Dialog {
         }
         Switch { visible: dlg.acts; name: "ruleMarkRead"; label: "Mark as read"; checked: dlg.markRead; onToggled: function(on) { dlg.markRead = on } }
         Switch { visible: dlg.acts; name: "ruleStar"; label: "Star"; checked: dlg.star; onToggled: function(on) { dlg.star = on } }
+        Switch { visible: dlg.acts; name: "ruleSaveLater"; label: "Save to Read Later"; hint: "The page's text is fetched afterwards."; checked: dlg.saveLater; onToggled: function(on) { dlg.saveLater = on } }
         Switch { name: "ruleEnabled"; label: "Enabled"; checked: dlg.ruleEnabled; onToggled: function(on) { dlg.ruleEnabled = on } }
     }
     Caption {

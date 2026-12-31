@@ -148,9 +148,16 @@ void ReadLaterController::start(const Options& options) {
     m_sync->setTiming(options.timing);
     connect(m_sync.get(), &ReadLaterSync::statusChanged, this, [this] {
         const auto status = m_sync->status();
-        // The websites are asked once a sync has gone through: a computer that is offline waits.
-        if (status.state == State::Syncing) m_ran = true;
-        else m_pages->setActive(m_ran && status.state == State::Idle && !status.failure);
+        // Pages of other devices are fetched from one sync that went through until sync stops or fails.
+        if (status.state == State::Syncing) m_running = true;
+        else {
+            const bool ended = std::exchange(m_running, false);
+            if (status.state != State::Idle || status.failure) m_pages->setOthers(false);
+            else if (ended) {
+                m_pages->setOthers(true);
+                m_pages->setOnline(true);
+            }
+        }
         update();
         m_changed.start();
     });
@@ -159,8 +166,13 @@ void ReadLaterController::start(const Options& options) {
     connect(&m_store, &Store::articlesChanged, &m_changed, qOverload<>(&QTimer::start));
     connect(&m_store, &Store::highlightsChanged, &m_changed, qOverload<>(&QTimer::start));
     m_sync->start();
+    m_pages->start();
     update();
     if (!fingerprint().isEmpty()) refresh();            // notes outlive the connection
+}
+
+void ReadLaterController::setOnline(bool online) {
+    if (m_pages) m_pages->setOnline(online);
 }
 
 bool ReadLaterController::importing() const { return m_store.publishingImport(); }

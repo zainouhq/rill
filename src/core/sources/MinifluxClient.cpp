@@ -93,7 +93,7 @@ void MinifluxClient::request(const QByteArray& verb, const QString& path, const 
         if (status == 401)
             return done(Response::failure("auth: Miniflux rejected the API key."));
         if (status == 403)
-            return done(Response::failure("network: Access forbidden. Check server or proxy permissions."));
+            return done(Response::failure("network: http 403: access forbidden. Check server or proxy permissions."));
         const bool succeeded = status == 200 || (write && (status == 201 || status == 204));
         if (!succeeded && status >= 400 && reply->error() != QNetworkReply::OperationCanceledError) {
             // Miniflux explains validation errors in English JSON. Keep one short line of it.
@@ -105,7 +105,8 @@ void MinifluxClient::request(const QByteArray& verb, const QString& path, const 
             }
         }
         if (!succeeded || reply->error() != QNetworkReply::NoError)
-            return done(Response::failure("network: Miniflux request failed."));
+            return done(Response::failure(status >= 400 ? QStringLiteral("network: http %1: Miniflux request failed.").arg(status)
+                                                        : QStringLiteral("network: Miniflux request failed.")));
         // A proxy may add preload or canonical links independently of pagination.
         static const QRegularExpression pageLink(
             R"re(;\s*rel\s*=\s*(?:"[^"]*\b(?:next|prev|previous|first|last)\b[^"]*"|(?:next|prev|previous|first|last)\b))re",

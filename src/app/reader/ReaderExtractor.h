@@ -13,6 +13,7 @@ namespace rill {
 struct ExtractResult {
     bool ok = false;
     QString title, byline, contentHtml, error;      // a page that only lacks a text still gives its title
+    bool answered = false;                          // by a website, if only with an error; else it is gone or this computer offline
 };
 
 // The text of a YouTube video's page, from plain text. The mark tells it from what earlier versions kept of such
@@ -21,7 +22,7 @@ QString videoText(const QString& text);
 bool isVideoText(const QString& html);
 
 // Fetches an article page and runs Readability on it in a hidden WebEngine page. Requests queue
-// behind kMaxConcurrent running ones; `done` is always called later from the event loop, exactly
+// behind kMaxConcurrent running ones, not counting pages nobody asked for; `done` is always called later from the event loop, exactly
 // once, and never after the extractor is destroyed.
 class ReaderExtractor : public AddressGuard {
     Q_OBJECT
@@ -51,7 +52,7 @@ private:
     void pump();
     void start(const JobPtr& job);
     void parse(const JobPtr& job);
-    void finish(JobPtr job, const ExtractResult& result);
+    void finish(JobPtr job, ExtractResult result);
     void release(Job& job);
     void failLater(std::function<void(ExtractResult)> done, const QString& error);
 

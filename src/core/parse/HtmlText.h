@@ -5,6 +5,10 @@
 #include <optional>
 
 namespace rill::HtmlText {
+
+// The title of an article that came without one.
+inline const QString kUntitled = QStringLiteral("(untitled)");
+
 struct Link { QString rel, type, href, title, sizes; };
 using LinkVisitor = std::function<bool(const Link&)>;
 // Decode a named HTTP or XML charset, leaving unknown encodings to the caller.

@@ -367,7 +367,7 @@ private slots:
             std::optional<Result<QString>> r;
             client.authenticate(server.endpoint(), server.key.toUtf8(), [&](auto result) { r = result; });
             QTRY_VERIFY(r.has_value());
-            if (status == 403) QVERIFY(!r->ok && !r->error.startsWith("auth:"));
+            if (status == 403) QVERIFY(!r->ok && r->error.startsWith("network: http 403"));
             else QCOMPARE(r->ok, link.contains("preload"));
         };
         request(403, "");

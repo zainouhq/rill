@@ -192,7 +192,7 @@ private slots:
         QVERIFY(a.open() && b.open());
         const QString failed = QStringLiteral("https://example.org/failed");
         std::optional<Store::ArrivedPage> page;
-        const auto any = [](const QString&) { return true; };
+        const auto any = [](const Store::ArrivedPage&) { return true; };
         QVERIFY(b.save(failed) > 0);                                // a page this library could not fetch
         QVERIFY(b.store.readLaterArrivedPage(page, any) && !page);  // sync was never on
         QVERIFY(a.store.enableReadLaterSync("aaa") && b.store.enableReadLaterSync("bbb"));
@@ -207,7 +207,7 @@ private slots:
         QCOMPARE(page->title, kTwo);
         QCOMPARE(page->uid, *b.store.savedItemUid(page->id));
         const auto newest = page->uid;
-        const auto others = [&](const QString& uid) { return uid != newest; };
+        const auto others = [&](const Store::ArrivedPage& p) { return p.uid != newest; };
         QVERIFY(b.store.readLaterArrivedPage(page, others) && page);
         QCOMPARE(page->url, kOne);
         QCOMPARE(page->title, QStringLiteral("One"));

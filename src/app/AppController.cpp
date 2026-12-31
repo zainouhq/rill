@@ -77,6 +77,9 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         if (!error.isEmpty() && !wasOffline) emit toast(QStringLiteral("%1: %2").arg(acc->name, error));
         if (error.startsWith("auth:")) emit authRequired(accountId, acc->name);
     });
+    connect(&m_engine, &SyncEngine::connectionChecked, &m_readLater, &ReadLaterController::setOnline);
+    // Rules act for one account at a time, even if its server or websites do not answer.
+    connect(&m_engine, &SyncEngine::accountFinished, &m_readLater, [this] { if (m_readLater.pages()) m_readLater.pages()->wake(); });
     connect(&m_engine, &SyncEngine::actionsDropped, this, [this](qint64 accountId, int count) {
         const auto acc = m_store.account(accountId);
         emit toast(QStringLiteral("%1: %2")
@@ -908,6 +911,7 @@ void AppController::commitSubscription(qint64 accountId, const FeedCandidate& ca
         done(Result<qint64>::failure("Could not save this subscription"));
         return;
     }
+    m_readLater.setOnline(true);                        // rules may also have acted on what waited for them
     done(Result<qint64>::success(existing().value_or(0)));
 }
 
@@ -1047,7 +1051,10 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
             ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch(),
                                         move, candidate->validated->legacyRootHash)
             : m_store.editFeedDetails(*feed, move);
-        if (ok && candidate) emit feedAddressChanged(feed->accountId);
+        if (ok && candidate) {
+            m_readLater.setOnline(true);
+            emit feedAddressChanged(feed->accountId);
+        }
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };
     if (!changed) {
@@ -1999,6 +2006,10 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
             self->m_readerPending.remove(id);
             if (!r.ok) return emit self->readerFailed(itemKey(id), r.error);
             const auto before = self->savedPageImages(id);
+            // A saved link whose text is still to come has it now, in every view.
+            std::optional<Store::ArrivedPage> page;
+            if (self->m_store.readLaterArrivedPage(page, [](const auto&) { return true; }, id) && page)
+                self->m_store.setReadLaterContent(id, page->byRule ? r.title : QString(), r.byline, r.contentHtml);
             if (!self->m_store.setReaderHtml(id, url, r.contentHtml))
                 return emit self->readerFailed(itemKey(id), "Could not save Reader View for this article");
             // A saved page's new Reader text may name images it has no copy of yet.
@@ -2312,7 +2323,7 @@ QVariantMap ruleMap(const FilterRule& rule) {
     return {{"id", itemKey(rule.id)}, {"pattern", rule.pattern}, {"regex", rule.regex},
             {"title", rule.title}, {"summary", rule.summary}, {"author", rule.author}, {"text", rule.text},
             {"link", rule.link}, {"enabled", rule.enabled}, {"acts", rule.kind == FilterRule::Kind::Act},
-            {"markRead", rule.markRead}, {"star", rule.star},
+            {"markRead", rule.markRead}, {"star", rule.star}, {"saveLater", rule.saveLater},
             {"scope", rule.feedId ? scopeKey("feed", rule.feedId) : rule.folderId ? scopeKey("folder", rule.folderId)
                       : rule.accountId ? scopeKey("account", rule.accountId) : QString()}};
 }
@@ -2325,7 +2336,8 @@ FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
     rule.pattern = map.value("pattern", rule.pattern).toString();
     for (const auto& [key, field] : {std::pair{"regex", &rule.regex}, {"title", &rule.title}, {"summary", &rule.summary},
                                      {"author", &rule.author}, {"text", &rule.text}, {"link", &rule.link},
-                                     {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star}})
+                                     {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star},
+                                     {"saveLater", &rule.saveLater}})
         *field = map.value(key, *field).toBool();
     if (map.contains("scope")) {
         const auto scope = map.value("scope").toString();

@@ -271,7 +271,7 @@ void FreshRssSource::subscribeInBatch(const SubscriptionChange& change, Callback
 ArticleRecord FreshRssSource::toArticle(const GReaderItem& item, qint64 now) {
     ArticleRecord a;
     a.remoteId = item.id; a.guid = item.id; a.url = item.url; a.author = item.author;
-    a.title = item.title.isEmpty() ? QStringLiteral("(untitled)") : HtmlText::titleText(item.title);
+    a.title = item.title.isEmpty() ? HtmlText::kUntitled : HtmlText::titleText(item.title);
     a.contentHtml = item.contentHtml;
     a.summary = HtmlText::summary(item.contentHtml);
     a.publishedAt = item.published > 0 ? item.published : now;
