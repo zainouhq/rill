@@ -2352,9 +2352,14 @@ bool Store::saveForRule(const ArticleRecord& article, int& saved) {
     find.finish();
     const auto id = saveReadLater(*feed, url, readLaterNow() / 1000);
     if (!id) return false;
+    // Without a title its page gives it one. An address is none, and may have a login. With a space in it, it is
+    // its article's own or the start of a sentence.
+    const auto title = article.title.trimmed();
+    const bool untitled = title == HtmlText::kUntitled
+        || (isWebUrl(QUrl(title)) && (QUrl(title) == QUrl(article.url) || std::none_of(title.cbegin(), title.cend(), [](QChar c) { return c.isSpace(); })));
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET title = COALESCE(?, title), author = ? WHERE id = ?");
-    q.addBindValue(article.title == HtmlText::kUntitled ? QVariant() : nullIfEmpty(article.title));   // then its page gives it one
+    q.addBindValue(untitled ? QVariant() : nullIfEmpty(article.title));
     q.addBindValue(nullIfEmpty(article.author)); q.addBindValue(id);
     if (!exec(q, "saveForRule/title")) return false;
     q.prepare("UPDATE saved_items SET text_wanted = 1 WHERE article_id = ?");

@@ -3791,6 +3791,30 @@ private slots:
         QCOMPARE(s.runArrivalRules(f.acc)->saved, 0);
         QCOMPARE(s.articles({ViewKind::Feed, f.readLaterFeed}).size(), count);
     }
+    // Nor does an address that stands for a title bring its login along. The page gives the link a title.
+    void aRuleSavesNoAddressAsTitle() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.saveLater = true; rule.feedId = f.feedA;
+        QVERIFY(s.saveFilterRule(rule).error.isEmpty());
+        QVERIFY(s.upsertArticles(f.feedA, {}, 10).ok);
+        const QString address = "https://reader:secret@x/post#part";
+        auto bare = item("1", address, 1), about = item("2", "https://x is down", 2), at = item("3", "https://x/ is down", 3);
+        auto pipe = item("4", " https://reader:secret@x/a|b ", 4), space = item("5", "https://reader:secret@x/a b", 5);
+        bare.url = address; about.url = "https://x/down"; at.url = "https://x/at"; pipe.url = "https://reader:secret@x/a%7Cb"; space.url = space.title;
+        QVERIFY(s.upsertArticles(f.feedA, {bare, about, at, pipe, space}, 20).ok);
+        QCOMPARE(s.runArrivalRules(f.acc)->saved, 5);
+        for (const auto& a : s.articles({ViewKind::ReadLater})) QVERIFY2(!a.title.contains("secret"), qPrintable(a.title));
+        const auto title = [&](const QString& url) {
+            for (const auto& a : s.articles({ViewKind::ReadLater})) if (a.url == url) return qMakePair(a.id, a.title);
+            return qMakePair(qint64(0), QString());
+        };
+        QCOMPARE(title("https://x/post").second, "https://x/post");
+        QCOMPARE(title("https://x/down").second, "https://x is down");
+        QCOMPARE(title("https://x/at").second, "https://x/ is down");
+        s.setReadLaterContent(title("https://x/post").first, "The page's title", {}, "<p>Text</p>");
+        QCOMPARE(title("https://x/post").second, "The page's title");
+    }
     void rulesSaveNewArticlesToReadLater() {
         QTemporaryDir dir;
         const auto path = dir.filePath("rules.db");

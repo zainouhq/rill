@@ -30,7 +30,7 @@ them.
 
 Saving stores only the link, in the same transaction, with the article's title and author, and without a login in
 its address. A link that is only the feed's own address, such as `#entry`, is not saved: it names no page, and
-the address of a private feed may be its key. An article without a title gets the one its page has. `saved_items.text_wanted` marks the link for
+the address of a private feed may be its key. An article without a title, or with an address for one, gets the one its page has. `saved_items.text_wanted` marks the link for
 good: its title stays, and while it has no text its page is to be fetched. `ArrivedPages` does that, as for links
 from another computer: one at a time, only from public addresses, with each attempt written down first. A website
 that does not answer may be gone, or the computer is offline. So such an attempt counts only when something
