@@ -2975,6 +2975,25 @@ private slots:
         labels.sort();
         QCOMPARE(labels, QStringList({"News", "News (2) (folder)", "News (3) (folder)", "News (folder)", "News (folder) (feed)"}));
     }
+    void placesKeepUnusualNames() {
+        Env e;
+        FolderRecord folder; folder.accountId = e.local(); folder.title = "Top %1";
+        const auto top = e.store.upsertFolder(folder);
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://x/feed"; feed.title = "Tech"; feed.folderId = top;
+        QVERIFY(e.store.upsertFeed(feed));
+        feed.url = "https://y/feed"; feed.title = "Top %1 › Tech"; feed.folderId.reset();
+        QVERIFY(e.store.upsertFeed(feed));
+        folder.title = "Tmp";
+        const auto tmp = e.store.upsertFolder(folder);
+        folder.title = "Top %1"; folder.parentId = tmp;
+        QVERIFY(e.store.upsertFolder(folder));
+        QVERIFY(e.c.removeFolder(tmp));
+        QStringList paths;
+        for (const auto& scope : e.c.ruleScopes()) paths << scope.toMap()["path"].toString();
+        paths.sort();
+        QCOMPARE(paths, QStringList({"Everywhere", "Local", "Local › Top %1", "Local › Top %1 (2)", "Local › Top %1 › Tech",
+                                     "Local › “Top %1 › Tech”"}));
+    }
     void removalSaysHowManyRulesGoWithIt() {
         Env e;
         FolderRecord folder; folder.accountId = e.local(); folder.title = "News";

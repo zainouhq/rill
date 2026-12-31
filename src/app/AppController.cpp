@@ -2389,7 +2389,9 @@ bool AppController::removeHideRule(const QVariant& id) {
 QVariantList AppController::ruleScopes() {
     QVariantList scopes{QVariantMap{{"key", ""}, {"name", "Everywhere"}, {"kind", ""}, {"suffix", ""}, {"depth", 0}, {"path", "Everywhere"}}};
     const auto add = [&](const QString& kind, qint64 id, const QString& name, int depth, const QString& above) {
-        const auto path = above.isEmpty() ? name : above + " › " + name;
+        // A name that looks like a path itself is quoted in one.
+        const auto part = name.contains(QStringLiteral(" › ")) ? QStringLiteral("“") + name + QStringLiteral("”") : name;
+        const auto path = above.isEmpty() ? part : above + " › " + part;
         // A feed needs its kind only when its own name ends like the label of another place.
         static const QRegularExpression likeLabel(" \\((account|folder|feed)\\)$");
         const auto suffix = kind != "feed" || name.contains(likeLabel) ? " (" + kind + ')' : QString();
@@ -2404,7 +2406,7 @@ QVariantList AppController::ruleScopes() {
         for (const auto& name : names) {
             auto label = name;
             for (int n = 2; used.contains(label) || (label != name && taken.contains(label)); ++n)
-                label = QStringLiteral("%1 (%2)").arg(name).arg(n);
+                label = name + " (" + QString::number(n) + ')';
             used.insert(label);
             out << label;
         }
