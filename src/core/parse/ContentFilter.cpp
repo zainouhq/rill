@@ -171,6 +171,8 @@ QString checkStructure(const FilterRule& rule) {
     const auto pattern = rule.regex ? rule.pattern : rule.pattern.simplified();
     const bool acts = rule.kind == FilterRule::Kind::Act;
     if (acts && !rule.markRead && !rule.star) return QStringLiteral("Choose what the rule does with new articles.");
+    if (!rule.title && !rule.summary && !rule.author && !rule.text && !rule.link)
+        return QStringLiteral("Choose at least one part of the article to match.");
     if (pattern.trimmed().isEmpty()) {
         // Everything new in one feed or folder. Elsewhere that would be a mistake.
         if (acts && (rule.feedId || rule.folderId)) return {};
@@ -178,8 +180,6 @@ QString checkStructure(const FilterRule& rule) {
     }
     if (pattern.size() > ContentFilter::kMaxPatternLength)
         return QStringLiteral("Use at most %1 characters.").arg(ContentFilter::kMaxPatternLength);
-    if (!rule.title && !rule.summary && !rule.author && !rule.text && !rule.link)
-        return QStringLiteral("Choose at least one part of the article to match.");
     if (rule.regex) {
         const QRegularExpression syntax(pattern);
         if (!syntax.isValid())
@@ -274,7 +274,11 @@ ContentFilter::Reads ContentFilter::reads() const {
 
 bool ContentFilter::Compiled::matches(const FilterInput& article) const {
     const auto found = [this](bool chosen, const QString& field, int length = kMaxFieldLength) {
-        return chosen && expression.matchView(QStringView(field).left(length)).hasMatch();
+        if (!chosen) return false;
+        auto start = QStringView(field).left(length);
+        // Nothing matches a text that ends in half a character.
+        if (!start.isEmpty() && start.back().isHighSurrogate()) start.chop(1);
+        return expression.matchView(start).hasMatch();
     };
     return any || found(title, article.title) || found(summary, article.summary) || found(author, article.author)
         || found(link, article.link) || found(text, article.text, kMaxTextLength);
@@ -282,6 +286,7 @@ bool ContentFilter::Compiled::matches(const FilterInput& article) const {
 
 std::optional<qint64> ContentFilter::matchingRule(const FilterInput& article, Stats* stats) const {
     QElapsedTimer timer;
+    std::optional<qint64> first;
     for (const auto& rule : m_rules) {
         if (rule.feeds && !rule.feeds->contains(article.feedId)) continue;
         if (stats) timer.start();
@@ -293,9 +298,11 @@ std::optional<qint64> ContentFilter::matchingRule(const FilterInput& article, St
             entry.nanos += spent;
             entry.worstNanos = std::max(entry.worstNanos, spent);
         }
-        if (hit) return rule.id;
+        if (hit && !first) first = rule.id;
+        // Time the other rules too: one that matches first must not cover for a slow one.
+        if (first && !stats) break;
     }
-    return std::nullopt;
+    return first;
 }
 
 QList<qint64> ContentFilter::matchingRules(const FilterInput& article) const {

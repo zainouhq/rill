@@ -310,10 +310,12 @@ UPDATE schema_version SET version = 9;
 
 // Rules that act on new articles, and rules limited to an account, folder or feed (RILL-120).
 // Existing rules keep hiding, everywhere, by title and summary.
-// feeds.backlog_revision: the address_revision whose first articles are stored, NULL before the first
-// fetch. Rules act only on what a feed brings after that.
-// arrived_articles: new articles the acting rules have not run on yet. last_rule: the newest rule when
-// the article arrived; a later one leaves it alone.
+// feeds.backlog_revision: NULL until a feed's first articles are stored. Rules act only on what it
+// brings after that. For a local feed it is then the address_revision they came from. For a server's
+// feed only the sign counts: -1 while the sync that brought them is not complete.
+// pruned_articles.gone: the feed no longer carries the article, so it may be stored again if it
+// returns, but it is still not new.
+// rule_matches: the acting rules that matched an article when it arrived, until they have acted.
 // refilter_feeds: feeds that moved while a rule was limited to a folder, so their articles may have to
 // be hidden or shown. Moving a folder moves every feed below it; naming the whole account is enough.
 inline constexpr char kUpgradeToV10[] = R"SQL(
@@ -331,13 +333,14 @@ UPDATE feeds SET backlog_revision = address_revision WHERE EXISTS (
   SELECT 1 FROM accounts ac WHERE ac.id = feeds.account_id AND ac.kind <> 'readlater'
     AND (ac.kind = 'local' OR ac.last_sync_at > 0))
   AND (resolved_url_hash IS NOT NULL
-    OR EXISTS (SELECT 1 FROM accounts ac WHERE ac.id = feeds.account_id AND ac.kind <> 'local')
     OR EXISTS (SELECT 1 FROM articles a WHERE a.feed_id = feeds.id)
     OR EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = feeds.id));
-CREATE TABLE arrived_articles (
-  article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
-  last_rule INTEGER NOT NULL
-);
+ALTER TABLE pruned_articles ADD COLUMN gone INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE rule_matches (
+  article_id INTEGER NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+  rule_id INTEGER NOT NULL REFERENCES filter_rules(id) ON DELETE CASCADE,
+  PRIMARY KEY(article_id, rule_id)
+) WITHOUT ROWID;
 CREATE TABLE refilter_feeds (feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE);
 CREATE TRIGGER refilter_moved_feed AFTER UPDATE OF folder_id ON feeds
   WHEN new.folder_id IS NOT old.folder_id AND EXISTS (SELECT 1 FROM filter_rules WHERE folder_id IS NOT NULL) BEGIN

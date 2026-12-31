@@ -75,6 +75,11 @@ private slots:
         };
         QVERIFY(at(ContentFilter::kMaxTextLength - 6));
         QVERIFY(!at(ContentFilter::kMaxTextLength));
+        // The cut must not leave half a character, which no pattern can match against.
+        FilterInput article;
+        article.text = "needle " + QString(ContentFilter::kMaxTextLength - 8, 'a') + QString::fromUtf8("\U0001F30D");
+        QVERIFY(article.text.at(ContentFilter::kMaxTextLength - 1).isHighSurrogate());
+        QVERIFY(ContentFilter({rule}).matchingRule(article));
     }
     void everyMatchingRuleIsListed() {
         auto first = plain("alpha"); first.id = 7;
@@ -106,6 +111,9 @@ private slots:
             filter.limitTo(0, {3});
             FilterInput article; article.feedId = 3;
             QCOMPARE(filter.matchingRules(article).size(), 1);
+            all.title = all.summary = false;
+            QVERIFY(ContentFilter::validate(all).contains("at least one part"));
+            all.title = true;
             all.kind = FilterRule::Kind::Hide;
             QVERIFY(ContentFilter::validate(all).contains("Enter"));
         }
@@ -224,7 +232,7 @@ private slots:
         QVERIFY(!filter.matchingRule({"gamma", "delta"}, &stats));
         QVERIFY(filter.matchingRule({"alpha"}, &stats));
         QCOMPARE(stats.value(1).evaluations, 2);
-        QCOMPARE(stats.value(2).evaluations, 1);
+        QCOMPARE(stats.value(2).evaluations, 2);   // timed although the first rule already matched
     }
 };
 

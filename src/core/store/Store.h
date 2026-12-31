@@ -454,10 +454,11 @@ public:
     QString setFilterRuleEnabled(qint64 id, bool enabled);
     bool removeFilterRule(qint64 id);
     FilterPreview previewFilterRule(const FilterRule& rule, int samples = 5) const;
-    // Storing an article notes it as arrived when it is new, not part of a feed's or account's
-    // backlog, and a rule that acts exists. Run the rules once the server's flags are applied: it
-    // marks and stars what they match and clears the notes, in the caller's transaction or its own.
-    // With remote feed ids, only for those: articles of the others keep waiting for their flags.
+    // Storing an article also stores which acting rules match it, when it is new and not part of a
+    // feed's or account's backlog. Later moves and edits do not change that. Run the rules once the
+    // server's flags are applied: it marks and stars those articles and clears the matches, in the
+    // caller's transaction or its own. With remote feed ids, only for those: articles of the others
+    // keep waiting for their flags.
     bool hasArrivedArticles(qint64 accountId) const;
     std::optional<RuleActions> runArrivalRules(qint64 accountId, const std::optional<QSet<QString>>& remoteFeeds = {});
     // A rule whose average match on this library takes longer is too slow to enable.
@@ -628,7 +629,6 @@ private:
     struct FilterState {
         QList<FilterRule> rules;
         ContentFilter hide, act;
-        bool acting = false;              // a rule that acts exists, enabled or not
         QSet<qint64> readLaterFeeds;
         bool hides(const FilterInput& article) const;
     };
@@ -639,7 +639,13 @@ private:
     // Recompute the flag of every article, or of these feeds' articles, inside the caller's transaction.
     QString applyFilterRules(bool enforceBudget, const QList<qint64>& feeds = {});
     bool refilterMovedFeeds();
-    bool noteArrival(qint64 articleId);
+    bool noteArrival(qint64 articleId, const QList<qint64>& rules);
+    bool writeFolderMove(qint64 id, std::optional<qint64> parentId, const QString& newTitle);
+    qint64 writeSubscription(const FeedRecord& f);
+    bool writeFeedUpdate(const FeedRecord& f);
+    bool writeFeedDetails(const FeedRecord& f, bool move);
+    // Runs a write in one transaction with what endBulk adds to it, or in the caller's.
+    bool inTransaction(const std::function<bool()>& write);
     int filterRuleCount() const;
     // The preview of a valid rule. Also shows whether the rule is quick enough for this library.
     FilterPreview scanFilterRule(FilterRule rule, int samples) const;
@@ -654,6 +660,7 @@ private:
     QString m_connectionName;
     int m_bulkDepth = 0;
     quint64 m_bulkSerial = 0;
+    QSet<qint64> m_suppliedFeeds;           // server feeds that brought an article in this transaction
     mutable quint64 m_filterSerial = 0;     // m_bulkSerial when m_filterState was read, 0 = stale
     mutable std::shared_ptr<const FilterState> m_filterState;
     bool m_pendingRulesChanged = false;

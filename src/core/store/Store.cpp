@@ -67,8 +67,8 @@ bool hasFilterColumns(const QSqlDatabase& db) {
 bool hasRuleActions(const QSqlDatabase& db) {
     QSqlQuery q(db);
     return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.account_id, r.folder_id, "
-                  "r.feed_id, f.backlog_revision, n.article_id, n.last_rule, m.feed_id "
-                  "FROM filter_rules r, feeds f, arrived_articles n, refilter_feeds m LIMIT 0");
+                  "r.feed_id, f.backlog_revision, p.gone, n.article_id, n.rule_id, m.feed_id "
+                  "FROM filter_rules r, feeds f, pruned_articles p, rule_matches n, refilter_feeds m LIMIT 0");
 }
 
 // Rules hide an article unless it is starred. Read Later rows are never flagged.
@@ -350,6 +350,7 @@ bool Store::beginBulk(bool reserveWriter) {
     if (m_bulkFailed) return false;
     if (m_bulkDepth == 0) {
         ++m_bulkSerial;   // rules read in an earlier transaction may be stale
+        m_suppliedFeeds.clear();
         QSqlQuery begin(m_db);
         if (!begin.exec(reserveWriter ? "BEGIN IMMEDIATE" : "BEGIN")) {
             qCWarning(rillStore) << "beginBulk failed:" << begin.lastError().text();
@@ -402,6 +403,12 @@ bool Store::endBulk(bool success) {
     if (queue) emit pendingActionsChanged({});
     else if (!removedActions.isEmpty()) emit pendingActionsChanged(removedActions);
     return true;
+}
+
+bool Store::inTransaction(const std::function<bool()>& write) {
+    if (m_bulkDepth > 0) return write();
+    if (!beginBulk(/*reserveWriter=*/true)) return false;
+    return endBulk(write());
 }
 
 void Store::finishImport() {
@@ -474,14 +481,6 @@ void Store::signalFeedsChanged() {
     ++m_writeStamp;
     m_filterSerial = 0;   // a limited rule may cover other feeds now
     if (m_bulkDepth > 0) { m_pendingFeedsChanged = true; return; }
-    QSqlQuery moved(m_db);
-    const bool refilter = moved.exec("SELECT 1 FROM refilter_feeds LIMIT 1") && moved.next();
-    moved.finish();
-    // When this fails, the noted feeds wait for the next change.
-    if (refilter && beginBulk(/*reserveWriter=*/true)) {
-        m_pendingFeedsChanged = true;
-        if (endBulk()) return;
-    }
     emit feedsChanged();
 }
 
@@ -716,9 +715,9 @@ bool Store::setAccountSyncResult(qint64 id, std::optional<qint64> lastSyncAt, co
         // a later one that of each feed whose first articles it brought. Local feeds are fetched one
         // by one, so writeArticles ends theirs.
         q.prepare("UPDATE feeds SET backlog_revision = address_revision WHERE account_id = ? "
-                  "AND backlog_revision IS NOT address_revision AND EXISTS (SELECT 1 FROM accounts ac "
+                  "AND COALESCE(backlog_revision, -1) < 0 AND EXISTS (SELECT 1 FROM accounts ac "
                   "WHERE ac.id = feeds.account_id AND ac.kind NOT IN ('local', 'readlater') "
-                  "AND (COALESCE(ac.last_sync_at, 0) = 0 OR EXISTS (SELECT 1 FROM articles a WHERE a.feed_id = feeds.id)))");
+                  "AND (COALESCE(ac.last_sync_at, 0) = 0 OR feeds.backlog_revision = -1))");
         q.addBindValue(id);
         if (!exec(q, "setAccountSyncResult/backlog")) return endBulk(false);
     }
@@ -881,10 +880,11 @@ bool Store::setFolderRemoteId(qint64 id, const QString& remoteId) {
 bool Store::moveFolder(qint64 id, std::optional<qint64> parentId, const QString& newTitle) {
     // Reserve the writer before reading either side of the move. An enclosing bulk
     // transaction already keeps the reads and the update in the same snapshot.
-    const bool ownTransaction = m_bulkDepth == 0;
+    return inTransaction([&] { return writeFolderMove(id, parentId, newTitle); });
+}
+
+bool Store::writeFolderMove(qint64 id, std::optional<qint64> parentId, const QString& newTitle) {
     QSqlQuery q(m_db);
-    if (ownTransaction && !q.exec("BEGIN IMMEDIATE")) return false;
-    auto rollback = qScopeGuard([&] { if (ownTransaction) m_db.rollback(); });
     q.prepare(folderTree + "SELECT f.account_id, f.parent_id, (SELECT MAX(depth) FROM tree) "
               "FROM folders f JOIN accounts a ON a.id = f.account_id "
               "WHERE f.id = ? AND f.remote_id IS NULL AND a.kind = 'local'");
@@ -901,8 +901,6 @@ bool Store::moveFolder(qint64 id, std::optional<qint64> parentId, const QString&
     q.addBindValue(optId(parentId)); q.addBindValue(newTitle); q.addBindValue(optId(parentId));
     q.addBindValue(id); q.addBindValue(accountId);
     if (!exec(q, "moveFolder") || q.numRowsAffected() != 1) return false;
-    if (ownTransaction && !m_db.commit()) return false;
-    rollback.dismiss();
     signalFeedsChanged();
     return true;
 }
@@ -1080,6 +1078,11 @@ static bool ownsFolder(const QSqlDatabase& db, const FeedRecord& feed) {
 }
 
 qint64 Store::upsertFeed(const FeedRecord& f) {
+    qint64 id = 0;
+    return inTransaction([&] { return (id = writeSubscription(f)) != 0; }) ? id : 0;
+}
+
+qint64 Store::writeSubscription(const FeedRecord& f) {
     if (!ownsFolder(m_db, f)) return 0;
     const auto findId = [this](const char* sql, qint64 accountId, const QString& key) -> qint64 {
         QSqlQuery q(m_db);
@@ -1225,6 +1228,10 @@ std::optional<FeedRecord> Store::feed(qint64 id) const {
 }
 
 bool Store::updateFeed(const FeedRecord& f) {
+    return inTransaction([&] { return writeFeedUpdate(f); });
+}
+
+bool Store::writeFeedUpdate(const FeedRecord& f) {
     // An unvalidated URL change cannot carry the old publisher's destination
     // or validators. writeFeed guards the revision observed by the caller.
     const auto current = feed(f.id);
@@ -1262,6 +1269,10 @@ bool Store::writeFeed(const FeedRecord& f) {
 }
 
 bool Store::editFeedDetails(const FeedRecord& f, bool move) {
+    return inTransaction([&] { return writeFeedDetails(f, move); });
+}
+
+bool Store::writeFeedDetails(const FeedRecord& f, bool move) {
     // A rename keeps the current folder, including moves made by another writer.
     // As in updateFeed, a legacy cross-account assignment becomes a root feed.
     QSqlQuery q(m_db);
@@ -1349,6 +1360,10 @@ bool Store::saveValidatedFeed(const FeedRecord& f, const QList<ParsedItem>& item
                 q.addBindValue(id); q.addBindValue(current->addressRevision);
                 if (!exec(q, "retainPublisherHistory")) return endBulk(false);
             }
+            QSqlQuery q(m_db);
+            q.prepare("UPDATE feeds SET backlog_revision=backlog_revision+1 WHERE id=? AND backlog_revision=?");
+            q.addBindValue(id); q.addBindValue(current->addressRevision);
+            if (!exec(q, "retainPublisherHistory/backlog")) return endBulk(false);
         }
     } else {
         if (!ownsFolder(m_db, f)) return endBulk(false);
@@ -1581,11 +1596,12 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     // Another address is another publisher, unless it serves articles that are already here.
     bool samePublisher = fetchedBefore && backlog.value(0).toLongLong() == revision;
     backlog.finish();
-    QList<qint64> arrived;
+    QList<std::pair<qint64, QList<qint64>>> arrived;   // new articles and the rules to act on them
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
-        const bool filtered = rules->hides({it.title, it.summary, it.author, body, it.url, feedId});
+        const FilterInput input{it.title, it.summary, it.author, body, it.url, feedId};
+        const bool filtered = rules->hides(input);
         const QVariant url = nullIfEmpty(it.url), author = nullIfEmpty(it.author);
         QSqlQuery find(m_db);
         // GUIDs belong to publishers. Across address changes match the link as
@@ -1642,7 +1658,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         // re-inserting it would bring it back as unread on every fetch. Touching seen_at keeps the
         // tombstone alive for as long as the feed carries the item.
         QSqlQuery pruned(m_db);
-        pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid = ? AND address_revision = ?");
+        pruned.prepare("UPDATE pruned_articles SET seen_at = ? WHERE feed_id = ? AND guid = ? AND address_revision = ? AND gone = 0");
         pruned.addBindValue(fetchedAt); pruned.addBindValue(feedId); pruned.addBindValue(it.guid); pruned.addBindValue(revision);
         if (!exec(pruned, "upsertArticles/pruned")) return false;
         if (pruned.numRowsAffected() > 0) { samePublisher = true; continue; }
@@ -1658,19 +1674,21 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         q.addBindValue(revision); q.addBindValue(conflict ? QVariant(it.guid) : QVariant()); q.addBindValue(filtered ? 1 : 0);
         if (!exec(q, "upsertArticles/insert") || q.numRowsAffected() != 1) return false;
         ++result.inserted;
-        arrived << q.lastInsertId().toLongLong();
+        const qint64 id = q.lastInsertId().toLongLong();
+        if (fetchedBefore && !rules->act.isEmpty())
+            if (const auto matches = rules->act.matchingRules(input); !matches.isEmpty()) arrived.append({id, matches});
     }
     QSqlQuery settle(m_db);
     settle.prepare("UPDATE feeds SET backlog_revision = address_revision WHERE id = ? AND backlog_revision IS NOT address_revision");
     settle.addBindValue(feedId);
     if (!exec(settle, "upsertArticles/settle")) return false;
-    if (rules->acting && fetchedBefore && samePublisher)
-        for (auto id : std::as_const(arrived)) if (!noteArrival(id)) return false;
+    if (samePublisher)
+        for (const auto& [id, matches] : std::as_const(arrived)) if (!noteArrival(id, matches)) return false;
     // Only a complete fetch can show that the publisher dropped a pruned item.
     // Otherwise a corrected entry would come back as unread on the next refresh.
     if (complete && !items.isEmpty()) {
         QSqlQuery expire(m_db);
-        expire.prepare("DELETE FROM pruned_articles WHERE feed_id = ? AND seen_at < ?");
+        expire.prepare("UPDATE pruned_articles SET gone = 1 WHERE feed_id = ? AND seen_at < ? AND gone = 0");
         expire.addBindValue(feedId); expire.addBindValue(fetchedAt);
         if (!exec(expire, "upsertArticles/expirePruned")) return false;
     }
@@ -1694,7 +1712,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     const QString body = a.bodyText.isEmpty() ? HtmlText::toPlainText(a.contentHtml.isEmpty() ? a.readerHtml : a.contentHtml) : a.bodyText;
     const auto* rules = filterState();
     if (!rules) return 0;
-    const auto hidden = [&](const QString& link) { return rules->hides({a.title, a.summary, a.author, body, link, a.feedId}); };
+    const auto input = [&](const QString& link) { return FilterInput{a.title, a.summary, a.author, body, link, a.feedId}; };
     if (!exec(find, "insertRemoteArticle/find")) return 0;
     if (find.next()) {
         const qint64 id = find.value(0).toLongLong();
@@ -1715,7 +1733,7 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
                   "reader_html=COALESCE(?, CASE WHEN url IS ? THEN reader_html END), filtered=? WHERE id=?");
         q.addBindValue(nullIfEmpty(a.remoteId)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(a.title);
         q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.summary); q.addBindValue(a.contentHtml); q.addBindValue(body);
-        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(hidden(url) ? 1 : 0);
+        q.addBindValue(nullIfEmpty(a.readerHtml)); q.addBindValue(nullIfEmpty(url)); q.addBindValue(rules->hides(input(url)) ? 1 : 0);
         q.addBindValue(id);
         if (!exec(q, "insertRemoteArticle/update")) return 0;
         signalArticlesChanged();
@@ -1728,11 +1746,18 @@ qint64 Store::insertRemoteArticle(const ArticleRecord& a, qint64 uniqueInAccount
     q.addBindValue(a.title); q.addBindValue(nullIfEmpty(a.author)); q.addBindValue(a.publishedAt); q.addBindValue(a.summary);
     q.addBindValue(a.contentHtml); q.addBindValue(body); q.addBindValue(nullIfEmpty(a.readerHtml));
     q.addBindValue(a.isRead ? 1 : 0); q.addBindValue(a.isStarred ? 1 : 0); q.addBindValue(a.fetchedAt);
-    q.addBindValue(hidden(a.url) ? 1 : 0);
+    q.addBindValue(rules->hides(input(a.url)) ? 1 : 0);
     if (!exec(q, "insertRemoteArticle/insert")) return 0;
     signalArticlesChanged();
     const qint64 id = q.lastInsertId().toLongLong();
-    return !rules->acting || noteArrival(id) ? id : 0;
+    if (!m_suppliedFeeds.contains(a.feedId)) {
+        QSqlQuery supplied(m_db);
+        supplied.prepare("UPDATE feeds SET backlog_revision = -1 WHERE id = ? AND backlog_revision IS NULL");
+        supplied.addBindValue(a.feedId);
+        if (!exec(supplied, "insertRemoteArticle/backlog")) return 0;
+        if (m_bulkDepth) m_suppliedFeeds.insert(a.feedId);
+    }
+    return rules->act.isEmpty() || noteArrival(id, rules->act.matchingRules(input(a.url))) ? id : 0;
 }
 
 QList<ArticleRecord> Store::articles(const ViewSelector& view, int limit, int offset, Fields fields,
@@ -2882,14 +2907,14 @@ int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds)
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
     if (!beginBulk()) return 0;
     // Every row leaves a tombstone. It stops the next fetch of a local feed that still carries the
-    // article from re-inserting it as unread. A server's article may return, with the server's flags,
-    // but noteArrival then knows that it is not new. That one stays until the feed is removed: a
-    // server can return an article of any age, for instance after an edit on another device.
+    // article from re-inserting it as unread. An article may return once its feed has dropped it, and
+    // a server's article at any time, with the server's flags. The tombstone stays, so noteArrival
+    // knows that it is not new.
     QSqlQuery mark(m_db);
     // Historical rows cannot suppress a different publisher's current items.
     mark.prepare("INSERT OR REPLACE INTO pruned_articles(feed_id, guid, seen_at, address_revision) "
                  "SELECT feed_id, COALESCE(source_guid, guid), ?, address_revision FROM articles WHERE "
-                 "address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id) AND " + where);
+                 "(remote_id IS NOT NULL OR address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id)) AND " + where);
     mark.addBindValue(now); mark.addBindValue(cutoff);
     for (auto id : accountIds) mark.addBindValue(id);
     int n = 0;
@@ -3104,13 +3129,11 @@ const Store::FilterState* Store::filterState() const {
     if (m_filterState && m_filterState->rules == *rules) {
         state->hide = m_filterState->hide;
         state->act = m_filterState->act;
-        state->acting = m_filterState->acting;
     } else {
         QList<FilterRule> hide, act;
         for (const auto& rule : *rules) (rule.kind == FilterRule::Kind::Hide ? hide : act) << rule;
         state->hide = ContentFilter(hide);
         state->act = ContentFilter(act);
-        state->acting = !act.isEmpty();
     }
     // Which feeds a limited rule covers changes on its own, when a feed or folder moves.
     for (const auto& rule : *rules) {
@@ -3209,18 +3232,23 @@ bool Store::refilterMovedFeeds() {
     return exec(q, "refilterMovedFeeds/clear");
 }
 
-bool Store::noteArrival(qint64 articleId) {
+bool Store::noteArrival(qint64 articleId, const QList<qint64>& rules) {
     QSqlQuery q(m_db);
-    q.prepare("INSERT INTO arrived_articles(article_id, last_rule) SELECT a.id, (SELECT MAX(id) FROM filter_rules) "
-              "FROM articles a JOIN feeds f ON f.id = a.feed_id WHERE a.id = ? AND f.backlog_revision = f.address_revision "
-              "AND NOT EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = a.feed_id AND p.guid = a.guid)");
-    q.addBindValue(articleId);
-    return exec(q, "noteArrival");
+    // Address revisions tell publishers apart. A server's feed keeps its articles whatever its address.
+    q.prepare("INSERT INTO rule_matches(article_id, rule_id) SELECT a.id, ? FROM articles a JOIN feeds f ON f.id = a.feed_id "
+              "WHERE a.id = ? AND f.backlog_revision >= 0 AND (a.remote_id IS NOT NULL OR f.backlog_revision = f.address_revision) "
+              "AND NOT EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = a.feed_id AND p.guid = COALESCE(a.source_guid, a.guid) "
+              "AND (a.remote_id IS NOT NULL OR p.address_revision = f.address_revision))");
+    for (auto rule : rules) {
+        q.bindValue(0, rule); q.bindValue(1, articleId);
+        if (!exec(q, "noteArrival")) return false;
+    }
+    return true;
 }
 
 bool Store::hasArrivedArticles(qint64 accountId) const {
     QSqlQuery q(m_db);
-    q.prepare("SELECT 1 FROM arrived_articles n JOIN articles a ON a.id = n.article_id "
+    q.prepare("SELECT 1 FROM rule_matches n JOIN articles a ON a.id = n.article_id "
               "JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? LIMIT 1");
     q.addBindValue(accountId);
     return !exec(q, "hasArrivedArticles") || q.next();   // a failed lookup leaves the answer to the run
@@ -3229,41 +3257,31 @@ bool Store::hasArrivedArticles(qint64 accountId) const {
 std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::optional<QSet<QString>>& remoteFeeds) {
     const auto fail = [this] { endBulk(false); return std::nullopt; };
     if (!beginBulk(/*reserveWriter=*/true)) return std::nullopt;
-    const auto* state = filterState();
-    if (!state) return fail();
-    QHash<qint64, FilterRule> rules;
-    for (const auto& rule : state->rules) rules.insert(rule.id, rule);
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    const auto reads = state->act.reads();
-    q.prepare("SELECT a.id, n.last_rule, a.is_read, a.is_starred, f.remote_id, " + inputColumns(reads)
-              + " FROM arrived_articles n JOIN articles a ON a.id = n.article_id JOIN feeds f ON f.id = a.feed_id "
-                "WHERE f.account_id = ? ORDER BY a.id");
+    // A rule switched off since then does nothing.
+    q.prepare("SELECT a.id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled) "
+              "FROM rule_matches n JOIN filter_rules r ON r.id = n.rule_id JOIN articles a ON a.id = n.article_id "
+              "JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY a.id ORDER BY a.id");
     q.addBindValue(accountId);
     if (!exec(q, "runArrivalRules")) return fail();
     RuleActions done;
-    QList<qint64> noted;
+    QList<qint64> matched;
     while (q.next()) {
-        if (remoteFeeds && !remoteFeeds->contains(q.value(4).toString())) continue;
-        const auto id = q.value(0).toLongLong(), lastRule = q.value(1).toLongLong();
-        noted << id;
-        bool read = false, star = false;
-        for (auto rule : state->act.matchingRules(inputFrom(q, 5, reads))) {
-            if (rule > lastRule) continue;   // made after the article arrived
-            read |= rules[rule].markRead;
-            star |= rules[rule].star;
-        }
-        if (read && !q.value(2).toBool()) done.read << id;
-        if (star && !q.value(3).toBool()) done.starred << id;
+        if (remoteFeeds && !remoteFeeds->contains(q.value(1).toString())) continue;
+        const auto id = q.value(0).toLongLong();
+        matched << id;
+        if (q.value(2).toBool()) done.read << id;
+        if (q.value(3).toBool()) done.starred << id;
     }
     if (q.lastError().isValid()) return fail();
     q.finish();
     for (auto id : std::as_const(done.read)) setRead(id, true);
     for (auto id : std::as_const(done.starred)) setStarred(id, true);
     constexpr int kChunk = 500;
-    for (qsizetype i = 0; i < noted.size(); i += kChunk) {
+    for (qsizetype i = 0; i < matched.size(); i += kChunk) {
         QSqlQuery clear(m_db);
-        clear.prepare("DELETE FROM arrived_articles WHERE article_id IN (" + articleIds(noted.mid(i, kChunk)) + ')');
+        clear.prepare("DELETE FROM rule_matches WHERE article_id IN (" + articleIds(matched.mid(i, kChunk)) + ')');
         if (!exec(clear, "runArrivalRules/clear")) return fail();
     }
     if (!endBulk()) return std::nullopt;
@@ -3305,6 +3323,18 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
         q.finish();
         if (rule.enabled && rule.kind == FilterRule::Kind::Act)
             if (auto slow = scanFilterRule(rule, 0).error; !slow.isEmpty()) return slow;
+        if (id) {
+            // What waits for an edited rule matched the old one, unless only its actions changed.
+            const auto rules = loadFilterRules();
+            if (!rules) return busy();
+            for (auto old : *rules) {
+                old.markRead = rule.markRead; old.star = rule.star; old.enabled = rule.enabled;
+                if (old.id != id || old == rule) continue;
+                q.prepare("DELETE FROM rule_matches WHERE rule_id = ?");
+                q.addBindValue(id);
+                if (!exec(q, "saveFilterRule/matches")) return busy();
+            }
+        }
         const std::pair<const char*, QVariant> values[] = {
             {"pattern", notNullText(rule.pattern)}, {"is_regex", int(rule.regex)}, {"match_title", int(rule.title)},
             {"match_summary", int(rule.summary)}, {"match_author", int(rule.author)}, {"match_text", int(rule.text)},

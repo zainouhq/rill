@@ -15,21 +15,25 @@ out of a folder that a rule is limited to. A starred article stays visible whate
 
 ## Acting on new articles
 
-Each matching rule acts once, on articles that arrive after the rule was made:
+Each rule acts once, on articles that arrive after the rule was made:
 
-1. Storing a new article also notes it in `arrived_articles`, in the same transaction.
+1. Storing a new article also stores which rules that act match it, in `rule_matches`, in the same
+   transaction. Moving the feed or a change by the publisher does not alter that later.
 2. FreshRSS and Miniflux send read and starred state separately, after the articles. It is applied.
-3. The rules run on the noted articles and the notes are cleared, in the transaction of step 2. On a
-   server account the changes join the queue of edits, like those made by hand.
+3. The matched articles are marked and starred and their matches cleared, in the transaction of step 2.
+   On a server account the changes join the queue of edits, like those made by hand.
 
-If the state cannot be fetched or Rill quits in between, the notes stay for the next refresh.
+If the state cannot be fetched or Rill quits in between, the matches stay for the next refresh. Until
+then, a rule that is removed, switched off or given another pattern, field or limit no longer acts on
+them.
 
 These are not new, so no rule acts on them:
 
 - the first articles of a feed, including one from an OPML import or at another publisher's address,
   and everything in the first sync of an account (`feeds.backlog_revision` records when that is over)
-- articles that were deleted as old and come back (`pruned_articles`). Miniflux, for instance, lists recent
-  entries again every day. For server accounts these small records stay until the feed is removed.
+- articles that were deleted as old and come back. Miniflux, for instance, lists recent entries again
+  every day. `pruned_articles` remembers them until the feed is removed; `gone` marks those that the
+  feed itself has dropped, which may be stored again.
 
 ## Text and time limits
 
@@ -37,16 +41,17 @@ A rule sees the text the feed sent, without markup: `articles.body_text`. A page
 View does not change it. Only the first 10,000 characters count, and the first 2,000 of any other field.
 
 A rule may take 0.1 ms per article on average. Saving, switching on or previewing one that takes longer
-on this library is refused. A scan that is far over the limit stops before it has read 100 articles.
+on this library is refused, also when another rule already hides the same articles. A scan that is far
+over the limit stops before it has read 100 articles.
 
 Measured with `tst_store textRuleTimings` on a library of 10,000 articles, each with more than 10,000
 characters of text (Debug build, Ryzen 7 7800X3D, library already in memory):
 
 | Rule | Preview (ms) | Save (ms) |
 |---|---:|---:|
-| Title and summary, one word | | 22 |
-| With the text, one word | 347 | 274 |
-| With the text, a regular expression with four alternatives | 434 | 367 |
+| Title and summary, one word | | 21 |
+| With the text, one word | 323 | 252 |
+| With the text, a regular expression with four alternatives | 425 | 343 |
 
 Ordinary patterns take 3 to 60 µs for 10,000 characters, inside the limit of 100 µs. At 20,000 characters
 a pattern such as `[\s\S]*needle` passes it. Patterns with several `.*` are over it already at 5,000 and

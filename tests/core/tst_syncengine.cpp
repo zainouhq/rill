@@ -1673,11 +1673,40 @@ private slots:
         e.arrive("5", "Rust new", "feed/3");
         e.refresh();
         QVERIFY(e.row("5").isRead && !e.row("4").isRead);
-        // The same address under a new stream returns everything with new ids.
+        // The same address under a new stream returns everything with new ids, though not at once.
         f.remoteId = "feed/30"; e.store.upsertFeed(f);
+        e.batch.remoteArticles.clear();
+        e.refresh();
         e.arrive("40", "Rust old", "feed/30");
         e.refresh();
         QVERIFY(e.row("40").id && !e.row("40").isRead);
+    }
+    void rulesSurviveFeedsThatSwapAddresses() {
+        RuleEnv e;
+        QVERIFY(e.rule("rust", false, true));
+        e.arrive("1", "Garden", "feed/1"); e.arrive("2", "Garden", "feed/2");
+        e.refresh();
+        auto listed = e.store.feeds(e.account);
+        std::swap(listed[0].url, listed[1].url);
+        e.engine.setRetentionDays(7);
+        e.engine.setSourceFactory([&](const AccountRecord&, QObject* parent) {
+            auto* source = new FakeSource(parent);
+            source->batch = e.batch; source->state = e.state;
+            source->subs.authoritative = true; source->subs.feeds = listed;
+            return source;
+        });
+        e.arrive("3", "Rust", "feed/1", kRuleNow - 20 * 86400);
+        e.refresh();
+        QVERIFY(e.row("3").isStarred);
+        // Later unstarred, read and deleted as old, and then listed again.
+        e.store.removeActions({e.store.pendingActions(e.account).first().id});
+        e.state.unreadRemoteIds.remove("3");
+        e.engine.setClock([] { return kRuleNow + 2 * 86400; });
+        e.refresh();
+        QVERIFY(!e.row("3").id);
+        e.state.unreadRemoteIds << "3";
+        e.refresh();
+        QVERIFY(e.row("3").id && !e.row("3").isStarred);
     }
     void rulesLeaveAReturningArticleAlone_data() { rulesActAfterTheServerState_data(); }
     void rulesLeaveAReturningArticleAlone() {
