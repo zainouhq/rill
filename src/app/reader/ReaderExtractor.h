@@ -13,7 +13,7 @@ namespace rill {
 struct ExtractResult {
     bool ok = false;
     QString title, byline, contentHtml, error;      // a page that only lacks a text still gives its title
-    bool unreachable = false;                       // nothing answered: the website is gone, or this computer is offline
+    bool answered = false;                          // by a website, if only with an error; else it is gone or this computer offline
 };
 
 // The text of a YouTube video's page, from plain text. The mark tells it from what earlier versions kept of such
@@ -52,7 +52,7 @@ private:
     void pump();
     void start(const JobPtr& job);
     void parse(const JobPtr& job);
-    void finish(JobPtr job, const ExtractResult& result);
+    void finish(JobPtr job, ExtractResult result);
     void release(Job& job);
     void failLater(std::function<void(ExtractResult)> done, const QString& error);
 

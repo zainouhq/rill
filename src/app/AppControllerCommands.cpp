@@ -110,20 +110,20 @@ void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened
     if (!m_extractor || !isWebUrl(QUrl(page.url))) return done({false, QStringLiteral("reader unavailable")});
     auto extracted = [self = QPointer(this), page, opened, done = std::move(done)](ExtractResult r) {
         if (!self) return;
-        if (!r.ok) return done({false, r.error, r.unreachable});
+        if (!r.ok) return done({false, r.error, r.answered});
         auto save = [self, page, opened, done, r = std::move(r)] {
             if (!self) return;
             const auto article = self->m_store.article(page.id);
             if (!article || !article->readerHtml.isEmpty()) {       // deleted, or it has its text by now
                 if (article && opened) self->cacheSavedPage(page.id);
-                return done({true, {}});
+                return done({true, {}, true});
             }
             const auto images = opened ? self->savedPageImages(page.id) : QSet<QString>();
             // The link keeps its title. Only an article that came without one takes the website's.
-            self->m_store.setReadLaterContent(page.id, page.byRule && page.title == page.url ? r.title : QString(), r.byline, r.contentHtml);
+            self->m_store.setReadLaterContent(page.id, page.byRule && article->title == page.url ? r.title : QString(), r.byline, r.contentHtml);
             // The addresses of its images are the website's choice, so they wait until the page is opened.
             if (opened) self->savedPageChanged(page.id, images);
-            done({self->hasReaderHtml(page.id), QStringLiteral("could not write the library")});
+            done({self->hasReaderHtml(page.id), QStringLiteral("could not write the library"), true});
         };
         if (self->m_store.publishingImport()) self->m_importEdits.append(std::move(save));
         else save();

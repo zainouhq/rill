@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QPointer>
 #include <QSaveFile>
+#include <QUrl>
 #include <algorithm>
 
 using rill::Store;
@@ -44,10 +45,11 @@ ArrivedPages::~ArrivedPages() {
     if (m_running) setAttempt(*m_running, m_before);
 }
 
-// A link that was deleted and saved again keeps its uid. Its attempts start anew.
+// A link that was deleted and saved again may keep its uid. Its attempts start anew. Versions without rules
+// that save did not write the article's id.
 std::optional<ArrivedPages::Attempt> ArrivedPages::attempt(const Store::ArrivedPage& page) const {
     const auto entry = m_notes.value(kAttempts).value(page.uid).toArray();
-    if (entry.size() < 2 || (entry.size() > 2 && entry.at(2).toInteger() != page.id)) return std::nullopt;
+    if (entry.size() < 2 || (entry.size() > 2 ? entry.at(2).toInteger() != page.id : page.byRule)) return std::nullopt;
     return Attempt{entry.at(0).toInt(), entry.at(1).toInteger()};
 }
 
@@ -67,7 +69,7 @@ void ArrivedPages::setOnline(bool online) {
     m_online = online;
     if (!online) return;
     m_silent = 0;
-    m_unsure.clear();
+    m_again = !m_quiet.isEmpty();
     if (m_started) lookIn(0);
 }
 
@@ -87,15 +89,16 @@ void ArrivedPages::look() {
         if (m_opened.contains(candidate.uid) || (!candidate.byRule && !m_others)) return false;
         const auto before = attempt(candidate);
         if (before && before->count > m_timing.retryS.size()) return false;
-        const bool unsure = m_unsure.contains(candidate.uid);
-        if (!unsure && (!before || before->next <= now)) return true;
-        if (!unsure) wait = std::min(wait, (before->next - now) * 1000);
+        const bool due = !before || before->next <= now;
+        if (due && !m_quiet.contains(QUrl(candidate.url).host())) return true;
+        if (!due) wait = std::min(wait, (before->next - now) * 1000);
         later = true;
         return false;
     };
     if (!m_store.readLaterArrivedPage(page, eligible)) return;
     if (!page) {
-        m_unsure.clear();                               // all had their turn
+        m_quiet.clear();                                // all had their turn
+        if (std::exchange(m_again, false)) return look();
         if (later) m_next.start(int(wait));
         return;
     }
@@ -109,14 +112,13 @@ void ArrivedPages::look() {
 void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) {
     m_running.reset();
     if (outcome.ok) setAttempt(page, std::nullopt);
-    else if (outcome.unreachable && !m_online) {
-        setAttempt(page, m_before);
-        m_unsure.insert(page.uid);
-    }
-    m_online = !outcome.unreachable;
+    else if (!outcome.answered && !m_online) setAttempt(page, m_before);
+    m_online = outcome.answered;
     m_silent = m_online ? 0 : m_silent + 1;
-    if (m_online) m_unsure.clear();
-    m_next.start(m_silent && m_silent % 3 == 0 ? m_timing.restMs : m_timing.pauseMs);
+    if (!m_online) m_quiet.insert(QUrl(page.url).host());
+    const bool rest = m_silent && m_silent % 3 == 0;
+    if (m_online || rest) m_again = !m_quiet.isEmpty();
+    m_next.start(rest ? m_timing.restMs : m_timing.pauseMs);
     // Someone who opened it meanwhile waits for the request made for them.
     if (!m_opened.contains(page.uid)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
 }
@@ -130,6 +132,7 @@ bool ArrivedPages::fetchNow(qint64 articleId) {
         if (!self) return;
         self->m_opened.remove(page.uid);
         if (outcome.ok) self->setAttempt(page, std::nullopt);
+        self->lookIn(self->m_timing.restMs);            // it may have been left out while it was open
         emit self->finished(page.id, outcome.ok ? QString() : outcome.error);
     });
     return true;

@@ -517,7 +517,9 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
     // A delayed failure must not park a newly authenticated account or
     // overwrite its checkpoint. Reserve the writer before testing freshness.
     QString report = error;
-    if (error.startsWith("auth:")) m_answered = true;       // a server refused
+    // Other failures of a server account come from an answer (see Source.h).
+    if (account.kind != "local" && !error.startsWith("keyring:") && (!error.startsWith("network:") || error.startsWith("network: http ")))
+        m_answered = true;
     if (error.isEmpty()) {
         if (m_store.account(account.id) && !m_store.setAccountSyncResult(account.id, syncedAt, {}))
             report = QStringLiteral("Cannot save sync checkpoint");

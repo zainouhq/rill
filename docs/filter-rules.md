@@ -34,7 +34,8 @@ says that its page is still to be fetched. `ArrivedPages` does that, as for link
 a time, only from public addresses, with each attempt written down first. A website
 that does not answer may be gone, or the computer is offline. So such an attempt counts only when something
 has answered since the last one: a refresh, a sync or another page. After three pages in a row without an
-answer it rests for an hour, or until a refresh or sync goes through. Links from another computer wait for a
+answer it rests for an hour, or until a refresh or sync goes through. A website that did not answer is asked again
+only after the others had their turn. Links from another computer wait for a
 sync that works. Rules never change a link that is already saved.
 
 These are not new, so no rule acts on them:

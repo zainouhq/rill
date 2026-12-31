@@ -153,7 +153,7 @@ private slots:
         QVERIFY(result);
         QVERIFY(!result->ok);
         QCOMPARE(result->error, "HTTP 404");
-        QVERIFY(!result->unreachable);
+        QVERIFY(result->answered);
     }
     void publicAddresses_data() {
         QTest::addColumn<QString>("address");
@@ -217,7 +217,7 @@ private slots:
         auto result = get(local + "/post");
         QVERIFY(!result.ok);
         QCOMPARE(result.error, QStringLiteral("the address is in a local network"));
-        QVERIFY(!result.unreachable);
+        QVERIFY(!result.answered);
         QCOMPARE(paths(), QStringList());
         QVERIFY(!get(site + "/inside").ok);
         QCOMPARE(paths(), QStringList("/inside"));
@@ -228,7 +228,7 @@ private slots:
         ex.answer.clear();                              // no such name, or no network
         result = get(site + "/post");
         QCOMPARE(result.error, QStringLiteral("the address was not found"));
-        QVERIFY(result.unreachable);
+        QVERIFY(!result.answered);
         QCOMPARE(paths(), QStringList());
         // Someone who asks for the page gets it, and does not share the refusal.
         std::optional<ExtractResult> refused, asked;
@@ -440,7 +440,7 @@ private slots:
         ReaderExtractor ex(&nam);
         ex.setDeadline(1500);
         const auto result = run(ex, QUrl(trickle.baseUrl() + "/slow"), 10000);
-        QVERIFY(result && !result->unreachable);
+        QVERIFY(result && result->answered);
         QCOMPARE(result->error, QStringLiteral("timed out"));
         QTRY_COMPARE_WITH_TIMEOUT(trickle.closed, 1, 5000);
     }
@@ -493,12 +493,13 @@ private slots:
         ex.setDeadline(1000);
         result = run(ex, QUrl(dead.baseUrl() + "/never"), 10000);
         QCOMPARE(result->error, QStringLiteral("timed out"));
-        QVERIFY(result->unreachable);
+        QVERIFY(!result->answered);
         QTcpServer closed;                                          // a port that nobody listens on
         QVERIFY(closed.listen(QHostAddress::LocalHost));
         const QUrl refused(QStringLiteral("http://127.0.0.1:%1/").arg(closed.serverPort()));
         closed.close();
-        QVERIFY(run(ex, refused, 10000).value_or(ExtractResult{}).unreachable);
+        result = run(ex, refused, 10000);
+        QVERIFY(result && !result->answered);
         settle();
         ex.setDeadline(1);                                          // expires while the page loads
         result.reset();

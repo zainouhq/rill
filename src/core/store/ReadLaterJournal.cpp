@@ -1169,10 +1169,11 @@ bool Store::readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::fun
     if (!loadReadLaterDevice(device)) return false;
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    // CROSS JOIN: from the few saved pages to their articles, never through every article.
+    // CROSS JOIN: from the saved pages to their articles, never through every article. IS NULL: without reading
+    // the texts that are here, unlike a comparison.
     q.prepare(QStringLiteral("SELECT a.id, s.uid, a.url, a.title, s.text_wanted, r.url, r.record FROM saved_items s "
                              "CROSS JOIN articles a ON a.id = s.article_id LEFT JOIN readlater_sync_records r ON r.url = a.guid "
-                             "WHERE COALESCE(a.reader_html, '') = '' AND (s.text_wanted OR r.url IS NOT NULL)%1 "
+                             "WHERE a.reader_html IS NULL AND (s.text_wanted OR r.url IS NOT NULL)%1 "
                              "ORDER BY a.published_at DESC, a.id DESC")
                   .arg(articleId ? QStringLiteral(" AND a.id = ?") : QString()));
     if (articleId) q.addBindValue(*articleId);

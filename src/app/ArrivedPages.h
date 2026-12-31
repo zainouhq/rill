@@ -26,7 +26,8 @@ private:
 // crashes the app, is tried again hours and days later and then left as a link.
 //
 // A website that does not answer may be gone, or this computer is offline. The attempt counts only when
-// something else has answered since the last such failure.
+// something else has answered since the last such failure. That website is asked again only after the
+// others had their turn, however many of the pages are its own.
 class ArrivedPages final : public QObject {
     Q_OBJECT
 public:
@@ -35,7 +36,7 @@ public:
         QList<qint64> retryS{3600, 86'400, 7 * 86'400}; // after each failed attempt; then never again
         int restMs = 3600'000;                          // after three pages in a row without an answer
     };
-    struct Outcome { bool ok = false; QString error; bool unreachable = false; };
+    struct Outcome { bool ok = false; QString error; bool answered = false; };
     // opened: someone asked for this page, so its address may be any that a link here may have.
     using Fetch = std::function<void(const rill::Store::ArrivedPage& page, bool opened, std::function<void(const Outcome&)> done)>;
 
@@ -43,7 +44,7 @@ public:
     ~ArrivedPages() override;                           // a page under way does not count as tried
 
     void start();                                       // pages are fetched by themselves from now on
-    // What a sync or a refresh found out about the connection. With one, waiting pages get their turn.
+    // What a sync or a refresh found out about the connection. With one, a rest ends.
     void setOnline(bool online);
     // Whether to fetch the pages of other devices as well: only while sync works.
     void setOthers(bool others) { m_others = others; }
@@ -73,7 +74,8 @@ private:
     bool m_started = false, m_others = false;
     bool m_online = false;                              // something answered, and no page has failed to since
     int m_silent = 0;                                   // pages in a row without an answer
-    QSet<QString> m_unsure;                             // uids that had their turn while offline or gone, uncounted
+    QSet<QString> m_quiet;                              // websites that did not answer, until all others had their turn
+    bool m_again = false;                               // then ask them at once: there was an answer or a rest since
     std::optional<rill::Store::ArrivedPage> m_running;  // the page fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt
     QSet<QString> m_opened;                             // uids fetched because they were opened

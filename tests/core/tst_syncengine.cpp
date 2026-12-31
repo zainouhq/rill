@@ -1650,8 +1650,12 @@ private slots:
         QCOMPARE(online(), QVariant(true));                                // the server answered
         serverError = "network: request failed";
         QCOMPARE(online(), QVariant(false));
-        serverError = "auth: http 401";
-        QCOMPARE(online(), QVariant(true));
+        for (const char* refusal : {"auth: http 401", "http 404: request rejected", "network: http 503"}) {
+            serverError = refusal;
+            QCOMPARE(online(), QVariant(true));
+        }
+        serverError = "keyring: locked";                                   // nothing was asked
+        QCOMPARE(online(), QVariant(false));
     }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;

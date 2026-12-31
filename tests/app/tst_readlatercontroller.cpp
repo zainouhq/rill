@@ -24,6 +24,7 @@ const QString kOne = QStringLiteral("https://example.org/one");
 const QString kTwo = QStringLiteral("https://example.org/two");
 
 QString page(int n) { return QStringLiteral("https://example.org/page%1").arg(n); }
+QString site(int n) { return QStringLiteral("https://site%1.example/page").arg(n); }
 
 struct CountingKeyring : FakeKeyring {
     std::atomic_int reads = 0;
@@ -48,16 +49,16 @@ public:
     void succeed(const QString& title = QStringLiteral("The website's title")) {
         auto request = held.takeFirst();
         ExtractResult r;
-        r.ok = true;
+        r.ok = r.answered = true;
         r.title = title;
         r.contentHtml = "<p>TEXT-OF " + request.url + "</p>" + more;
         request.done(r);
     }
-    void fail(bool unreachable = false) {
+    void fail(bool answered = true) {
         auto request = held.takeFirst();
         ExtractResult r;
-        r.error = unreachable ? QStringLiteral("timed out") : QStringLiteral("HTTP 404");
-        r.unreachable = unreachable;
+        r.error = answered ? QStringLiteral("HTTP 404") : QStringLiteral("timed out");
+        r.answered = answered;
         request.done(r);
     }
 };
@@ -175,7 +176,7 @@ struct Device {
         while (QTest::qWaitFor([&] { return !extractor.held.isEmpty(); }, 150)) {
             urls << extractor.held.first().url;
             const auto what = answer(urls.last());
-            if (what == u"ok") extractor.succeed(); else extractor.fail(what.isEmpty());
+            if (what == u"ok") extractor.succeed(); else extractor.fail(!what.isEmpty());
         }
         return urls;
     }
@@ -776,7 +777,7 @@ private slots:
         const auto tick = [&] { a.later().pages()->setClock([&clock] { return clock; }); };
         const auto silence = [](const QString&) { return QString(); };
         QVERIFY(a.open() && a.followFeed());
-        for (int i = 1; i <= 5; ++i) a.publish(page(i), "T");
+        for (int i = 1; i <= 5; ++i) a.publish(site(i), "T");
         QVERIFY(a.refresh());
         a.quit();                                                             // right after the refresh
         QCOMPARE(a.peer.store.articles({ViewKind::ReadLater}).size(), 5);
@@ -787,17 +788,17 @@ private slots:
         QCOMPARE(a.serve(silence).size(), 3);
         QVERIFY(a.refresh());
         QVERIFY(a.serve(silence).isEmpty());
-        for (int i = 1; i <= 5; ++i) QCOMPARE(a.attempts(page(i)), 0);
+        for (int i = 1; i <= 5; ++i) QCOMPARE(a.attempts(site(i)), 0);
         a.online = true;
         QVERIFY(a.refresh());
-        QCOMPARE(a.serve([](const QString& url) { return url == page(2) ? "404" : url == page(4) ? "" : "ok"; }).size(), 5);
-        QCOMPARE(a.attempts(page(2)), 1);                                     // the others got their turn
-        QVERIFY(a.text(page(2)).isEmpty() && a.text(page(4)).isEmpty() && a.peer.article(page(2)));
-        for (const int i : {1, 3, 5}) QVERIFY(!a.text(page(i)).isEmpty());
+        QCOMPARE(a.serve([](const QString& url) { return url == site(2) ? "404" : url == site(4) ? "" : "ok"; }).size(), 5);
+        QCOMPARE(a.attempts(site(2)), 1);                                     // the others got their turn
+        QVERIFY(a.text(site(2)).isEmpty() && a.text(site(4)).isEmpty() && a.peer.article(site(2)));
+        for (const int i : {1, 3, 5}) QVERIFY(!a.text(site(i)).isEmpty());
         clock += a.options.pages.retryS.first();
         QVERIFY(a.refresh());
         a.serve([](const QString&) { return "ok"; });
-        QVERIFY(!a.text(page(2)).isEmpty() && !a.text(page(4)).isEmpty());
+        QVERIFY(!a.text(site(2)).isEmpty() && !a.text(site(4)).isEmpty());
     }
 
     // A dead website comes first, and neither a refresh nor a sync tells anything.
@@ -806,7 +807,7 @@ private slots:
         a.options.pages.restMs = 300;
         qint64 clock = 1'000'000;
         QVERIFY(a.open() && a.followFeed());
-        for (int i = 1; i <= 4; ++i) a.publish(page(i), "T");
+        for (int i = 1; i <= 4; ++i) a.publish(site(i), "T");
         QVERIFY(a.refresh());
         a.quit();
         QVERIFY(a.launch());
@@ -817,12 +818,14 @@ private slots:
             return silent.contains(url) ? "" : "ok";
         };
         a.serve(answer);
-        for (int i = 1; i <= 4; ++i) QCOMPARE(a.text(page(i)).isEmpty(), silent.contains(page(i)));
-        // The others answered, so it is the website, and the attempt counts. The next one comes without a refresh.
-        for (const auto& url : silent) QCOMPARE(a.attempts(url), 1);
+        for (int i = 1; i <= 4; ++i) QCOMPARE(a.text(site(i)).isEmpty(), silent.contains(site(i)));
+        // The others answered, so both were asked once more. That counts for the first of them, and tells nothing
+        // about the second. The next attempt comes without a refresh.
+        QCOMPARE(a.attempts(silent.at(0)), 1);
+        QCOMPARE(a.attempts(silent.at(1)), 0);
         clock += a.options.pages.retryS.first();
         QVERIFY(QTest::qWaitFor([&] { return !a.extractor.held.isEmpty(); }, 5000));
-        a.extractor.fail(true);
+        a.extractor.fail(false);
         for (int i = 0; i < 20; ++i) {
             clock += 8 * 86'400;
             QVERIFY(a.refresh());
@@ -847,14 +850,95 @@ private slots:
     void aConnectionLostOnTheWayCostsOneAttempt() {
         Device a;
         QVERIFY(a.open() && a.followFeed());
-        for (int i = 1; i <= 6; ++i) a.publish(page(i), "T");
+        for (int i = 1; i <= 6; ++i) a.publish(site(i), "T");
         QVERIFY(a.refresh());
         QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
         a.extractor.succeed();
         QCOMPARE(a.serve([](const QString&) { return ""; }).size(), 3);
         int counted = 0;
-        for (int i = 1; i <= 6; ++i) counted += a.attempts(page(i));
+        for (int i = 1; i <= 6; ++i) counted += a.attempts(site(i));
         QCOMPARE(counted, 1);
+    }
+
+    // A dead website with many links, all newer than a page of another one.
+    void manyLinksOfADeadWebsiteHoldUpNoOther() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);        // it waits here while the others arrive
+        for (int i = 1; i <= 12; ++i) a.publish(QStringLiteral("https://dead.example/%1").arg(i), "T");
+        a.publish(kTwo, "Two");
+        QVERIFY(a.refresh());
+        const auto answer = [](const QString& url) { return url.contains("dead") ? "" : "ok"; };
+        const auto asked = a.serve(answer);
+        QVERIFY(!a.text(kOne).isEmpty() && !a.text(kTwo).isEmpty());
+        QVERIFY2(asked.size() <= 5, qPrintable(asked.join(' ')));
+        // Each refresh that goes through is one more attempt for the next of them.
+        QVERIFY(a.refresh());
+        QCOMPARE(a.serve(answer).size(), 1);
+    }
+
+    // As few as three, they are asked again after one rest, not two.
+    void aRestIsOneRest() {
+        Device a;
+        a.options.pages.restMs = 1500;
+        QVERIFY(a.open() && a.followFeed());
+        for (int i = 1; i <= 3; ++i) a.publish(site(i), "T");
+        QVERIFY(a.refresh());
+        QVERIFY(a.launchAgain());
+        QCOMPARE(a.serve([](const QString&) { return ""; }).size(), 3);
+        QElapsedTimer rest;
+        rest.start();
+        QVERIFY(QTest::qWaitFor([&] { return !a.extractor.held.isEmpty(); }, 10'000));
+        QVERIFY2(rest.elapsed() < 2500, qPrintable(QString::number(rest.elapsed())));
+    }
+
+    // Links into the local network are refused without asking anyone, which says nothing about the connection.
+    void aRefusedAddressIsNoConnection() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(site(1), "T");
+        QVERIFY(a.refresh());
+        QVERIFY(a.launchAgain());
+        for (int i = 2; i <= 6; ++i) a.publish(i % 2 ? site(i) : QStringLiteral("http://192.168.1.%1/x").arg(i), "T");
+        a.serve([](const QString&) { return ""; });
+        QCOMPARE(a.attempts(site(1)), 0);
+    }
+
+    // Opening a page takes nothing from its later attempts.
+    void aPageThatWasOpenedIsStillTriedAgain() {
+        Device a;
+        a.options.pages.retryS = {1, 1};
+        a.options.pages.restMs = 200;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        QVERIFY(a.later().fetchPage(a.peer.article(kOne)));
+        a.extractor.fail();                                                   // the background request
+        QTest::qWait(50);
+        a.extractor.fail();                                                   // and the person's
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 10'000);
+        a.extractor.succeed();
+        QVERIFY(!a.text(kOne).isEmpty());
+    }
+
+    // The title another device gives the link while its page is on the way stays.
+    void aTitleThatArrivesMeanwhileStays() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && a.followFeed());
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        a.publish(kOne, "(untitled)");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        QVERIFY(b.peer.save(kOne, "Given by hand") && b.sync() && a.sync());
+        QCOMPARE(a.peer.store.article(a.peer.article(kOne))->title, QStringLiteral("Given by hand"));
+        a.extractor.succeed();
+        QVERIFY(!a.text(kOne).isEmpty());
+        QCOMPARE(a.peer.store.article(a.peer.article(kOne))->title, QStringLiteral("Given by hand"));
     }
 
     // A retry comes when it is due, although nothing else happens.
