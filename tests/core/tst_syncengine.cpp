@@ -1640,7 +1640,9 @@ private slots:
         QCOMPARE(online(), QVariant(0));                                   // no feed was asked
         errors = {"timeout", "timeout"};
         QCOMPARE(online(), QVariant(false));
-        errors << "";
+        errors << "HTTP 404";                                              // a website that says no is there
+        QCOMPARE(online(), QVariant(true));
+        errors.last() = "";
         QCOMPARE(online(), QVariant(true));
         a.kind = "freshrss"; a.name = "R";
         AccountFixture::insert(store, a);
@@ -1648,6 +1650,8 @@ private slots:
         QCOMPARE(online(), QVariant(true));                                // the server answered
         serverError = "network: request failed";
         QCOMPARE(online(), QVariant(false));
+        serverError = "auth: http 401";
+        QCOMPARE(online(), QVariant(true));
     }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;

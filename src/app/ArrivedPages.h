@@ -24,25 +24,29 @@ private:
 // nor holds up a page the person opens. Which pages wait is read from the library each time, so
 // quitting loses nothing. An attempt is written down before it starts: a page that fails, or that
 // crashes the app, is tried again hours and days later and then left as a link.
+//
+// A website that does not answer may be gone, or this computer is offline. The attempt counts only when
+// something else has answered since the last such failure.
 class ArrivedPages final : public QObject {
     Q_OBJECT
 public:
     struct Timing {
         int pauseMs = 1000;                             // between two pages
         QList<qint64> retryS{3600, 86'400, 7 * 86'400}; // after each failed attempt; then never again
+        int restMs = 3600'000;                          // after three pages in a row without an answer
     };
-    struct Outcome { bool ok = false; QString error; };
+    struct Outcome { bool ok = false; QString error; bool unreachable = false; };
     // opened: someone asked for this page, so its address may be any that a link here may have.
     using Fetch = std::function<void(const rill::Store::ArrivedPage& page, bool opened, std::function<void(const Outcome&)> done)>;
 
     ArrivedPages(rill::Store& store, LocalNotes& notes, Fetch fetch, const Timing& timing, QObject* parent = nullptr);
     ~ArrivedPages() override;                           // a page under way does not count as tried
 
-    // Whether pages are fetched by themselves: not while this computer is offline, which would use up their
-    // attempts. Turning it on starts a look.
-    void setActive(bool active);
-    // For when nothing else will tell whether there is a connection: goes on for as long as pages arrive.
-    void tryConnection();
+    void start();                                       // pages are fetched by themselves from now on
+    // What a sync or a refresh found out about the connection. With one, waiting pages get their turn.
+    void setOnline(bool online);
+    // Whether to fetch the pages of other devices as well: only while sync works.
+    void setOthers(bool others) { m_others = others; }
     // A page someone opened is fetched at once, whatever happened before. False when it has its text, was
     // saved here or is not a saved page; otherwise finished() follows.
     bool fetchNow(qint64 articleId);
@@ -54,8 +58,9 @@ signals:
 
 private:
     struct Attempt { int count = 0; qint64 next = 0; };
-    std::optional<Attempt> attempt(const QString& uid) const;
-    void setAttempt(const QString& uid, const std::optional<Attempt>& value);
+    std::optional<Attempt> attempt(const rill::Store::ArrivedPage& page) const;
+    void setAttempt(const rill::Store::ArrivedPage& page, const std::optional<Attempt>& value);
+    void lookIn(int ms);
     void look();
     void over(const rill::Store::ArrivedPage& page, const Outcome& outcome);
 
@@ -65,9 +70,11 @@ private:
     Timing m_timing;
     std::function<qint64()> m_clock;
     QTimer m_next;
-    bool m_active = false;
-    bool m_untested = false;                            // active, but the first failure ends it
-    std::optional<QString> m_running;                   // the uid fetched by itself
+    bool m_started = false, m_others = false;
+    bool m_online = false;                              // something answered, and no page has failed to since
+    int m_silent = 0;                                   // pages in a row without an answer
+    QSet<QString> m_unsure;                             // uids that had their turn while offline or gone, uncounted
+    std::optional<rill::Store::ArrivedPage> m_running;  // the page fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt
     QSet<QString> m_opened;                             // uids fetched because they were opened
 };

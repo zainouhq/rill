@@ -3764,7 +3764,7 @@ private slots:
         const auto path = dir.filePath("rules.db");
         const auto wanted = [](const Store& s, std::optional<qint64> id = {}) {
             std::optional<Store::ArrivedPage> page;
-            const bool read = s.readLaterArrivedPage(page, [](const QString&) { return true; }, id);
+            const bool read = s.readLaterArrivedPage(page, [](const auto&) { return true; }, id);
             return read && page ? page->url : QString();
         };
         const auto saved = [](const Store& s) {
@@ -3866,7 +3866,7 @@ private slots:
         QCOMPARE(s.schemaVersion(), schema::kVersion);
         QCOMPARE(s.filterRules(), QList<FilterRule>{star});
         std::optional<Store::ArrivedPage> page;                            // what was saved by hand stays as it was
-        QVERIFY(s.readLaterArrivedPage(page, [](const QString&) { return true; }) && !page);
+        QVERIFY(s.readLaterArrivedPage(page, [](const auto&) { return true; }) && !page);
     }
     void rulesDecideWhenAnArticleArrives() {
         Store s; QVERIFY(s.open(":memory:"));

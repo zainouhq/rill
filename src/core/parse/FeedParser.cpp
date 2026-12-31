@@ -367,7 +367,7 @@ void finalizeItems(ParsedFeed& feed, const QUrl& baseUrl, QHash<QString, int> ke
     for (auto& it : feed.items) {
         it.url = webLink(it.url);
         it.summary = HtmlText::summary(it.contentHtml);
-        if (it.title.isEmpty()) it.title = it.summary.isEmpty() ? QStringLiteral("(untitled)") : leftNoSplit(it.summary, 80);
+        if (it.title.isEmpty()) it.title = it.summary.isEmpty() ? HtmlText::kUntitled : leftNoSplit(it.summary, 80);
         it.guid = FeedParser::dedupeKey(it.guid, it.url, it.title, it.publishedAt);
         ++keyUses[it.guid];
         // Only now: the key and title find the stored article, so media must not change them.

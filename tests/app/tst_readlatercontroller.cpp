@@ -53,10 +53,11 @@ public:
         r.contentHtml = "<p>TEXT-OF " + request.url + "</p>" + more;
         request.done(r);
     }
-    void fail() {
+    void fail(bool unreachable = false) {
         auto request = held.takeFirst();
         ExtractResult r;
-        r.error = QStringLiteral("HTTP 404");
+        r.error = unreachable ? QStringLiteral("timed out") : QStringLiteral("HTTP 404");
+        r.unreachable = unreachable;
         request.done(r);
     }
 };
@@ -136,6 +137,7 @@ struct Device {
         later().start(options);
         return true;
     }
+    bool launchAgain() { quit(); return launch(); }
     void quit() { app.reset(); theme.reset(); settings.reset(); engine.reset(); }
     ReadLaterController& later() const { return *app->readLater(); }
     QVariant status(const char* key) const { return later().status().value(key); }
@@ -160,6 +162,22 @@ struct Device {
         if (!QTest::qWaitFor([&] { return state() != "syncing"; }, 30'000)) return false;
         later().syncNow();
         return QTest::qWaitFor([&] { return state() != "syncing"; }, 30'000);
+    }
+    // The attempts written down for a page, and the pages asked for since the last call.
+    int attempts(const QString& url) const {
+        QFile f(options.notesFile);
+        const auto all = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object().value("attempts").toObject() : QJsonObject{};
+        return all.value(peer.store.savedItemUid(peer.article(url)).value_or(QString())).toArray().at(0).toInt();
+    }
+    // Answers every page that is asked for: "ok", "404" or "" for silence.
+    QStringList serve(const std::function<QString(const QString& url)>& answer) {
+        QStringList urls;
+        while (QTest::qWaitFor([&] { return !extractor.held.isEmpty(); }, 150)) {
+            urls << extractor.held.first().url;
+            const auto what = answer(urls.last());
+            if (what == u"ok") extractor.succeed(); else extractor.fail(what.isEmpty());
+        }
+        return urls;
     }
     QString text(const QString& url) const { return peer.store.article(peer.article(url)).value_or(ArticleRecord{}).readerHtml; }
 };
@@ -724,7 +742,7 @@ private slots:
         Device a;
         QVERIFY(a.open() && a.followFeed());
         for (int i = 1; i <= 4; ++i) a.publish(page(i), QStringLiteral("Title %1").arg(i));
-        a.publish(page(5), "");
+        a.publish(page(5), "(untitled)");                                     // what the parser calls it
         QVERIFY(a.refresh());
         QCOMPARE(a.peer.store.articles({ViewKind::ReadLater}).size(), 5);     // before any website is asked
         QVERIFY(a.extractor.asked.isEmpty());
@@ -756,58 +774,121 @@ private slots:
         Device a;
         qint64 clock = 1'000'000;
         const auto tick = [&] { a.later().pages()->setClock([&clock] { return clock; }); };
+        const auto silence = [](const QString&) { return QString(); };
         QVERIFY(a.open() && a.followFeed());
-        for (int i = 1; i <= 3; ++i) a.publish(page(i), "T");
+        for (int i = 1; i <= 5; ++i) a.publish(page(i), "T");
         QVERIFY(a.refresh());
         a.quit();                                                             // right after the refresh
-        QCOMPARE(a.peer.store.articles({ViewKind::ReadLater}).size(), 3);
+        QCOMPARE(a.peer.store.articles({ViewKind::ReadLater}).size(), 5);
+        a.online = false;
         QVERIFY(a.launch());
         tick();
-        a.online = false;
+        // Three pages are asked, and then none until something answers. Offline, no attempt counts.
+        QCOMPARE(a.serve(silence).size(), 3);
         QVERIFY(a.refresh());
-        QTest::qWait(50);
-        QVERIFY(a.extractor.asked.isEmpty());                                 // no attempt is wasted
+        QVERIFY(a.serve(silence).isEmpty());
+        for (int i = 1; i <= 5; ++i) QCOMPARE(a.attempts(page(i)), 0);
         a.online = true;
         QVERIFY(a.refresh());
-        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
-        const auto dead = a.extractor.held.first().url;
-        a.extractor.fail();
-        for (int i = 0; i < 2; ++i) {                                         // the others get their turn
-            QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
-            a.extractor.succeed();
-        }
-        QVERIFY(a.refresh());
-        QTest::qWait(50);
-        QCOMPARE(a.extractor.asked.size(), 3);
-        QVERIFY(a.peer.article(dead) && a.text(dead).isEmpty());              // still there as a link
+        QCOMPARE(a.serve([](const QString& url) { return url == page(2) ? "404" : url == page(4) ? "" : "ok"; }).size(), 5);
+        QCOMPARE(a.attempts(page(2)), 1);                                     // the others got their turn
+        QVERIFY(a.text(page(2)).isEmpty() && a.text(page(4)).isEmpty() && a.peer.article(page(2)));
+        for (const int i : {1, 3, 5}) QVERIFY(!a.text(page(i)).isEmpty());
         clock += a.options.pages.retryS.first();
         QVERIFY(a.refresh());
-        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
-        a.extractor.succeed();
-        QVERIFY(!a.text(dead).isEmpty());
+        a.serve([](const QString&) { return "ok"; });
+        QVERIFY(!a.text(page(2)).isEmpty() && !a.text(page(4)).isEmpty());
     }
 
-    // With automatic refresh off nothing else tells whether there is a connection.
-    void withoutRefreshesTheFirstPageTellsWhetherThereIsAConnection() {
+    // A dead website comes first, and neither a refresh nor a sync tells anything.
+    void aDeadWebsiteHoldsUpNoOtherAndIsGivenUp() {
+        Device a;
+        a.options.pages.restMs = 300;
+        qint64 clock = 1'000'000;
+        QVERIFY(a.open() && a.followFeed());
+        for (int i = 1; i <= 4; ++i) a.publish(page(i), "T");
+        QVERIFY(a.refresh());
+        a.quit();
+        QVERIFY(a.launch());
+        a.later().pages()->setClock([&clock] { return clock; });
+        QStringList silent;                                                   // the first two asked, whichever they are
+        const auto answer = [&](const QString& url) {
+            if (silent.size() < 2 && !silent.contains(url)) silent << url;
+            return silent.contains(url) ? "" : "ok";
+        };
+        a.serve(answer);
+        for (int i = 1; i <= 4; ++i) QCOMPARE(a.text(page(i)).isEmpty(), silent.contains(page(i)));
+        // The others answered, so it is the website, and the attempt counts. The next one comes without a refresh.
+        for (const auto& url : silent) QCOMPARE(a.attempts(url), 1);
+        clock += a.options.pages.retryS.first();
+        QVERIFY(QTest::qWaitFor([&] { return !a.extractor.held.isEmpty(); }, 5000));
+        a.extractor.fail(true);
+        for (int i = 0; i < 20; ++i) {
+            clock += 8 * 86'400;
+            QVERIFY(a.refresh());
+            a.serve(answer);
+        }
+        QCOMPARE(a.attempts(silent.at(0)), 4);
+        QCOMPARE(a.attempts(silent.at(1)), 4);
+        a.extractor.asked.clear();
+        QTest::qWait(700);
+        QVERIFY(a.extractor.asked.isEmpty());                                 // links from now on
+        // Deleted and saved again, it is a new page.
+        const auto id = a.peer.article(silent.at(0));
+        QVERIFY(a.peer.store.removeSavedItem(id));
+        ParsedItem again; again.guid = "again"; again.url = silent.at(0); again.title = "T"; again.publishedAt = QDateTime::currentDateTimeUtc();
+        a.news << again;
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        QCOMPARE(a.extractor.held.first().url, silent.at(0));
+    }
+
+    // One attempt is all that a lost connection may cost.
+    void aConnectionLostOnTheWayCostsOneAttempt() {
         Device a;
         QVERIFY(a.open() && a.followFeed());
-        for (int i = 1; i <= 3; ++i) a.publish(page(i), "T");
+        for (int i = 1; i <= 6; ++i) a.publish(page(i), "T");
         QVERIFY(a.refresh());
-        a.options.refreshes = false;
-        a.quit();
-        QVERIFY(a.launch());
-        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
-        a.extractor.fail();
-        QTest::qWait(50);
-        QCOMPARE(a.extractor.asked.size(), 1);                                // the others keep their attempts
-        a.quit();
-        QVERIFY(a.launch());
         QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
         a.extractor.succeed();
-        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
-        a.extractor.succeed();
-        QTest::qWait(50);
-        QCOMPARE(a.extractor.asked.size(), 3);                                // the failed one waits its hour
+        QCOMPARE(a.serve([](const QString&) { return ""; }).size(), 3);
+        int counted = 0;
+        for (int i = 1; i <= 6; ++i) counted += a.attempts(page(i));
+        QCOMPARE(counted, 1);
+    }
+
+    // A retry comes when it is due, although nothing else happens.
+    void aRetryNeedsNoRefresh() {
+        Device a;
+        a.options.pages.retryS = {1, 1};
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        for (int attempt = 1; attempt <= 3; ++attempt) {
+            QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 10'000);
+            if (attempt < 3) a.extractor.fail(); else a.extractor.succeed();
+        }
+        QVERIFY(!a.text(kOne).isEmpty());
+    }
+
+    // Pages that a rule saved do not depend on sync. Those of other devices end with it.
+    void withoutSyncNoPageOfAnotherDeviceIsFetched() {
+        FakeWebDav server;
+        Device a, b;
+        QVERIFY(a.open() && b.open() && b.followFeed());
+        for (int i = 1; i <= 3; ++i) { Device::wall += 1000; QVERIFY(a.peer.save(page(i), "T")); }
+        QCOMPARE(a.connectTo(server), QString());
+        QCOMPARE(b.connectTo(server), QString());
+        QTRY_COMPARE_WITH_TIMEOUT(b.extractor.held.size(), 1, 30'000);
+        QCOMPARE(b.later().disconnectLocation(), QString());
+        b.extractor.succeed();
+        b.publish(kOne, "One");
+        QVERIFY(b.refresh());
+        QCOMPARE(b.serve([](const QString&) { return "ok"; }), QStringList{kOne});
+        QVERIFY(b.launchAgain() && b.refresh());
+        QVERIFY(b.serve([](const QString&) { return "ok"; }).isEmpty());
+        QCOMPARE(b.connectTo(server), QString());
+        QCOMPARE(b.serve([](const QString&) { return "ok"; }), (QStringList{page(2), page(1)}));
     }
 
     void whatARuleSavedReachesTheOtherDevice() {

@@ -37,7 +37,6 @@ public:
         QString notesFile;                              // LocalNotes: attempts and seen notes
         rill::ReadLaterSync::Timing timing;
         ArrivedPages::Timing pages;
-        bool refreshes = true;                          // whether feeds are refreshed by themselves
     };
 
     ReadLaterController(rill::Store& store, AppController& app);
@@ -47,7 +46,7 @@ public:
     void start(const Options& options);
     rill::ReadLaterSync* sync() const { return m_sync.get(); }          // null before start()
     ArrivedPages* pages() const { return m_pages.get(); }
-    // What a refresh of the feeds found out. Pages that wait for their text are fetched while there is a connection.
+    // What a request for a feed found out about the connection.
     void setOnline(bool online);
 
     QVariantMap status() const { return m_status; }

@@ -2344,7 +2344,8 @@ bool Store::saveForRule(const ArticleRecord& article, int& saved) {
     if (!id) return false;
     QSqlQuery q(m_db);
     q.prepare("UPDATE articles SET title = COALESCE(?, title), author = ? WHERE id = ?");
-    q.addBindValue(nullIfEmpty(article.title)); q.addBindValue(nullIfEmpty(article.author)); q.addBindValue(id);
+    q.addBindValue(article.title == HtmlText::kUntitled ? QVariant() : nullIfEmpty(article.title));   // then its page gives it one
+    q.addBindValue(nullIfEmpty(article.author)); q.addBindValue(id);
     if (!exec(q, "saveForRule/title")) return false;
     q.prepare("UPDATE saved_items SET text_wanted = 1 WHERE article_id = ?");
     q.addBindValue(id);

@@ -28,11 +28,14 @@ If the state cannot be fetched or Rill quits in between, the matches stay for th
 then, a rule that is removed, switched off or given another pattern, field or limit no longer acts on
 them.
 
-Saving stores only the link, in the same transaction, with the article's title and author. `saved_items.text_wanted`
+Saving stores only the link, in the same transaction, with the article's title and author. An article without a
+title gets the one its page has. `saved_items.text_wanted`
 says that its page is still to be fetched. `ArrivedPages` does that, as for links from another computer: one at
-a time, only from public addresses, with each attempt written down first. It works while there is a
-connection, which the last refresh or sync shows. Where feeds are not refreshed by themselves and sync is off,
-the first page tried after the start shows it. Rules never change a link that is already saved.
+a time, only from public addresses, with each attempt written down first. A website
+that does not answer may be gone, or the computer is offline. So such an attempt counts only when something
+has answered since the last one: a refresh, a sync or another page. After three pages in a row without an
+answer it rests for an hour, or until a refresh or sync goes through. Links from another computer wait for a
+sync that works. Rules never change a link that is already saved.
 
 These are not new, so no rule acts on them:
 

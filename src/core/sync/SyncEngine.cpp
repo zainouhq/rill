@@ -425,7 +425,7 @@ void SyncEngine::runAccount(const Job& job) {
                 if (!batch.ok) { finishAccount(source, account, batch.error); return; }
                 // A server answered. For local feeds the batch says so of each website.
                 if (account.kind != "local") m_answered = true;
-                for (const auto& r : std::as_const(batch.value.results)) { m_asked = true; m_answered |= r.error.isEmpty(); }
+                for (const auto& r : std::as_const(batch.value.results)) { m_asked = true; m_answered |= r.error.isEmpty() || r.error.startsWith("HTTP "); }
                 if (!applyBatch(account, batch.value, source->capabilities().accountWideArticleIds)) {
                     finishAccount(source, account, "Cannot save articles");
                     return;
@@ -517,6 +517,7 @@ void SyncEngine::finishAccount(Source* source, AccountRecord account, const QStr
     // A delayed failure must not park a newly authenticated account or
     // overwrite its checkpoint. Reserve the writer before testing freshness.
     QString report = error;
+    if (error.startsWith("auth:")) m_answered = true;       // a server refused
     if (error.isEmpty()) {
         if (m_store.account(account.id) && !m_store.setAccountSyncResult(account.id, syncedAt, {}))
             report = QStringLiteral("Cannot save sync checkpoint");

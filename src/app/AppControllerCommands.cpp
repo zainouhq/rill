@@ -110,7 +110,7 @@ void AppController::fetchArrivedPage(const Store::ArrivedPage& page, bool opened
     if (!m_extractor || !isWebUrl(QUrl(page.url))) return done({false, QStringLiteral("reader unavailable")});
     auto extracted = [self = QPointer(this), page, opened, done = std::move(done)](ExtractResult r) {
         if (!self) return;
-        if (!r.ok) return done({false, r.error});
+        if (!r.ok) return done({false, r.error, r.unreachable});
         auto save = [self, page, opened, done, r = std::move(r)] {
             if (!self) return;
             const auto article = self->m_store.article(page.id);

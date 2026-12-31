@@ -1048,7 +1048,10 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
             ? m_store.saveValidatedFeed(*feed, candidate->validated->feed.items, QDateTime::currentSecsSinceEpoch(),
                                         move, candidate->validated->legacyRootHash)
             : m_store.editFeedDetails(*feed, move);
-        if (ok && candidate) emit feedAddressChanged(feed->accountId);
+        if (ok && candidate) {
+            m_readLater.setOnline(true);
+            emit feedAddressChanged(feed->accountId);
+        }
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };
     if (!changed) {

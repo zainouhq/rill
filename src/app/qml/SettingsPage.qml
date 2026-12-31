@@ -797,7 +797,7 @@ FocusScope {
                                 }
                             }
                         }
-                        SettingRow { id: addRuleRow; label: "Add a rule"; hint: "Hide articles that match a word, phrase or regular expression, or mark new ones as read or star them."
+                        SettingRow { id: addRuleRow; label: "Add a rule"; hint: "Hide articles that match a word, phrase or regular expression, or act on new ones: mark them as read, star them or save them to Read Later."
                             SettingAction { id: addRule; glyph: "Add rule"; label: "Add rule…"; onClicked: { forceActiveFocus(); page.focusRule = -1; page.editHideRule(null) } } }
                     }
                 }

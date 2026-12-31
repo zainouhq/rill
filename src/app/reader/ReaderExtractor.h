@@ -13,6 +13,7 @@ namespace rill {
 struct ExtractResult {
     bool ok = false;
     QString title, byline, contentHtml, error;      // a page that only lacks a text still gives its title
+    bool unreachable = false;                       // nothing answered: the website is gone, or this computer is offline
 };
 
 // The text of a YouTube video's page, from plain text. The mark tells it from what earlier versions kept of such

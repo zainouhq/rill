@@ -28,6 +28,7 @@ struct ReaderExtractor::Job {
     QWebEnginePage* page = nullptr;
     QTimer* deadline = nullptr;
     bool started = false, done = false, publicOnly = false;
+    bool answered = false;                  // by any website on the way
 };
 
 namespace {
@@ -66,9 +67,10 @@ QString stripUntrustedBlocks(const QString& html) {
     return out;
 }
 
-ExtractResult failure(const QString& error) {
+ExtractResult failure(const QString& error, bool unreachable = false) {
     ExtractResult r;
     r.error = error;
+    r.unreachable = unreachable;
     return r;
 }
 
@@ -175,7 +177,7 @@ void ReaderExtractor::extractPublic(const QUrl& url, std::function<void(ExtractR
 void ReaderExtractor::ifPublic(const JobPtr& job, const QUrl& url, std::function<void()> then) {
     findReach(url, [this, job, then = std::move(then)](Reach reach) {
         if (job->done) return;
-        if (reach == Reach::Unknown) return finish(job, failure(QStringLiteral("the address was not found")));
+        if (reach == Reach::Unknown) return finish(job, failure(QStringLiteral("the address was not found"), !job->answered));
         if (reach == Reach::Local) return finish(job, failure(QStringLiteral("the address is in a local network")));
         then();
     });
@@ -202,6 +204,7 @@ void ReaderExtractor::extractFromHtml(const QString& html, const QUrl& baseUrl, 
     auto job = std::make_shared<Job>();
     job->html = html;
     job->baseUrl = baseUrl;
+    job->answered = true;
     job->waiters << std::move(done);
     m_jobs << job;
     pump();
@@ -226,7 +229,7 @@ void ReaderExtractor::pump() {
 void ReaderExtractor::start(const JobPtr& job) {
     job->deadline = new QTimer(this);
     job->deadline->setSingleShot(true);
-    connect(job->deadline, &QTimer::timeout, this, [this, job] { finish(job, failure(QStringLiteral("timed out"))); });
+    connect(job->deadline, &QTimer::timeout, this, [this, job] { finish(job, failure(QStringLiteral("timed out"), !job->answered)); });
     job->deadline->start(m_deadlineMs);
     if (job->url.isEmpty()) return parse(job);
     if (job->publicOnly) ifPublic(job, job->url, [this, job] { fetch(job); });
@@ -245,6 +248,9 @@ void ReaderExtractor::fetch(const JobPtr& job) {
         req.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
     }
     job->reply = m_nam->get(req);
+    connect(job->reply, &QNetworkReply::metaDataChanged, this, [job] {
+        job->answered |= job->reply && job->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).isValid();
+    });
     if (job->publicOnly)
         // reply->url() already names the target by the time redirected() fires, so each hop's source is kept.
         connect(job->reply, &QNetworkReply::redirected, this, [this, job, from = std::make_shared<QUrl>(job->url)](const QUrl& target) {
@@ -263,7 +269,7 @@ void ReaderExtractor::fetch(const JobPtr& job) {
             // Qt's error text includes the requested URL, including private paths and queries.
             const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
             return finish(job, failure(status >= 300 ? QStringLiteral("HTTP %1").arg(status)
-                                                     : QStringLiteral("Network error %1").arg(int(reply->error()))));
+                                                     : QStringLiteral("Network error %1").arg(int(reply->error())), !job->answered));
         }
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
         job->html = HtmlText::decode(reply->readAll(), contentType(reply).second);

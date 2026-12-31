@@ -390,10 +390,10 @@ public:
                                 // conflicting copies are missing from the view
     };
     std::optional<ReadLaterExport> readLaterExport() const;
-    // The most recently saved page that a rule saved or that came from another device and has no text yet, among those whose
-    // uid `eligible` accepts. With an article ID, that page alone. False when the library cannot be read.
+    // The most recently saved page that a rule saved or that came from another device and has no text yet, among those
+    // `eligible` accepts. With an article ID, that page alone. False when the library cannot be read.
     struct ArrivedPage { qint64 id = 0; QString uid, url, title; bool byRule = false; };
-    bool readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const QString& uid)>& eligible,
+    bool readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const ArrivedPage&)>& eligible,
                               std::optional<qint64> articleId = {}) const;
     // Dismisses a note readLaterSyncView() lists apart from any saved item (with a deleted item, or
     // recovered) on every device. False when no such note is listed, or when `shown` says that it is not

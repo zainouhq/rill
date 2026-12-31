@@ -1162,15 +1162,16 @@ std::optional<Store::ReadLaterExport> Store::readLaterExport() const {
     return out;
 }
 
-bool Store::readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const QString&)>& eligible,
+bool Store::readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::function<bool(const ArrivedPage&)>& eligible,
                                  std::optional<qint64> articleId) const {
     out.reset();
     std::optional<ReadLaterSyncState> device;
     if (!loadReadLaterDevice(device)) return false;
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
-    q.prepare(QStringLiteral("SELECT a.id, s.uid, a.url, a.title, s.text_wanted, r.url, r.record FROM articles a "
-                             "JOIN saved_items s ON s.article_id = a.id LEFT JOIN readlater_sync_records r ON r.url = a.guid "
+    // CROSS JOIN: from the few saved pages to their articles, never through every article.
+    q.prepare(QStringLiteral("SELECT a.id, s.uid, a.url, a.title, s.text_wanted, r.url, r.record FROM saved_items s "
+                             "CROSS JOIN articles a ON a.id = s.article_id LEFT JOIN readlater_sync_records r ON r.url = a.guid "
                              "WHERE COALESCE(a.reader_html, '') = '' AND (s.text_wanted OR r.url IS NOT NULL)%1 "
                              "ORDER BY a.published_at DESC, a.id DESC")
                   .arg(articleId ? QStringLiteral(" AND a.id = ?") : QString()));
@@ -1187,10 +1188,9 @@ bool Store::readLaterArrivedPage(std::optional<ArrivedPage>& out, const std::fun
                });
     };
     while (q.next()) {
-        const QString uid = q.value(1).toString();
-        const bool byRule = q.value(4).toBool();
-        if (!eligible(uid) || (!byRule && !savedElsewhere())) continue;
-        out = ArrivedPage{q.value(0).toLongLong(), uid, q.value(2).toString(), q.value(3).toString(), byRule};
+        const ArrivedPage page{q.value(0).toLongLong(), q.value(1).toString(), q.value(2).toString(), q.value(3).toString(), q.value(4).toBool()};
+        if (!eligible(page) || (!page.byRule && !savedElsewhere())) continue;
+        out = page;
         return true;
     }
     return !q.lastError().isValid();
