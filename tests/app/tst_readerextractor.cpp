@@ -573,7 +573,9 @@ private slots:
         ex.extractPublic(url("/other"), [](ExtractResult) {});
         QTRY_COMPARE_WITH_TIMEOUT(dead.paths.size(), 3, 5000);
         QTest::qWait(300);
-        QCOMPARE(dead.paths, (QStringList{"/slow", "/slow", "/next"}));
+        QCOMPARE(dead.paths.first(), "/slow");
+        dead.paths.sort();                                    // the other two connect at once, in either order
+        QCOMPARE(dead.paths, (QStringList{"/next", "/slow", "/slow"}));
     }
     void sharesOneFetchForTheSameUrl() {
         FakeHttpServer srv;

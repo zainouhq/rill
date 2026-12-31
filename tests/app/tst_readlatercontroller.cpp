@@ -172,10 +172,11 @@ struct Device {
         const auto all = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object().value("attempts").toObject() : QJsonObject{};
         return all.value(peer.store.savedItemUid(peer.article(url)).value_or(QString())).toArray().at(0).toInt();
     }
-    // Answers every page that is asked for: "ok", "404" or "" for silence.
-    QStringList serve(const std::function<QString(const QString& url)>& answer) {
+    // Answers every page that is asked for: "ok", "404" or "" for silence. It ends once none was for `quietMs`, which
+    // must be well over a rest that it is to outlast.
+    QStringList serve(const std::function<QString(const QString& url)>& answer, int quietMs = 150) {
         QStringList urls;
-        while (QTest::qWaitFor([&] { return !extractor.held.isEmpty(); }, 150)) {
+        while (QTest::qWaitFor([&] { return !extractor.held.isEmpty(); }, quietMs)) {
             urls << extractor.held.first().url;
             const auto what = answer(urls.last());
             if (what == u"ok") extractor.succeed(); else extractor.fail(!what.isEmpty());
@@ -930,7 +931,7 @@ private slots:
         QVERIFY(a.refresh());
         QVERIFY(a.launchAgain());                                            // no refresh from here on
         QString dead;
-        const auto asked = a.serve([&](const QString& url) { if (dead.isEmpty()) dead = url; return url == dead ? "" : "ok"; });
+        const auto asked = a.serve([&](const QString& url) { if (dead.isEmpty()) dead = url; return url == dead ? "" : "ok"; }, 2000);
         for (int i = 1; i <= 3; ++i) QCOMPARE(a.text(page(i)).isEmpty(), page(i) == dead);
         QCOMPARE(asked.size(), 4);                                           // the dead one once more, which counts
         QCOMPARE(a.attempts(dead), 1);
