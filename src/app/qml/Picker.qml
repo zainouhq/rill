@@ -29,6 +29,7 @@ Controls.ComboBox {
         leftPadding: 6
         rightPadding: 18
         text: picker.displayText
+        textFormat: Text.PlainText
         font: picker.font
         color: Theme.brightForeground
         verticalAlignment: Text.AlignVCenter
@@ -49,6 +50,7 @@ Controls.ComboBox {
         background: Rectangle { color: option.highlighted ? Theme.selection : Theme.darkBackground }
         contentItem: Text {
             text: option.text
+            textFormat: Text.PlainText
             font: picker.font
             color: Style.readable(Theme.foreground, option.background.color)
             verticalAlignment: Text.AlignVCenter

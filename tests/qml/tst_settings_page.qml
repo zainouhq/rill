@@ -909,6 +909,28 @@ Item {
                 TestSeed.removeFolder(folder)
             }
         }
+        // Feeds name themselves: markup in a name is shown, never rendered or loaded.
+        function test_ruleScopeNamesArePlainText() {
+            page.close()
+            const name = "<img src='https://tracker.example/x.png'><b>Bold</b>"
+            const folder = TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), name)
+            try {
+                compare(App.saveHideRule({ pattern: "beta", title: true, enabled: true, scope: "folder:" + folder }), "")
+                ruleDialog.begin(App.hideRules[0])
+                tryCompare(ruleDialog, "opacity", 1)
+                const where = control("ruleScope")
+                compare(where.contentItem.text, name + " (folder)")
+                compare(where.contentItem.textFormat, Text.PlainText)
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const option = find(where.popup.contentItem, c => c.text === name + " (folder)" && c.contentItem !== undefined)
+                compare(option.contentItem.textFormat, Text.PlainText)
+            } finally {
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
         function test_ruleEditorRefusesWhatCannotWork() {
             page.close()
             const feed = TestSeed.localFeedId("https://beta.example/feed")
