@@ -9,14 +9,28 @@
 using namespace rill;
 
 namespace {
-// The name in one line, or the host of `address` for a name that is empty or seems to contain an address. An
-// address may carry a login or a key, in more ways than can be cut out safely.
-QString nameOrHost(const QString& name, const QString& address) {
-    static const QRegularExpression suspicious(QStringLiteral("//\\S|:\\S*@\\S|\\S[/.]\\S*\\?\\w|[?#]\\S*="));
+// Whether a name seems to contain an address, or the login of one of its own addresses.
+bool holdsAddress(QString name, const QStringList& own) {
+    static const QRegularExpression address(QStringLiteral("//\\S|:\\S*@\\S|\\S@\\S*/\\S|\\S[/.]\\S*\\?\\w|[?#]\\S*="));
+    // Also escaped, more than once if it stood in another address.
+    for (int round = 0; round < 4; ++round) {
+        // FreshRSS replaces some punctuation by full-width characters.
+        name = name.normalized(QString::NormalizationForm_KC);
+        if (const auto match = address.match(name); match.hasMatch() || !match.isValid()) return true;
+        for (const auto& text : own)
+            if (const QUrl url(text); !url.userInfo().isEmpty() && name.contains(u'@' + url.host(), Qt::CaseInsensitive)) return true;
+        const auto decoded = QUrl::fromPercentEncoding(name.toUtf8());
+        if (decoded == name) return false;
+        name = decoded;
+    }
+    return true;
+}
+
+// The name in one line, or the host of its first own address for a name that is empty or seems to contain an
+// address: that may carry a login or a key, in more ways than can be cut out safely.
+QString nameOrHost(const QString& name, const QStringList& own) {
     const auto line = Announcements::plainLine(name);
-    // As sent, as shown, and with ordinary punctuation: FreshRSS replaces some of it by full-width characters.
-    const auto match = suspicious.match((name + u'\n' + line).normalized(QString::NormalizationForm_KC));
-    return line.isEmpty() || match.hasMatch() || !match.isValid() ? QUrl(address).host() : line;
+    return line.isEmpty() || holdsAddress(name.simplified().left(2000) + u'\n' + line, own) ? QUrl(own.first()).host() : line;
 }
 }
 
@@ -56,9 +70,10 @@ void Announcements::announce(const QList<RuleNotice>& notices) {
         if (!a || (a->isRead && !readByRule) || (a->filtered && !a->isStarred)) continue;
         if (!feeds.contains(a->feedId)) {
             const auto feed = m_store.feed(a->feedId);
-            feeds[a->feedId] = feed ? nameOrHost(displayTitle(*feed), isWebUrl(QUrl(feed->siteUrl)) ? feed->siteUrl : feed->url) : QString();
+            feeds[a->feedId] = !feed ? QString() : nameOrHost(displayTitle(*feed), isWebUrl(QUrl(feed->siteUrl))
+                                            ? QStringList{feed->siteUrl, feed->url} : QStringList{feed->url});
         }
-        news.append({id, nameOrHost(a->title, a->url), feeds[a->feedId]});
+        news.append({id, nameOrHost(a->title, {a->url}), feeds[a->feedId]});
     }
     if (news.size() <= kOneByOne) {
         for (const auto& n : std::as_const(news)) m_notifier->show(n.feed.isEmpty() ? QStringLiteral("Rill") : n.feed, n.title, n.id);

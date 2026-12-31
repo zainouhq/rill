@@ -344,10 +344,10 @@ void SyncEngine::runNext() {
     }
     if (m_jobs.isEmpty()) {
         setSyncing(false);
-        maybePrune();
         const bool asked = std::exchange(m_asked, false), answered = std::exchange(m_answered, false);
         if (asked) emit connectionChecked(answered);
         if (const auto matched = std::exchange(m_matched, {}); !matched.isEmpty()) emit articlesMatched(matched);
+        maybePrune();                                   // may take an old article that has just been announced
         emit finished();
         return;
     }

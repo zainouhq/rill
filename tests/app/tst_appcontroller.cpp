@@ -3013,7 +3013,9 @@ private slots:
         // A name with an address in it, which may carry a login or a key, gives way to the host.
         for (const auto& name : {"Private x.example/rss?token=secret", "https://x.example/a.xml?b=c&key=secret#d", "Via https://user:secret@x.example/@ada",
                                  "Rust //user:secret@example.com/feed", "https://user:se cret@x.example/a", "user:secret@x.example",
-                                 "https:／／x.example／rss？token=secret", "x.example／rss？token＝secret", "x.example/#key=secret"}) {
+                                 "https:／／x.example／rss？token=secret", "x.example／rss？token＝secret", "x.example/#key=secret",
+                                 "secret@x.example/feed", "https%3A%2F%2Fuser%3Asecret%40x.example", "https%253A%252F%252Fuser%253Asecret%2540x.example",
+                                 "x.example%2Frss%3Ftoken%3Dsecret", "secret@site.example"}) {
             const auto one = n.arrive({QString::fromUtf8(name)});
             QCOMPARE(one.size(), 1);
             QCOMPARE(one.first().text, "site.example");
@@ -3022,7 +3024,8 @@ private slots:
         const auto cut = n.arrive({"https://x.example/?key=secret" + QString(170, 'x') + smile + smile});
         QCOMPARE(cut.size(), 1);
         QCOMPARE(cut.first().text, "site.example");
-        for (const auto& name : {"What's new? A/B=C", "owner/repo#123: Fix a = b", "Node.js 24, ask me@example.org", "Why? 10:30 and/or 1.5 @ home"}) {
+        for (const auto& name : {"What's new? A/B=C", "owner/repo#123: Fix a = b", "Node.js 24, ask me@example.org", "Why? 10:30 and/or 1.5 @ home", "50% off: 100%25 wool",
+                                 "Alice (@alice@host.example)"}) {
             const auto one = n.arrive({name});
             QCOMPARE(one.size(), 1);
             QCOMPARE(one.first().text, name);
@@ -3039,6 +3042,11 @@ private slots:
         const auto named = n.arrive({"Named"});
         QCOMPARE(named.size(), 1);
         QCOMPARE(named.first().title, "x");
+        feed.title = "secret@x";
+        QVERIFY(n.e.store.editFeedDetails(feed, false));
+        const auto token = n.arrive({"Token"});
+        QCOMPARE(token.size(), 1);
+        QCOMPARE(token.first().title, "x");
     }
     void aNotificationOpensItsArticle() {
         News n;
@@ -3136,6 +3144,22 @@ private slots:
         QCOMPARE(edited.last().first().toString(), QString());
         QCOMPARE(n.desktop->shown.size(), 1);
         QCOMPARE(n.desktop->shown.first().text, "Fresh");
+    }
+    // Old for the library's limits, but new here: announced before it is deleted.
+    void anOldArticleIsAnnouncedBeforeItGoes() {
+        News n;
+        n.arrive({"Backlog"});
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.notify = rule.markRead = true; rule.feedId = n.feed;
+        QVERIFY(n.e.store.saveFilterRule(rule).error.isEmpty());
+        n.e.engine.setClock([] { return QDateTime::currentSecsSinceEpoch() + 2 * 86400; });   // the next day's cleaning
+        n.e.engine.setRetentionDays(30);
+        ParsedItem old; old.guid = old.title = "Old"; old.publishedAt = QDateTime::currentDateTimeUtc().addDays(-40);
+        n.items << old;
+        const auto shown = n.arrive({});
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().text, "Old");
+        const auto left = n.e.store.articles({ViewKind::Feed, n.feed});
+        QVERIFY(std::none_of(left.cbegin(), left.cend(), [](const auto& a) { return a.title == "Old"; }));
     }
     void withoutNotificationsRulesStillAct() {
         Env e;
