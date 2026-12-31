@@ -76,9 +76,9 @@ struct OpmlDocument;
 struct OpmlImportResult { int imported = 0, folders = 0, skipped = 0; };
 
 struct UpsertResult { int inserted = 0; int updated = 0; bool ok = false; };
-// What acting rules did: the articles they changed, for the caller to queue for the server, and how many
-// links are new in Read Later.
-struct RuleActions { QList<qint64> read, starred; int saved = 0; };
+// What acting rules did: the articles they changed, for the caller to queue for the server, how many links
+// are new in Read Later, and the articles to announce once all of it is committed.
+struct RuleActions { QList<qint64> read, starred; int saved = 0; QList<qint64> notify; };
 struct RemoteStateResult { int readChanged = 0; int starChanged = 0; bool ok = false; };
 struct MarkAllReadResult {
     int changed = 0;

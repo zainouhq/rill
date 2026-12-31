@@ -342,6 +342,8 @@ int main(int argc, char* argv[]) {
 #endif
 
     if (!preview) controller.whatsNew()->start(settings);
+    if (auto notifier = preview ? nullptr : Notifier::create())
+        controller.setNotifier(std::move(notifier), [] { return QGuiApplication::focusWindow() != nullptr; });
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);
     qmlRegisterSingletonInstance("Rill", 1, 0, "App", &controller);

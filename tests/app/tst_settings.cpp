@@ -44,6 +44,7 @@ private slots:
         QVERIFY(!s.reduceMotion());
         QVERIFY(!s.compactList());
         QVERIFY(!s.showHidden());
+        QVERIFY(s.notifications());
         QCOMPARE(s.accountsWidth(), 180);
         QCOMPARE(s.sidebarWidth(), 240);
         QCOMPARE(s.listWidth(), 320);
@@ -261,7 +262,9 @@ private slots:
             s.setListWidth(400);
             s.setShowHidden(true);
             s.setShowHidden(true);
-            QCOMPARE(spy.count(), 5);
+            s.setNotifications(true);
+            s.setNotifications(false);
+            QCOMPARE(spy.count(), 6);
         }
         Settings again(path);
         QCOMPARE(again.refreshIntervalMinutes(), 30);
@@ -269,6 +272,7 @@ private slots:
         QVERIFY(again.bionic());
         QCOMPARE(again.listWidth(), 400);
         QVERIFY(again.showHidden());
+        QVERIFY(!again.notifications());
         verifyOwnerOnlyFile(path);
         again.setListWidth(430);
         verifyOwnerOnlyFile(path);   // a settings sync may replace the file

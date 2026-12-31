@@ -347,6 +347,7 @@ void SyncEngine::runNext() {
         maybePrune();
         const bool asked = std::exchange(m_asked, false), answered = std::exchange(m_answered, false);
         if (asked) emit connectionChecked(answered);
+        if (const auto matched = std::exchange(m_matched, {}); !matched.isEmpty()) emit articlesMatched(matched);
         emit finished();
         return;
     }
@@ -438,6 +439,7 @@ void SyncEngine::runAccount(const Job& job) {
                         finishAccount(source, account, state.error);
                         return;
                     }
+                    QList<qint64> notify;
                     // Without the flags, rules for new articles wait for a refresh that brings them.
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
@@ -458,16 +460,17 @@ void SyncEngine::runAccount(const Job& job) {
                         }
                         const auto r = m_store.applyRemoteState(account.id, state.value.unreadRemoteIds, state.value.starredRemoteIds, state.value.byFeed);
                         // Rules act last: applying these flags after them would undo what they changed.
-                        if (!m_store.endBulk(r.ok && runArrivalRules(account, state.value))) {
+                        if (!m_store.endBulk(r.ok && runArrivalRules(account, state.value, notify))) {
                             finishAccount(source, account, "Cannot save article state");
                             return;
                         }
                         qCInfo(rillSync) << "reconciled" << account.name << "read" << r.readChanged << "star" << r.starChanged;
                     }
-                    else if (!runArrivalRules(account, state.value)) {   // no flags to wait for, as with local feeds
+                    else if (!runArrivalRules(account, state.value, notify)) {   // no flags to wait for, as with local feeds
                         finishAccount(source, account, "Cannot save article state");
                         return;
                     }
+                    m_matched += notify;
                     if (state.ok) m_pruneAccounts.insert(account.id);
                     finishAccount(source, account, QString(), fetchStartedAt);
                 });
@@ -491,19 +494,21 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
                 const auto row = m_store.account(account.id);
                 return row && row->lastSyncAt == account.lastSyncAt && source->isCurrent();
             };
-            auto write = [account, subs, startedAt, batch, flags = std::move(state.value)](Store& db) {
+            const auto notify = std::make_shared<QList<qint64>>();
+            auto write = [account, subs, startedAt, batch, notify, flags = std::move(state.value)](Store& db) {
                 SyncEngine importer(db);
                 importer.setClock([startedAt] { return startedAt; });
                 QString error = QStringLiteral("Cannot save account import");
                 const bool saved = importer.reconcile(account, subs, true, error)
                     && importer.applyBatch(account, batch, true)
                     && db.applyRemoteState(account.id, flags.unreadRemoteIds, flags.starredRemoteIds).ok
-                    && importer.runArrivalRules(account, flags)
+                    && importer.runArrivalRules(account, flags, *notify)
                     && db.setAccountSyncResult(account.id, batch.checkpoint.value_or(startedAt), {});
                 return saved ? QString() : error;
             };
-            m_store.publishImport(this, current, std::move(write), [this, source, account](const QString& error) {
+            m_store.publishImport(this, current, std::move(write), [this, source, account, notify](const QString& error) {
                 if (!error.isEmpty()) return finishAccount(source, account, error);
+                m_matched += *notify;
                 m_pruneAccounts.insert(account.id);
                 if (const auto done = std::exchange(m_jobDone, {})) done(QString());
                 emit accountFinished(account.id, {});
@@ -610,7 +615,7 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
 }
 
 // What rules mark or star reaches a server the same way as an edit made by hand.
-bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapshot& state) {
+bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapshot& state, QList<qint64>& notify) {
     if (!m_store.hasArrivedArticles(account.id)) return true;
     if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
     std::optional<QSet<QString>> covered;
@@ -622,6 +627,7 @@ bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapsh
         queued = m_queue.recordReads(account.id, done->read, now);
         for (auto id : done->starred) m_queue.record(account.id, id, "star", now);
     }
+    if (done) notify = done->notify;
     return m_store.endBulk(queued);
 }
 

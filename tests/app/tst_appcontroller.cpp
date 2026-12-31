@@ -21,6 +21,7 @@
 #include "Settings.h"
 #include "reader/ReaderExtractor.h"
 #include "FakeLookupImageCache.h"
+#include "RecordingNotifier.h"
 #include "sources/FreshRssSource.h"
 #include "sources/LocalSource.h"
 #include "sources/Source.h"
@@ -126,6 +127,43 @@ class tst_appcontroller : public QObject {
                 it.contentHtml = "<p>content " + QString::number(i) + "</p>"; it.publishedAt = QDateTime({2025, 9, 1 + i}, {0, 0}, QTimeZone::UTC); items << it; }
             store.upsertArticles(feedId, items, 1);
             return feedId;
+        }
+    };
+    // From a choice in the feed's menu to the notification, refresh by refresh.
+    struct News {
+        Env e;
+        RecordingNotifier* desktop = new RecordingNotifier;
+        bool active = false;
+        qint64 feed = 0;
+        QList<ParsedItem> items;
+        News() {
+            e.c.setNotifier(std::unique_ptr<Notifier>(desktop), [this] { return active; });
+            FeedRecord f; f.accountId = e.local(); f.url = "https://user:secret@x/feed?key=secret"; f.title = "Daily <b>News</b>";
+            feed = e.store.upsertFeed(f);
+            e.engine.setSourceFactory([this](const AccountRecord& account, QObject* parent) -> Source* {
+                if (account.kind != "local") return nullptr;
+                auto* source = new FakeSource(parent);
+                for (const auto& feed : e.store.feeds(account.id)) {
+                    FeedFetchResult r;
+                    r.feedId = feed.id; r.requestedUrl = feed.url; r.addressRevision = feed.addressRevision;
+                    r.feed.items = items;
+                    source->batch.results << r;
+                }
+                return source;
+            });
+        }
+        QString scope() const { return "feed:" + QString::number(feed); }
+        // What the desktop was shown for these titles, arriving in one refresh.
+        QList<RecordingNotifier::Shown> arrive(const QStringList& titles) {
+            for (const auto& title : titles) {
+                ParsedItem it; it.guid = title; it.title = title; it.url = "https://user:secret@site.example/a?key=secret"; it.publishedAt = QDateTime::currentDateTimeUtc();
+                items << it;
+            }
+            desktop->shown.clear();
+            QSignalSpy finished(&e.engine, &SyncEngine::finished);
+            e.engine.refreshAll(true);
+            if (!finished.count()) finished.wait();
+            return desktop->shown;
         }
     };
     // One remote account whose fake server and feed site count what an import costs.
@@ -2887,7 +2925,7 @@ private slots:
         Env e;
         const auto feed = e.addFeedWithArticles("https://x/feed", 1);
         FilterRule rule; rule.pattern = "t0"; rule.author = rule.text = rule.link = true; rule.kind = FilterRule::Kind::Act;
-        rule.markRead = rule.star = rule.saveLater = true; rule.feedId = feed;
+        rule.markRead = rule.star = rule.saveLater = rule.notify = true; rule.feedId = feed;
         rule.id = e.store.saveFilterRule(rule).id;
         QVERIFY(rule.id);
         // What today's dialog sends for an existing rule.
@@ -2901,8 +2939,150 @@ private slots:
         edited["acts"] = false; edited["author"] = false; edited["scope"] = "";
         QVERIFY(e.c.saveHideRule(edited).isEmpty());
         rule.pattern = "t0"; rule.summary = true; rule.author = false; rule.feedId = 0;
-        rule.kind = FilterRule::Kind::Hide; rule.markRead = rule.star = rule.saveLater = false;
+        rule.kind = FilterRule::Kind::Hide; rule.markRead = rule.star = rule.saveLater = rule.notify = false;
         QCOMPARE(e.store.filterRules(), QList<FilterRule>{rule});
+    }
+    void newArticlesAreAnnounced() {
+        News n;
+        auto& c = n.e.c;
+        QCOMPARE(c.notifications(), "available");
+        QCOMPARE(c.setAnnounces(n.scope(), true), QString());
+        QCOMPARE(n.arrive({"Backlog"}).size(), 0);
+        // Up to three are named one by one.
+        auto shown = n.arrive({"One", "Two", "Three"});
+        QCOMPARE(shown.size(), 3);
+        QStringList titles;
+        for (const auto& s : shown) {
+            titles << s.text;
+            QCOMPARE(s.title, "Daily <b>News</b>");
+            QCOMPARE(n.e.store.article(s.target)->title, s.text);
+        }
+        titles.sort();
+        QCOMPARE(titles, (QStringList{"One", "Three", "Two"}));
+        shown = n.arrive({"4", "5", "6", "7"});
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().title, "4 new articles");
+        QCOMPARE(shown.first().text, "Daily <b>News</b>");
+        QCOMPARE(shown.first().target, 0);
+        QCOMPARE(n.arrive({}).size(), 0);
+        // What is hidden or read already is no news, and does not count towards the three.
+        FilterRule hide; hide.pattern = "secret";
+        QVERIFY(n.e.store.saveFilterRule(hide).error.isEmpty());
+        FilterRule read; read.pattern = "seen"; read.kind = FilterRule::Kind::Act; read.markRead = true;
+        QVERIFY(n.e.store.saveFilterRule(read).error.isEmpty());
+        shown = n.arrive({"A secret", "Seen", "Eight", "Nine", "Ten"});
+        QCOMPARE(shown.size(), 3);
+        // Nothing while the window is active, while paused or without a service, and nothing of it later.
+        n.active = true;
+        QCOMPARE(n.arrive({"Active"}).size(), 0);
+        n.active = false;
+        n.e.settings.setNotifications(false);
+        QCOMPARE(n.arrive({"Paused"}).size(), 0);
+        n.e.settings.setNotifications(true);
+        QSignalSpy changed(&c, &AppController::notificationsChanged);
+        n.desktop->setUp(false);
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(c.notifications(), "unavailable");
+        FilterRule star; star.pattern = "nobody"; star.kind = FilterRule::Kind::Act; star.star = true;
+        QVERIFY(n.e.store.saveFilterRule(star).error.isEmpty());
+        QCOMPARE(n.arrive({"Nobody"}).size(), 0);
+        QCOMPARE(n.e.store.articles({ViewKind::Feed, n.feed, 0, ViewFilter::Starred}).size(), 1);
+        n.desktop->setUp(true);
+        QCOMPARE(n.arrive({"Last"}).size(), 1);
+    }
+    void anAnnouncementIsOnePlainLine() {
+        News n;
+        QCOMPARE(n.e.c.setAnnounces(n.scope(), true), QString());
+        n.arrive({"Backlog"});
+        const auto shown = n.arrive({QStringLiteral("<img src=x>\n\tA\u202Egnp.exe\x1b[1m\u2028B"), QString(300, 'x'), "\n"});
+        QCOMPARE(shown.size(), 3);
+        QStringList texts;
+        for (const auto& s : shown) texts << s.text;
+        QVERIFY2(texts.contains("<img src=x> Agnp.exe [1m B"), qPrintable(texts.join('|')));
+        QVERIFY(texts.contains(QString(199, 'x') + u'…'));
+        QVERIFY(texts.contains("site.example"));                           // never what an address may carry
+        const QString smile = QString::fromUtf8("\xF0\x9F\x98\x80");
+        QCOMPARE(Announcements::plainLine(QString(198, 'x') + smile + smile), QString(198, 'x') + u'…');
+        // A feed without a name of its own.
+        auto feed = *n.e.store.feed(n.feed);
+        feed.title.clear();
+        QVERIFY(n.e.store.editFeedDetails(feed, false));
+        const auto unnamed = n.arrive({"Unnamed"});
+        QCOMPARE(unnamed.size(), 1);
+        QVERIFY2(!unnamed.first().title.contains("secret"), qPrintable(unnamed.first().title));
+    }
+    void aNotificationOpensItsArticle() {
+        News n;
+        QCOMPARE(n.e.c.setAnnounces(n.scope(), true), QString());
+        n.arrive({"Backlog"});
+        const auto shown = n.arrive({"One", "Two"});
+        QCOMPARE(shown.size(), 2);
+        QSignalSpy raise(&n.e.c, &AppController::raiseRequested), opened(&n.e.c, &AppController::articleOpenRequested);
+        emit n.desktop->chosen(shown.first().target);
+        QCOMPARE(opened.size(), 1);
+        QCOMPARE(opened.first().first().toLongLong(), shown.first().target);
+        QCOMPARE(raise.size(), 1);
+        emit n.desktop->chosen(0);                                         // a summary
+        QCOMPARE(raise.size(), 2);
+        QVERIFY(n.e.store.removeFeed(n.feed));
+        emit n.desktop->chosen(shown.last().target);
+        QCOMPARE(raise.size(), 3);
+        QCOMPARE(opened.size(), 1);
+    }
+    // The menu of a feed or folder and the rules in Settings are one thing.
+    void theMenuAndTheRulesAgree() {
+        News n;
+        auto& c = n.e.c;
+        FolderRecord work; work.accountId = n.e.local(); work.title = "Work";
+        const auto folder = "folder:" + QString::number(n.e.store.upsertFolder(work));
+        for (const auto& scope : {n.scope(), folder}) {
+            QVERIFY(!c.announces(scope));
+            QCOMPARE(c.setAnnounces(scope, true), QString());
+            QVERIFY(c.announces(scope));
+            const auto rule = c.hideRules().last().toMap();
+            QVERIFY(rule["acts"].toBool() && rule["notify"].toBool() && rule["enabled"].toBool() && rule["pattern"].toString().isEmpty());
+            QCOMPARE(rule["scope"].toString(), scope);
+        }
+        QCOMPARE(c.hideRules().size(), 2);
+        const auto rule = c.hideRules().first().toMap();
+        QCOMPARE(c.setHideRuleEnabled(rule["id"], false), QString());      // in Settings
+        QVERIFY(!c.announces(n.scope()) && c.announces(folder));
+        QCOMPARE(c.setAnnounces(n.scope(), true), QString());              // the same rule again, not a second one
+        QVERIFY(c.hideRules().first().toMap()["enabled"].toBool());
+        QCOMPARE(c.setAnnounces(n.scope(), false), QString());
+        QVERIFY(!c.announces(n.scope()) && !c.hideRules().first().toMap()["enabled"].toBool());
+        QCOMPARE(c.hideRules().size(), 2);
+        QVERIFY(c.removeHideRule(rule["id"]));
+
+        // A rule that does more keeps the rest, and is not switched on for what else it does.
+        FilterRule more; more.kind = FilterRule::Kind::Act; more.star = more.notify = true; more.feedId = n.feed;
+        more.id = n.e.store.saveFilterRule(more).id;
+        QVERIFY(c.announces(n.scope()));
+        QCOMPARE(c.setAnnounces(n.scope(), false), QString());
+        QVERIFY(!c.announces(n.scope()));
+        more.notify = false;
+        QVERIFY(n.e.store.filterRules().contains(more));
+        more.notify = true; more.enabled = false;
+        QVERIFY(n.e.store.saveFilterRule(more).error.isEmpty());
+        QCOMPARE(c.setAnnounces(n.scope(), true), QString());
+        QVERIFY(c.announces(n.scope()));
+        QVERIFY(n.e.store.filterRules().contains(more));
+        // One with a pattern announces some articles, not the feed.
+        QCOMPARE(c.setAnnounces(n.scope(), false), QString());
+        FilterRule some; some.pattern = "rust"; some.kind = FilterRule::Kind::Act; some.notify = true; some.feedId = n.feed;
+        QVERIFY(n.e.store.saveFilterRule(some).error.isEmpty());
+        QVERIFY(!c.announces(n.scope()));
+        // A feed that is gone.
+        QVERIFY(n.e.store.removeFeed(n.feed));
+        QVERIFY(!c.setAnnounces(n.scope(), true).isEmpty());
+        QVERIFY(!c.announces(n.scope()));
+    }
+    void withoutNotificationsRulesStillAct() {
+        Env e;
+        QCOMPARE(e.c.notifications(), QString());
+        const auto feed = e.addFeedWithArticles("https://x/feed", 1);
+        QCOMPARE(e.c.setAnnounces("feed:" + QString::number(feed), true), QString());
+        emit e.engine.articlesMatched({e.store.articles({ViewKind::Feed, feed}).first().id});
     }
     void ruleScopesListAccountsFoldersAndFeedsInTheirPlaces() {
         Env e;

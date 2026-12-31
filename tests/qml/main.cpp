@@ -3,6 +3,7 @@
 #include "../core/FakeWebDav.h"
 #include "../core/ReadLaterPeer.h"
 #include "../app/FakeLookupImageCache.h"
+#include "../app/RecordingNotifier.h"
 #include "../AccountFixture.h"
 #include <QtQuickTest/quicktest.h>
 #include <QGuiApplication>
@@ -398,6 +399,8 @@ public:
     }
     // As a command-line "rill open" request does in the window.
     void setController(TestController* controller) { m_controller = controller; }
+    void setNotifier(RecordingNotifier* notifier) { m_notifier = notifier; }
+    Q_INVOKABLE void setNotificationService(bool running) { m_notifier->setUp(running); }
     // App.whatsNew as in the first start after an update from `version`.
     Q_INVOKABLE void updateFrom(const QString& version) {
         m_controller->settings()->setLastVersion(version);
@@ -847,6 +850,7 @@ private:
     QString m_themeDir;
     LoopbackReader& m_reader;
     TestController* m_controller = nullptr;
+    RecordingNotifier* m_notifier = nullptr;
     QStringList m_opened;
     QJsonArray m_captures;
 };
@@ -881,6 +885,8 @@ int main(int argc, char** argv) {
     controller.setMinifluxKeyring(keys);
     controller.ensureDefaultAccounts();
     controller.setOfflineImages(&offlineImages);
+    auto* desktop = new RecordingNotifier;
+    controller.setNotifier(std::unique_ptr<Notifier>(desktop), [] { return true; });
     // Read Later sync with nothing to connect to. A test that connects syncs only when it says so.
     ReadLaterController::Options sync;
     sync.keys = keys;
@@ -892,6 +898,7 @@ int main(int argc, char** argv) {
 
     const qint64 localAccountId = store.accountByKind("local")->id;
     TestSeed testSeed(store, localAccountId, seedIds, theme, tmp.filePath("theme"), reader);
+    testSeed.setNotifier(desktop);
     testSeed.setController(&controller);
     testSeed.catchPlayer();
     if (app.arguments().mid(1) == QStringList{"--serve-desktop-feed"}) {

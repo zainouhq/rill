@@ -1659,6 +1659,67 @@ private slots:
             QCOMPARE(online(), QVariant(false));
         }
     }
+    void matchesOfOneRunAreAnnouncedTogether() {
+        Store store; QVERIFY(store.open(":memory:"));
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.notify = true;
+        QVERIFY(store.saveFilterRule(rule).error.isEmpty());
+        QHash<qint64, ItemBatch> batches;
+        for (const char* name : {"A", "B"}) {
+            AccountRecord a; a.kind = "freshrss"; a.name = name; a.endpoint = QStringLiteral("https://%1/").arg(name);
+            FeedRecord f; f.accountId = AccountFixture::insert(store, a); f.title = name; f.remoteId = "feed/1";
+            f.url = QStringLiteral("https://%1/feed").arg(name);
+            QVERIFY(store.upsertFeed(f) && store.setAccountSyncResult(f.accountId, kRuleNow - 60, {}));
+            for (const QString& title : {QStringLiteral("Rust "), QStringLiteral("Garden ")}) {
+                ArticleRecord article; article.remoteId = article.guid = title + name; article.title = title + name;
+                article.feedRemoteId = "feed/1"; article.publishedAt = kRuleNow;
+                batches[f.accountId].remoteArticles << article;
+            }
+        }
+        SyncEngine engine(store);
+        engine.setClock([] { return kRuleNow; });
+        engine.setSourceFactory([&](const AccountRecord& account, QObject* parent) {
+            auto* source = new FakeSource(parent);
+            source->batch = batches.value(account.id);
+            source->state.available = true;
+            for (const auto& article : source->batch.remoteArticles) source->state.unreadRemoteIds << article.remoteId;
+            return source;
+        });
+        QList<QStringList> runs;
+        connect(&engine, &SyncEngine::articlesMatched, this, [&](const QList<qint64>& ids) {
+            QStringList titles;
+            for (const auto id : ids) titles << store.article(id)->title;
+            titles.sort();
+            runs << titles;
+        });
+        const auto refresh = [&] { QSignalSpy done(&engine, &SyncEngine::finished); engine.refreshAll(true); return done.count() || done.wait(); };
+        QVERIFY(refresh());
+        QCOMPARE(runs, QList<QStringList>({{"Rust A", "Rust B"}}));
+        QVERIFY(refresh());
+        QCOMPARE(runs.size(), 1);
+    }
+    void nothingIsAnnouncedBeforeItIsSaved_data() {
+        QTest::addColumn<bool>("atomic");
+        QTest::newRow("account") << false;
+        QTest::newRow("import") << true;
+    }
+    void nothingIsAnnouncedBeforeItIsSaved() {
+        QFETCH(bool, atomic);
+        QTemporaryDir dir;
+        RuleEnv e(dir.filePath("rules.db"));
+        e.atomic = atomic;
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.notify = rule.star = true;
+        QVERIFY(e.store.saveFilterRule(rule).error.isEmpty());
+        QSignalSpy matched(&e.engine, &SyncEngine::articlesMatched);
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().first()));
+        QVERIFY(q.exec("CREATE TRIGGER stop BEFORE UPDATE OF is_starred ON articles BEGIN SELECT RAISE(ABORT,'stop'); END"));
+        e.arrive("1", "Rust news");
+        e.refresh();
+        QCOMPARE(matched.count(), 0);
+        QVERIFY(q.exec("DROP TRIGGER stop"));
+        e.refresh();
+        QCOMPARE(matched.count(), 1);
+        QCOMPARE(matched.first().first().value<QList<qint64>>(), QList<qint64>{e.row("1").id});
+    }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;
         const auto path = dir.filePath("rules.db");

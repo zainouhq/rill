@@ -2,7 +2,7 @@
 
 namespace rill::schema {
 
-inline constexpr int kVersion = 11;
+inline constexpr int kVersion = 12;
 // The oldest version the read-only query commands read. Version 5 only adds an
 // index and version 6 only Read Later's items and tags, which no query command
 // reads, version 7 only highlights, versions 8 and 9 only Read Later sync, and version 10 only what
@@ -364,6 +364,12 @@ inline constexpr char kUpgradeToV11[] = R"SQL(
 ALTER TABLE filter_rules ADD COLUMN save_later INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE saved_items ADD COLUMN text_wanted INTEGER NOT NULL DEFAULT 0;
 UPDATE schema_version SET version = 11;
+)SQL";
+
+// Rules that announce new articles (RILL-123).
+inline constexpr char kUpgradeToV12[] = R"SQL(
+ALTER TABLE filter_rules ADD COLUMN notify INTEGER NOT NULL DEFAULT 0;
+UPDATE schema_version SET version = 12;
 )SQL";
 
 }

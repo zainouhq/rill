@@ -2323,7 +2323,7 @@ QVariantMap ruleMap(const FilterRule& rule) {
     return {{"id", itemKey(rule.id)}, {"pattern", rule.pattern}, {"regex", rule.regex},
             {"title", rule.title}, {"summary", rule.summary}, {"author", rule.author}, {"text", rule.text},
             {"link", rule.link}, {"enabled", rule.enabled}, {"acts", rule.kind == FilterRule::Kind::Act},
-            {"markRead", rule.markRead}, {"star", rule.star}, {"saveLater", rule.saveLater},
+            {"markRead", rule.markRead}, {"star", rule.star}, {"saveLater", rule.saveLater}, {"notify", rule.notify},
             {"scope", rule.feedId ? scopeKey("feed", rule.feedId) : rule.folderId ? scopeKey("folder", rule.folderId)
                       : rule.accountId ? scopeKey("account", rule.accountId) : QString()}};
 }
@@ -2337,7 +2337,7 @@ FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
     for (const auto& [key, field] : {std::pair{"regex", &rule.regex}, {"title", &rule.title}, {"summary", &rule.summary},
                                      {"author", &rule.author}, {"text", &rule.text}, {"link", &rule.link},
                                      {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star},
-                                     {"saveLater", &rule.saveLater}})
+                                     {"saveLater", &rule.saveLater}, {"notify", &rule.notify}})
         *field = map.value(key, *field).toBool();
     if (map.contains("scope")) {
         const auto scope = map.value("scope").toString();
@@ -2396,6 +2396,49 @@ QString AppController::setHideRuleEnabled(const QVariant& id, bool enabled) {
 
 bool AppController::removeHideRule(const QVariant& id) {
     return m_store.removeFilterRule(id.toLongLong());
+}
+
+void AppController::setNotifier(std::unique_ptr<Notifier> notifier, std::function<bool()> windowActive) {
+    m_announcements = std::make_unique<Announcements>(m_store, m_settings, std::move(notifier), std::move(windowActive));
+    connect(&m_engine, &SyncEngine::articlesMatched, m_announcements.get(), &Announcements::announce);
+    connect(m_announcements.get(), &Announcements::availableChanged, this, &AppController::notificationsChanged);
+    connect(m_announcements.get(), &Announcements::summaryChosen, this, &AppController::raiseRequested);
+    // An article deleted since leaves the window.
+    connect(m_announcements.get(), &Announcements::articleChosen, this, [this](qint64 id) { if (!openArticle(id).ok) emit raiseRequested(); });
+    emit notificationsChanged();
+}
+
+QString AppController::notifications() const {
+    return !m_announcements ? QString() : m_announcements->available() ? QStringLiteral("available") : QStringLiteral("unavailable");
+}
+
+namespace {
+bool announcesAll(const FilterRule& rule, const QString& scope) {
+    return rule.kind == FilterRule::Kind::Act && rule.notify && rule.pattern.isEmpty() && ruleMap(rule).value("scope") == scope;
+}
+}
+
+bool AppController::announces(const QString& scope) const {
+    const auto rules = m_store.filterRules();
+    return std::any_of(rules.cbegin(), rules.cend(), [&](const auto& rule) { return rule.enabled && announcesAll(rule, scope); });
+}
+
+QString AppController::setAnnounces(const QString& scope, bool on) {
+    if (on == announces(scope)) return {};
+    const auto only = [](const FilterRule& rule) { return !rule.markRead && !rule.star && !rule.saveLater; };
+    for (auto rule : m_store.filterRules()) {
+        if (!announcesAll(rule, scope)) continue;
+        if (on) {
+            // Switching on a rule that does more would do more than was asked for.
+            if (only(rule)) return m_store.setFilterRuleEnabled(rule.id, true);
+            continue;
+        }
+        if (!rule.enabled) continue;
+        rule.notify = only(rule);
+        const auto error = only(rule) ? m_store.setFilterRuleEnabled(rule.id, false) : m_store.saveFilterRule(rule).error;
+        if (!error.isEmpty()) return error;
+    }
+    return on ? saveHideRule({{"pattern", ""}, {"acts", true}, {"notify", true}, {"scope", scope}}) : QString();
 }
 
 QVariantList AppController::ruleScopes() {

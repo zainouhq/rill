@@ -333,7 +333,7 @@ FocusScope {
     // What the rule does, what it looks for and where.
     function ruleSummary(rule) {
         const list = names => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1]
-        const does = list([rule.markRead ? "mark as read" : "", rule.star ? "star" : "", rule.saveLater ? "save to Read Later" : ""].filter(n => n))
+        const does = list([rule.markRead ? "mark as read" : "", rule.star ? "star" : "", rule.saveLater ? "save to Read Later" : "", rule.notify ? "notify" : ""].filter(n => n))
         const fields = list([["title", "titles"], ["summary", "summaries"], ["author", "authors"], ["text", "text"], ["link", "links"]]
                             .filter(([field]) => rule[field]).map(([, name]) => name))
         return [rule.acts ? does.charAt(0).toUpperCase() + does.slice(1) : "Hide",
@@ -746,7 +746,8 @@ FocusScope {
                     title: "Rules"
                     icon: Icons.eyeSlash
                     aliases: "filters"
-                    entries: [[showRow, ""], [addRuleRow, "hide phrase regex mark read star author folder"]]
+                    entries: [[showRow, ""]].concat(App.notifications ? [[notifyRow, "notify announce desktop pause"]] : [])
+                             .concat([[addRuleRow, "hide phrase regex mark read star author folder"]])
                     Panel {
                         SettingRow {
                             id: showRow
@@ -755,6 +756,15 @@ FocusScope {
                                   + ". Hiding does not mark them as read. "
                                   + (App.settings.showHidden ? "While shown, they count like other articles." : "They are left out of counts and Mark all read.")
                             Toggle { label: "Show hidden articles"; objectName: "showHidden"; checked: App.settings.showHidden; onToggled: function(c) { App.settings.showHidden = c } }
+                        }
+                        SettingRow {
+                            id: notifyRow
+                            visible: App.notifications !== ""
+                            label: "Show notifications"
+                            hint: App.notifications === "unavailable" ? "Notifications are unavailable: no notification service is running on this desktop. Rules still do everything else."
+                                  : !App.settings.notifications ? "Paused. Rules still do everything else."
+                                  : "Rules with Notify announce new articles while Rill is open and its window is not active."
+                            Toggle { label: "Show notifications"; objectName: "showNotifications"; checked: App.settings.notifications; onToggled: function(c) { App.settings.notifications = c } }
                         }
                         Repeater {
                             model: App.hideRules

@@ -799,7 +799,7 @@ Item {
             return [{ tag: "hide", rule: {pattern: "beta", regex: false, title: true, summary: false, enabled: true} },
                     { tag: "switched off", rule: {pattern: "^b", regex: true, title: true, summary: true, enabled: false} },
                     { tag: "acting", rule: {pattern: "beta", title: false, summary: false, author: true, text: true, link: true, enabled: true,
-                                            acts: true, markRead: true, star: true, saveLater: true}, kind: "feed" },
+                                            acts: true, markRead: true, star: true, saveLater: true, notify: true}, kind: "feed" },
                     { tag: "folder, no pattern", rule: {pattern: "", title: true, summary: true, enabled: true, acts: true, star: true}, kind: "folder" },
                     { tag: "account", rule: {pattern: "beta", title: true, summary: true, enabled: true}, kind: "account" }]
         }
@@ -855,7 +855,7 @@ Item {
                 walk()
                 compare(reached.join(), ["Word or phrase", "Regular expression", "Match titles", "Match summaries", "Match authors", "Match text", "Match links",
                                          "Where the rule applies", "Hide articles", "Enabled", "Cancel (Esc)", "Save (Enter)"].join())
-                compare(JSON.stringify(ruleDialog.current()), JSON.stringify({ id: 0, pattern: "", regex: false, enabled: true, acts: false, markRead: false, star: false, saveLater: false,
+                compare(JSON.stringify(ruleDialog.current()), JSON.stringify({ id: 0, pattern: "", regex: false, enabled: true, acts: false, markRead: false, star: false, saveLater: false, notify: false,
                                                                                scope: "", title: true, summary: true, author: false, text: false, link: false }))
                 const note = () => find(ruleDialog, c => c.label === "What to do" && c.hint !== undefined).hint
                 verify(note().indexOf("never hidden") > 0)
@@ -884,7 +884,7 @@ Item {
                 verify(ruleDialog.acts && kind(true).activeFocus)
                 compare(note(), "Only articles that arrive from now on are changed.")
                 walk()
-                compare(reached.slice(1, 6).join(), "Mark as read,Star,Save to Read Later,Enabled,Cancel (Esc)")
+                compare(reached.slice(1, 7).join(), "Mark as read,Star,Save to Read Later,Notify,Enabled,Cancel (Esc)")
                 // Without an action it cannot be saved, says why and keeps what was entered.
                 const before = JSON.stringify(ruleDialog.current())
                 press("saveRule", Qt.Key_Return)
@@ -895,18 +895,19 @@ Item {
                 compare(control("ruleError").text, "")
                 press("ruleMarkRead")
                 press("ruleSaveLater")
+                press("ruleNotify")
                 press("saveRule", Qt.Key_Return)
                 verify(!ruleDialog.open, control("ruleError").text)
                 const rule = App.hideRules[0]
                 compare(rule.pattern + rule.title + rule.summary + rule.author + rule.text + rule.link, "betafalsetruetruetruetrue")
                 compare(rule.scope, "folder:" + folder)
-                verify(rule.acts && rule.markRead && rule.star && rule.saveLater && rule.enabled)
+                verify(rule.acts && rule.markRead && rule.star && rule.saveLater && rule.notify && rule.enabled)
                 compare(App.articles.count, 5)                             // nothing already here changes
                 // The list says all of it.
                 page.show()
                 selectCategory("Rules")
                 const row = find(page, c => c.label === "beta" && c.hint !== undefined)
-                compare(row.hint, "Mark as read, star and save to Read Later · Words in summaries, authors, text and links · " + App.ruleScopes().find(s => s.key === rule.scope).path + " (folder)")
+                compare(row.hint, "Mark as read, star, save to Read Later and notify · Words in summaries, authors, text and links · " + App.ruleScopes().find(s => s.key === rule.scope).path + " (folder)")
             } finally {
                 ruleDialog.close()
                 root.width = 1000
@@ -947,6 +948,28 @@ Item {
                 ruleDialog.close()
                 TestSeed.clearHideRules()
                 TestSeed.removeFeed(feed)
+            }
+        }
+        function test_notificationsPauseAndSayWhenThereAreNone() {
+            selectCategory("Rules")
+            const row = find(page, c => c.label === "Show notifications" && c.hint !== undefined)
+            const toggle = findChild(page, "showNotifications")
+            try {
+                verify(row.visible && toggle.checked)
+                verify(row.hint.startsWith("Rules with Notify announce"), row.hint)
+                toggle.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Space)
+                verify(!App.settings.notifications)
+                verify(row.hint.startsWith("Paused."), row.hint)
+                TestSeed.setNotificationService(false)
+                verify(row.hint.startsWith("Notifications are unavailable"), row.hint)
+                keyClick(Qt.Key_Space)
+                verify(App.settings.notifications && toggle.activeFocus)
+                TestSeed.setNotificationService(true)
+                verify(row.hint.startsWith("Rules with Notify announce"), row.hint)
+            } finally {
+                TestSeed.setNotificationService(true)
+                App.settings.notifications = true
             }
         }
         function test_rulePlaceFollowsAMove() {

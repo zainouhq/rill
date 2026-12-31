@@ -3,9 +3,8 @@
 This page is for people who change the code. [Using Rill](using-rill.md#rules) describes
 what rules do and how to set them up.
 
-A rule hides articles, or it acts on new ones: it marks them read, stars them, saves them to Read Later, or
-any of these. It applies
-everywhere, or to one account, folder with its subfolders, or feed. Its pattern can match the title,
+A rule hides articles, or it acts on new ones: it marks them read, stars them, saves them to Read Later,
+announces them, or any of these. It applies everywhere, or to one account, folder with its subfolders, or feed. Its pattern can match the title,
 summary, author, text or link, and finding it in one of them is enough. Read Later is never matched.
 
 ## Hiding
@@ -38,6 +37,13 @@ has answered since the last one: a refresh, a sync or another page. After three 
 answer it rests for an hour, or until a refresh or sync goes through. A website that did not answer is asked again
 only after the others had their turn. Links from another computer wait for a
 sync that works. Rules never change a link that is already saved.
+
+Articles to announce are collected until the whole refresh is over. `SyncEngine::articlesMatched` then names
+those of all its accounts at once, only after their transactions are committed. If Rill quits in between, they
+are not announced later. `Announcements` looks at each article as it is by then and leaves out the hidden and
+the read ones. `Notifier` is the desktop's side. On Linux that is `org.freedesktop.Notifications`, always
+asked without waiting, so a service that hangs holds up nothing. The choice in the menu of a feed or folder has
+no state of its own: it is a rule with an empty pattern (`AppController::announces`).
 
 These are not new, so no rule acts on them:
 

@@ -133,12 +133,13 @@ go to its feed, copy the feed's address or home page, refresh the feed, or mark 
 or below it as read. Marking covers the whole list as you see it, with its search, view mode and rules, past
 the rows loaded so far, and never the article itself. The menu shows how many it will mark; articles that
 arrive while it is open stay unread. Undo restores exactly those articles. The same keys open a sidebar
-row's menu, where **Refresh folder** fetches every feed in a folder and its subfolders once.
+row's menu, where **Refresh folder** fetches every feed in a folder and its subfolders once, and
+**Notify about new articles** [announces](#notifications) what arrives there.
 
 ## Rules
 
 A rule hides articles, or it acts on new ones: it marks them as read, stars them, saves them to Read
-Later, or any of these together. In Settings (`Ctrl+,`) → Rules, choose **Add rule** and set:
+Later, notifies you, or any of these together. In Settings (`Ctrl+,`) → Rules, choose **Add rule** and set:
 
 - **What to look for:** a word, a phrase or a regular expression. Words and phrases match whole
   words, and case is ignored (a regular expression can start with `(?-i)` to match case).
@@ -180,6 +181,18 @@ with its text, tags, highlights and notes. An article without a web address is s
 
 If such a rule applies to one folder or feed, you can leave the pattern empty. It then acts on
 everything new there.
+
+### Notifications
+
+On Linux, a rule with **Notify** announces new articles on the desktop while Rill is open. For everything
+new in one feed or folder, choose **Notify about new articles** in its context menu. That switches a rule
+without a pattern on or off, and the rule is listed in Settings like the others.
+
+Up to three articles of one refresh are announced one by one, and more as one summary. Clicking a
+notification opens its article. Clicking a summary brings Rill forward. Articles that are hidden or
+already read, here or on the server, are not announced, and nothing is shown while Rill's window is
+active. **Show notifications** in Settings → Rules pauses all of them and leaves the rules as they are.
+If no notification service runs on the desktop, Settings says so, and rules do everything else.
 
 ## Web page view
 

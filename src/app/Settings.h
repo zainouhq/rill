@@ -21,6 +21,7 @@ class Settings : public QObject {
     Q_PROPERTY(bool automaticUpdates READ automaticUpdates WRITE setAutomaticUpdates NOTIFY changed)
     Q_PROPERTY(bool compactList READ compactList WRITE setCompactList NOTIFY changed)
     Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY changed)
+    Q_PROPERTY(bool notifications READ notifications WRITE setNotifications NOTIFY changed)
     Q_PROPERTY(int accountsWidth READ accountsWidth WRITE setAccountsWidth NOTIFY changed)
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY changed)
     Q_PROPERTY(int listWidth READ listWidth WRITE setListWidth NOTIFY changed)
@@ -74,6 +75,9 @@ public:
     // List and count articles that rules hide, marked as hidden.
     bool showHidden() const { return get("filters/showHidden", false).toBool(); }
     void setShowHidden(bool v) { if (v == showHidden()) return; set("filters/showHidden", v); }
+    // Off pauses every notification and leaves the rules that ask for them as they are.
+    bool notifications() const { return getBool("notifications/show", true); }
+    void setNotifications(bool v) { if (v != notifications()) set("notifications/show", v); }
     void setReduceMotion(bool v) { if (v == reduceMotion()) return; set("ui/reduceMotion", v); }
     // Only for copies that update themselves (Updater).
     bool automaticUpdates() const { return getBool("updates/automatic", true); }

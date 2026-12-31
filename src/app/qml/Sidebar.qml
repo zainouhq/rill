@@ -328,6 +328,7 @@ Rectangle {
             feedMenu.remoteEdit = !!(isFeed ? r.canRename || r.canMove : r.canRename)
             feedMenu.remoteRemove = !!(isFeed ? r.canUnsubscribe : r.canRemove)
             feedMenu.editable = isFeed ? d.editable === true : !!d.id
+            feedMenu.announced = App.announces(feedMenu.scope)
         }
         if (!fromKeyboard) { feedMenu.popup(); return true }
         list.positionViewAtIndex(row, ListView.Contain)
@@ -486,6 +487,8 @@ Rectangle {
         property bool remoteRemove: false
         property bool editable: false
         property bool canRefresh: true
+        property bool announced: false
+        readonly property string scope: isFeed ? "feed:" + feedId : isFolder ? "folder:" + feedId : ""
         property string error: ""
         background: Rectangle { implicitWidth: Style.fit(220); color: Theme.darkBackground; border.width: 1; border.color: Theme.withAlpha(Theme.foreground, Style.borderAlpha) }
         StyledItem { icon.source: Icons.warning; text: feedMenu.error; visible: feedMenu.isFeed && feedMenu.error !== ""; enabled: false; implicitWidth: Style.fit(220); textColor: Theme.red }
@@ -515,6 +518,21 @@ Rectangle {
         ReadingChoice { mode: "feed"; label: "Feed" }
         ReadingChoice { mode: "reader"; label: "Reader" }
         ReadingChoice { mode: "website"; label: "Website" }
+        StyledItem {
+            text: "Notify about new articles"
+            visible: feedMenu.scope !== "" && App.notifications !== ""
+            checkable: true
+            checked: feedMenu.visible && feedMenu.announced
+            indicator: null
+            icon.source: checked ? Icons.check : ""
+            onTriggered: {
+                const on = !feedMenu.announced
+                const error = App.setAnnounces(feedMenu.scope, on)
+                if (error) App.toast(error)
+                else if (on && App.notifications !== "available") App.toast("Notifications are unavailable on this desktop.")
+                else if (on && !App.settings.notifications) App.toast("Notifications are paused in Settings, Rules.")
+            }
+        }
         StyledItem {
             icon.source: Icons.pencil
             text: feedMenu.isFeed ? "Edit subscription…" : "Edit folder…"

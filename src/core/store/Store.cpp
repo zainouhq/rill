@@ -66,7 +66,7 @@ bool hasFilterColumns(const QSqlDatabase& db) {
 
 bool hasRuleActions(const QSqlDatabase& db) {
     QSqlQuery q(db);
-    return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.save_later, r.account_id, r.folder_id, "
+    return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.save_later, r.notify, r.account_id, r.folder_id, "
                   "r.feed_id, f.backlog_revision, p.gone, p.url, p.published_at, n.article_id, n.rule_id, m.feed_id, i.text_wanted "
                   "FROM filter_rules r, feeds f, pruned_articles p, rule_matches n, refilter_feeds m, saved_items i LIMIT 0");
 }
@@ -591,6 +591,10 @@ bool Store::initializeSchema(QString* error) {
     }
     if (version < 11) {
         for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV11)))
+            if (!q.exec(stmt)) return fail(q.lastError().text());
+    }
+    if (version < 12) {
+        for (const auto& stmt : splitStatements(QString::fromUtf8(schema::kUpgradeToV12)))
             if (!q.exec(stmt)) return fail(q.lastError().text());
     }
     if (!hasFilterColumns(m_db) || !hasRuleActions(m_db))
@@ -3087,7 +3091,7 @@ std::optional<qint64> overBudget(const ContentFilter::Stats& stats, const Store:
 }
 FilterRule normalized(FilterRule rule) {
     if (!rule.regex || rule.pattern.trimmed().isEmpty()) rule.pattern = rule.pattern.simplified();
-    if (rule.kind == FilterRule::Kind::Hide) rule.markRead = rule.star = rule.saveLater = false;
+    if (rule.kind == FilterRule::Kind::Hide) rule.markRead = rule.star = rule.saveLater = rule.notify = false;
     if (rule.feedId) rule.folderId = 0;
     if (rule.feedId || rule.folderId) rule.accountId = 0;
     return rule;
@@ -3207,7 +3211,7 @@ std::optional<QList<FilterRule>> Store::loadFilterRules() const {
     QSqlQuery q(m_db);
     q.setForwardOnly(true);
     if (!q.exec("SELECT id, pattern, is_regex, match_title, match_summary, enabled, match_author, match_text, match_link, "
-                "acts, mark_read, star, account_id, folder_id, feed_id, save_later FROM filter_rules ORDER BY id")) {
+                "acts, mark_read, star, account_id, folder_id, feed_id, save_later, notify FROM filter_rules ORDER BY id")) {
         qCWarning(rillStore) << "filterRules failed:" << q.lastError().text();
         return std::nullopt;
     }
@@ -3230,6 +3234,7 @@ std::optional<QList<FilterRule>> Store::loadFilterRules() const {
         r.folderId = q.value(13).toLongLong();
         r.feedId = q.value(14).toLongLong();
         r.saveLater = q.value(15).toBool();
+        r.notify = q.value(16).toBool();
         rules << r;
     }
     if (q.lastError().isValid()) return std::nullopt;
@@ -3401,7 +3406,7 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
     q.setForwardOnly(true);
     // A rule switched off since then does nothing.
     q.prepare("SELECT n.article_id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled), "
-              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
+              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id, MAX(r.notify AND r.enabled) FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
               "CROSS JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY n.article_id ORDER BY n.article_id");
     q.addBindValue(accountId);
     if (!exec(q, "runArrivalRules")) return fail();
@@ -3420,6 +3425,7 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
             link.feedId = q.value(8).toLongLong();
             links << link;
         }
+        if (q.value(9).toBool()) done.notify << id;
     }
     if (q.lastError().isValid()) return fail();
     q.finish();
@@ -3476,7 +3482,7 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
             const auto rules = loadFilterRules();
             if (!rules) return busy();
             for (auto old : *rules) {
-                old.markRead = rule.markRead; old.star = rule.star; old.saveLater = rule.saveLater; old.enabled = rule.enabled;
+                old.markRead = rule.markRead; old.star = rule.star; old.saveLater = rule.saveLater; old.notify = rule.notify; old.enabled = rule.enabled;
                 if (old.id != id || old == rule) continue;
                 q.prepare("DELETE FROM rule_matches WHERE rule_id = ?");
                 q.addBindValue(id);
@@ -3487,7 +3493,7 @@ FilterSaveResult Store::saveFilterRule(const FilterRule& input) {
             {"pattern", notNullText(rule.pattern)}, {"is_regex", int(rule.regex)}, {"match_title", int(rule.title)},
             {"match_summary", int(rule.summary)}, {"match_author", int(rule.author)}, {"match_text", int(rule.text)},
             {"match_link", int(rule.link)}, {"enabled", int(rule.enabled)}, {"acts", int(rule.kind == FilterRule::Kind::Act)},
-            {"mark_read", int(rule.markRead)}, {"star", int(rule.star)}, {"save_later", int(rule.saveLater)}, {"account_id", target(rule.accountId)},
+            {"mark_read", int(rule.markRead)}, {"star", int(rule.star)}, {"save_later", int(rule.saveLater)}, {"notify", int(rule.notify)}, {"account_id", target(rule.accountId)},
             {"folder_id", target(rule.folderId)}, {"feed_id", target(rule.feedId)}};
         QStringList names, marks;
         for (const auto& [name, value] : values) { names << QString::fromLatin1(name); marks << QStringLiteral("?"); }
