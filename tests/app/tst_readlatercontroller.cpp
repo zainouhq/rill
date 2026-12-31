@@ -968,6 +968,35 @@ private slots:
         QCOMPARE(finished.first().at(1).toString(), QString());
     }
 
+    // Another account may take long, or one refresh follow the other.
+    void aSavedLinkDoesNotWaitForTheWholeRefresh() {
+        struct SilentSource : FakeSource {
+            using FakeSource::FakeSource;
+            void fetchSubscriptions(const QList<FeedRecord>&, Callback<SubscriptionSnapshot>) override {}
+        };
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        QVERIFY(a.launchAgain());
+        QTest::qWait(50);                                                    // nothing to fetch yet
+        AccountRecord server; server.kind = "freshrss"; server.name = "Server"; server.endpoint = "https://rss.example"; server.username = "me";
+        QVERIFY(a.peer.store.addAccount(server));
+        a.engine->setSourceFactory([&a](const AccountRecord& account, QObject* parent) -> Source* {
+            if (account.kind == "freshrss") return new SilentSource(parent);
+            if (account.kind != "local") return nullptr;
+            auto* source = new FakeSource(parent);
+            const auto feed = a.peer.store.feeds(account.id).first();
+            FeedFetchResult r;
+            r.feedId = feed.id; r.requestedUrl = feed.url; r.addressRevision = feed.addressRevision; r.feed.items = a.news;
+            source->batch.results << r;
+            return source;
+        });
+        a.publish(kOne, "One");
+        QSignalSpy checked(a.engine.get(), &SyncEngine::connectionChecked);
+        a.engine->refreshAll(true);
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 5000);
+        QCOMPARE(checked.count(), 0);
+    }
+
     // Rill quit before the rule acted. The next refresh fails, but the rule acts and the website is there.
     void aLinkSavedByARefreshThatFailsIsFetched() {
         Device a;

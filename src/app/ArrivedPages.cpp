@@ -67,14 +67,14 @@ void ArrivedPages::start() {
 
 void ArrivedPages::setOnline(bool online) {
     m_online = online;
-    if (!online) {
-        // The rules acted all the same, on what an earlier refresh had brought.
-        if (m_started && !m_next.isActive()) lookIn(0);
-        return;
-    }
+    if (!online) return;
     m_silent = 0;
     endRests();
     if (m_started) lookIn(0);
+}
+
+void ArrivedPages::wake() {
+    if (m_started && !m_next.isActive()) lookIn(0);
 }
 
 void ArrivedPages::endRests() {

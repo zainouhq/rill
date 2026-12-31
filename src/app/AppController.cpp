@@ -78,6 +78,8 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
         if (error.startsWith("auth:")) emit authRequired(accountId, acc->name);
     });
     connect(&m_engine, &SyncEngine::connectionChecked, &m_readLater, &ReadLaterController::setOnline);
+    // Rules act for one account at a time, even if its server or websites do not answer.
+    connect(&m_engine, &SyncEngine::accountFinished, &m_readLater, [this] { if (m_readLater.pages()) m_readLater.pages()->wake(); });
     connect(&m_engine, &SyncEngine::actionsDropped, this, [this](qint64 accountId, int count) {
         const auto acc = m_store.account(accountId);
         emit toast(QStringLiteral("%1: %2")
