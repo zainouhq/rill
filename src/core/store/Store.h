@@ -275,8 +275,7 @@ public:
     // link-only row for `url` before any network fetch and returns its id; once extraction
     // succeeds, setReadLaterContent() fills in the page. A failed extraction never downgrades
     // content that an earlier save already stored. A row stored as `exact`, the address as given, is
-    // revived before one for `url`, and keeps its link: earlier versions stored a page's #section. So does the
-    // one that a rule saved without the login in `url`, as long as it has no text.
+    // revived before one for `url`, and keeps its link: earlier versions stored a page's #section.
     // `title` does not replace the one a rule saved the link with.
     qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now, const QString& exact = {});
     void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);

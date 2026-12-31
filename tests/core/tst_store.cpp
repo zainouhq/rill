@@ -3782,18 +3782,6 @@ private slots:
         for (const auto& a : s.articles({ViewKind::Feed, f.readLaterFeed})) links << a.url;
         QVERIFY2(links.contains("https://feed.example/foo?page=5") && links.filter("secret").isEmpty(), qPrintable(links.join(' ')));
         QCOMPARE(done->saved, 1);
-        // Saved by hand as well, with the login: the same link, not a second one.
-        const auto mine = s.saveReadLater(f.readLaterFeed, page.url, 30, page.url);
-        QCOMPARE(s.article(mine)->url, "https://feed.example/foo?page=5");
-        QCOMPARE(s.articles({ViewKind::Feed, f.readLaterFeed}).size(), links.size());
-        // But not once it has a text, nor one that a person saved.
-        s.setReadLaterContent(mine, {}, {}, "<p>Public</p>");
-        const auto behind = s.saveReadLater(f.readLaterFeed, page.url, 31, page.url);
-        QVERIFY(behind != mine && s.article(behind)->readerHtml.isEmpty());
-        const auto open = s.saveReadLater(f.readLaterFeed, "https://x/new", 32, "https://x/new");
-        const auto other = s.saveReadLater(f.readLaterFeed, "https://me:pw@x/new", 33, "https://me:pw@x/new#part");
-        QVERIFY(other != open);
-        QCOMPARE(s.article(other)->url, "https://me:pw@x/new");
         // The rule finds what a person saved with a login.
         const auto second = s.saveReadLater(f.readLaterFeed, "https://me:pw@x/two", 34, "https://me:pw@x/two#part");
         auto two = item("6", "Rust 6", 6);

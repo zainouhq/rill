@@ -2305,14 +2305,8 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
     if (!beginBulk(true)) return 0;
     qint64 id = 0;
     QSqlQuery find(m_db);
-    // A rule saves the link without its login. While that has no text, it is the same link.
-    // Without the OR at the top, SQLite looks the three addresses up in its index.
-    const auto bare = QUrl(url).toString(QUrl::RemoveUserInfo);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?) AND (guid IN (?, ?) OR (reader_html IS NULL "
-                 "AND EXISTS (SELECT 1 FROM saved_items s WHERE s.article_id = articles.id AND s.text_wanted))) "
-                 "ORDER BY guid = ? DESC, guid = ? DESC LIMIT 1");
-    find.addBindValue(feedId);
-    for (const auto& address : {url, exact, bare, url, exact, exact, url}) find.addBindValue(address);
+    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?) ORDER BY guid = ? DESC LIMIT 1");
+    find.addBindValue(feedId); find.addBindValue(url); find.addBindValue(exact); find.addBindValue(exact);
     if (!exec(find, "saveReadLater/find")) return endBulk(false), 0;
     if (find.next()) {
         id = find.value(0).toLongLong();
