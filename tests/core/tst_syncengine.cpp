@@ -39,6 +39,7 @@ struct RuleEnv {
     StateSnapshot state;
     QString stateError;
     QList<PendingAction> pushed;
+    std::function<void()> onFetchItems;
     bool atomic = false;     // like Miniflux: subscriptions, articles and flags in one transaction of another connection
 
     explicit RuleEnv(const QString& path = ":memory:") {
@@ -55,7 +56,7 @@ struct RuleEnv {
         engine.setClock([] { return kRuleNow; });
         engine.setSourceFactory([this](const AccountRecord&, QObject* parent) {
             auto* source = new FakeSource(parent);
-            source->batch = batch; source->state = state; source->stateError = stateError; source->pushedSink = &pushed;
+            source->batch = batch; source->state = state; source->stateError = stateError; source->pushedSink = &pushed; source->onFetchItems = onFetchItems;
             if (atomic) {
                 source->subs.authoritative = source->subs.atomicImport = true;
                 source->subs.feeds = store.feeds(account);
@@ -1719,6 +1720,21 @@ private slots:
         e.refresh();
         QCOMPARE(matched.count(), 1);
         QCOMPARE(matched.first().first().value<QList<qint64>>(), QList<qint64>{e.row("1").id});
+    }
+    // An edit that waits to be sent keeps the server's flags out of the library, but not out of this.
+    void whatWasReadOnTheServerIsNotAnnounced() {
+        RuleEnv e;
+        FilterRule rule; rule.pattern = "rust"; rule.kind = FilterRule::Kind::Act; rule.notify = true;
+        QVERIFY(e.store.saveFilterRule(rule).error.isEmpty());
+        QSignalSpy matched(&e.engine, &SyncEngine::articlesMatched);
+        e.arrive("1", "Rust read elsewhere");
+        e.arrive("2", "Rust news");
+        e.state.unreadRemoteIds.remove("1");
+        e.onFetchItems = [&e] { e.engine.queue().recordMarkAllRead(e.account, "all", kRuleNow, kRuleNow); };
+        e.refresh();
+        QVERIFY(!e.row("1").isRead);
+        QCOMPARE(matched.count(), 1);
+        QCOMPARE(matched.first().first().value<QList<qint64>>(), QList<qint64>{e.row("2").id});
     }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;

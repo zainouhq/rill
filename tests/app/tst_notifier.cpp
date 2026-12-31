@@ -28,6 +28,15 @@ public:
         return here;
     }
     void leave() { m_bus.unregisterService(kName); }
+    // Takes the name over without a moment when nobody has it.
+    bool replace(Service& other) {
+        const auto request = [](QDBusConnection& bus, uint flags) {
+            auto call = QDBusMessage::createMethodCall("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "RequestName");
+            call << kName << flags;
+            return bus.call(call).arguments().value(0).toUInt();
+        };
+        return request(other.m_bus, 1) == 4 && request(m_bus, 2) == 1;     // may be replaced; replace it
+    }
     void send(const QString& signal, const QVariantList& arguments) {
         auto message = QDBusMessage::createSignal(kPath, kName, signal);
         message.setArguments(arguments);
@@ -38,6 +47,7 @@ public:
         send("ActionInvoked", {id, QStringLiteral("default")});
     }
 
+    bool hangs = false;                                                    // does not say what it can do
     std::optional<QStringList> capabilities = QStringList{"body", "actions"};
     QList<Shown> shown;
     int asked = 0;
@@ -45,7 +55,8 @@ public:
 public slots:
     QStringList GetCapabilities(const QDBusMessage& message) {
         ++asked;
-        if (!capabilities) { message.setDelayedReply(true); m_bus.send(message.createErrorReply(QDBusError::Failed, "no")); }
+        if (hangs) message.setDelayedReply(true);
+        else if (!capabilities) { message.setDelayedReply(true); m_bus.send(message.createErrorReply(QDBusError::Failed, "no")); }
         return capabilities.value_or(QStringList{});
     }
     uint Notify(const QString& app, uint, const QString& icon, const QString& title, const QString& text, const QStringList& actions,
@@ -98,9 +109,10 @@ private slots:
     void aTitleArrivesAsPlainText_data() {
         QTest::addColumn<QStringList>("capabilities");
         QTest::addColumn<QString>("sent");
-        QTest::newRow("markup") << QStringList{"body", "body-markup"} << "&lt;\u2060b&gt;Q&amp;\u2060A&lt;\u2060/b&gt;";
-        QTest::newRow("plain") << QStringList{"body"} << "<b>Q&A</b>";
-        QTest::newRow("no answer") << QStringList{} << "&lt;\u2060b&gt;Q&amp;\u2060A&lt;\u2060/b&gt;";
+        const QString apart = "&lt;\u2060b&gt;Q&amp;\u2060A&lt;\u2060/b&gt; http:\u2060//x.example";      // no tag and no link
+        QTest::newRow("markup") << QStringList{"body", "body-markup"} << apart;
+        QTest::newRow("plain") << QStringList{"body"} << "<b>Q&A</b> http://x.example";
+        QTest::newRow("no answer") << QStringList{} << apart;
     }
     void aTitleArrivesAsPlainText() {
         QFETCH(QStringList, capabilities);
@@ -110,7 +122,7 @@ private slots:
         QVERIFY(service.come());
         DBusNotifier notifier(client());
         QTRY_VERIFY(notifier.available());
-        notifier.show("<i>Feed</i>", "<b>Q&A</b>", 7);
+        notifier.show("<i>Feed</i>", "<b>Q&A</b> http://x.example", 7);
         notifier.show("Feed", "Second", 8);
         QTRY_COMPARE(service.shown.size(), 2);
         QCOMPARE(service.shown.first().text, sent);
@@ -181,6 +193,35 @@ private slots:
         QCOMPARE(next.shown.first().text, "a &amp; b");
     }
 
+    // Another service takes over from one that hangs, and is asked for itself.
+    void aServiceThatHangsHoldsUpNothing() {
+        auto old = std::make_unique<Service>(m_address, connection());
+        old->hangs = true;
+        QVERIFY(old->come());
+        DBusNotifier notifier(client());
+        QTRY_VERIFY(notifier.available());
+        notifier.show("F", "a & b", 1);
+        QTRY_COMPARE(old->asked, 1);
+        settle();
+        QCOMPARE(old->shown.size(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(old->shown.size(), 1, 4000);             // it is sent anyway, soon
+        QCOMPARE(old->shown.first().text, "a &amp; b");
+
+        Service hanging(m_address, connection()), next(m_address, connection());
+        hanging.hangs = true;
+        old.reset();
+        QVERIFY(hanging.come());
+        QTRY_VERIFY(notifier.available());
+        settle();
+        notifier.show("F", "c & d", 2);
+        QTRY_COMPARE(hanging.asked, 1);
+        QVERIFY(next.replace(hanging));
+        QTRY_COMPARE_WITH_TIMEOUT(next.shown.size(), 1, 1000);
+        QCOMPARE(next.shown.first().text, "c & d");
+        QTest::qWait(2200);                                                // the late answer of the one before
+        QCOMPARE(next.shown.size() + hanging.shown.size(), 1);
+    }
+
     // Most desktops start the service with the first notification.
     void aServiceThatCanBeStartedIsAvailable() {
         QFile entry(m_dir.filePath("services/notify.service"));
@@ -191,9 +232,14 @@ private slots:
         init();
         DBusNotifier notifier(client());
         QTRY_VERIFY(notifier.available());
-        notifier.show("F", "It does not start", 1);                        // no harm done
-        settle();
-        QVERIFY(notifier.available());
+        notifier.show("F", "It does not start", 1);
+        QTRY_VERIFY(!notifier.available());                                // Settings says so
+        Service service(m_address, connection());
+        QVERIFY(service.come());
+        QTRY_VERIFY(notifier.available());
+        notifier.show("F", "It runs", 2);
+        QTRY_COMPARE(service.shown.size(), 1);
+        QCOMPARE(service.shown.first().text, "It runs");
         QVERIFY(entry.remove());
     }
 

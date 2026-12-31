@@ -19,7 +19,7 @@ public:
     bool available() const { return m_notifier->available(); }
     void announce(const QList<qint64>& articles);
 
-    // One line without control characters, cut to a length any service can show.
+    // One line without control characters or the login of an address, cut to a length any service can show.
     static QString plainLine(const QString& text);
 
 signals:

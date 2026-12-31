@@ -40,7 +40,8 @@ sync that works. Rules never change a link that is already saved.
 
 Articles to announce are collected until the whole refresh is over. `SyncEngine::articlesMatched` then names
 those of all its accounts at once, only after their transactions are committed. If Rill quits in between, they
-are not announced later. `Announcements` looks at each article as it is by then and leaves out the hidden and
+are not announced later. Matches that still wait for the state of their articles are announced by the refresh that
+brings it, like the other actions. `Announcements` looks at each article as it is by then and leaves out the hidden and
 the read ones. `Notifier` is the desktop's side. On Linux that is `org.freedesktop.Notifications`, always
 asked without waiting, so a service that hangs holds up nothing. The choice in the menu of a feed or folder has
 no state of its own: it is a rule with an empty pattern (`AppController::announces`).

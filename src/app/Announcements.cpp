@@ -1,5 +1,6 @@
 #include "Announcements.h"
 #include <QLocale>
+#include <QRegularExpression>
 #include <QUrl>
 #include "Settings.h"
 #include "models/FeedTitle.h"
@@ -24,7 +25,9 @@ QString Announcements::plainLine(const QString& text) {
         // Marks that turn the direction of what follows could show a title as another one.
         else if (!(c >= u'\u202A' && c <= u'\u202E') && !(c >= u'\u2066' && c <= u'\u2069')) line += c;
     }
-    line = line.simplified();
+    // An address in a name may carry a login.
+    static const QRegularExpression login(QStringLiteral("(?<=://)[^\\s/]*@"));
+    line = line.remove(login).simplified();
     if (line.size() <= kMax) return line;
     line.truncate(kMax - 1);
     if (line.back().isHighSurrogate()) line.chop(1);

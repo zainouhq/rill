@@ -3003,6 +3003,7 @@ private slots:
         QVERIFY(texts.contains("site.example"));                           // never what an address may carry
         const QString smile = QString::fromUtf8("\xF0\x9F\x98\x80");
         QCOMPARE(Announcements::plainLine(QString(198, 'x') + smile + smile), QString(198, 'x') + u'…');
+        QCOMPARE(Announcements::plainLine("Via https://user:secret@x.example/@ada and a@b"), "Via https://x.example/@ada and a@b");
         // A feed without a name of its own.
         auto feed = *n.e.store.feed(n.feed);
         feed.title.clear();

@@ -628,6 +628,13 @@ bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapsh
         for (auto id : done->starred) m_queue.record(account.id, id, "star", now);
     }
     if (done) notify = done->notify;
+    // Read on the server meanwhile, although an edit that waits here left it unread.
+    if (state.available) notify.removeIf([&](qint64 id) {
+        const auto article = m_store.article(id);
+        const auto feed = article && state.byFeed ? m_store.feed(article->feedId) : std::nullopt;
+        const auto& unread = feed ? state.byFeed->value(feed->remoteId).unreadRemoteIds : state.unreadRemoteIds;
+        return !article || (!article->remoteId.isEmpty() && !unread.contains(article->remoteId));
+    });
     return m_store.endBulk(queued);
 }
 

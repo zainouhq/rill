@@ -22,12 +22,13 @@ private slots:
 private:
     struct Waiting { QString title, text; qint64 target = 0; };
     void look();                                        // whether the service runs or can be started
+    void askForMarkup();                                // and then send what waits for it
     void setAvailable(bool available);
     void send(const Waiting& notification);
 
     QDBusConnection m_bus;
     QDBusServiceWatcher m_watcher;
-    bool m_available = false;
+    bool m_available = false, m_running = false;        // it may be available without running: the first call starts it
     int m_owner = 0;                                    // counts the services seen: answers of an earlier one do not count
     std::optional<bool> m_markup;                       // whether the text is read as markup; unknown until first needed
     QList<Waiting> m_waiting;                           // for that answer
