@@ -40,6 +40,10 @@ These are not new, so no rule acts on them:
   Entries without a date are not recognized this way, and a feed whose entries all share one link and
   date can lose an action.
 
+When a feed repeats identifiers and changes only the date of an entry, Rill stores that entry again as
+a new article, and rules act on it like on any other. Going by link and title instead would miss new
+articles in feeds whose entries all link to one page.
+
 ## Text and time limits
 
 A rule sees the text the feed sent, without markup: `articles.body_text`. A page fetched for Reader
