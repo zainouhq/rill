@@ -1602,6 +1602,18 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     struct Arrival { qint64 id; QList<qint64> rules; QString otherGuid; };
     QList<Arrival> arrived;      // new articles and the rules to act on them
     QSet<qint64> seen, earlier;  // articles in this response, and the revisions of those known from another address
+    // Notes the other address, if any, whose record of deleted articles has this entry with its link,
+    // or with its date when it has no link.
+    const auto deletedElsewhere = [&](const ParsedItem& it) {
+        QSqlQuery q(m_db);
+        q.prepare("SELECT address_revision FROM pruned_articles WHERE feed_id=? AND guid IN (?, ?) AND address_revision<>? "
+                  "AND url IS ? AND (url IS NOT NULL OR published_at=?)");
+        q.addBindValue(feedId); q.addBindValue(it.guid); q.addBindValue(it.splitGuid); q.addBindValue(revision);
+        q.addBindValue(nullIfEmpty(it.url)); q.addBindValue(it.publishedAt.isValid() ? QVariant(it.publishedAt.toSecsSinceEpoch()) : QVariant());
+        if (!exec(q, "upsertArticles/deletedElsewhere")) return false;
+        if (q.next()) { earlier << q.value(0).toLongLong(); samePublisher = true; }
+        return !q.lastError().isValid();
+    };
     for (const auto& it : items) {
         const qint64 published = it.publishedAt.isValid() ? it.publishedAt.toSecsSinceEpoch() : fetchedAt;
         const QString body = HtmlText::toPlainText(it.contentHtml);
@@ -1662,11 +1674,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
             if (matchRevision != revision) {
                 earlier << matchRevision;
                 // An address in between left its own record when it proved to be the same publisher.
-                QSqlQuery between(m_db);
-                between.prepare("SELECT address_revision FROM pruned_articles WHERE feed_id=? AND guid=? AND address_revision<>?");
-                between.addBindValue(feedId); between.addBindValue(it.guid); between.addBindValue(revision);
-                if (!exec(between, "upsertArticles/between")) return false;
-                if (between.next()) earlier << between.value(0).toLongLong();
+                if (!deletedElsewhere(it)) return false;
             }
             QSqlQuery q(m_db);
             q.prepare("UPDATE articles SET reader_html=CASE WHEN url IS ? THEN reader_html END, "
@@ -1691,6 +1699,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         pruned.addBindValue(revision);
         if (!exec(pruned, "upsertArticles/pruned")) return false;
         if (pruned.numRowsAffected() > 0) { samePublisher = true; continue; }
+        if (!deletedElsewhere(it)) return false;
         // Leave the original row intact. Only conflicting rows need a separate
         // storage key for UNIQUE(feed_id, guid). Look them up by source_guid.
         const auto guid = conflict ? QUuid::createUuid().toString(QUuid::WithoutBraces) : it.guid;
@@ -1724,10 +1733,13 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         q.addBindValue(fetchedAt); q.addBindValue(revision); q.addBindValue(feedId); q.addBindValue(old);
         if (!exec(q, "upsertArticles/keepKnown")) return false;
     }
+    if (!samePublisher) arrived.clear();
+    QSet<QString> listed;
+    if (!arrived.isEmpty()) for (const auto& it : items) listed << it.guid << it.splitGuid;
     for (const auto& [id, matches, otherGuid] : std::as_const(arrived)) {
-        if (!samePublisher) break;
-        // An article with the same link and date that is no longer in the feed is this one under
-        // another identifier. The title can be part of it.
+        // An article with the same link and date that is no longer in the feed, stored or deleted, is
+        // this one under another identifier. The title can be part of it. SQLite would search every
+        // record of the feed without the index named.
         QSqlQuery q(m_db);
         q.prepare("SELECT o.id FROM articles a JOIN articles o ON o.feed_id = a.feed_id AND o.published_at = a.published_at "
                   "AND o.url IS a.url AND o.address_revision = a.address_revision WHERE a.id = ?");
@@ -1735,6 +1747,12 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         if (!exec(q, "upsertArticles/known")) return false;
         bool known = false;
         while (q.next()) known |= !seen.contains(q.value(0).toLongLong());
+        q.prepare("SELECT p.guid FROM articles a CROSS JOIN pruned_articles p INDEXED BY pruned_articles_published "
+                  "ON p.feed_id = a.feed_id AND p.published_at = a.published_at "
+                  "AND p.url IS a.url AND p.address_revision = a.address_revision WHERE a.id = ?");
+        q.addBindValue(id);
+        if (!exec(q, "upsertArticles/knownDeleted")) return false;
+        while (q.next()) known |= !listed.contains(q.value(0).toString());
         if (!known && !noteArrival(id, matches, otherGuid)) return false;
     }
     // Only a complete fetch can show that the publisher dropped a pruned item.
@@ -3297,12 +3315,7 @@ bool Store::noteArrival(qint64 articleId, const QList<qint64>& rules, const QStr
     q.prepare("INSERT INTO rule_matches(article_id, rule_id) SELECT a.id, ? FROM articles a JOIN feeds f ON f.id = a.feed_id "
               "WHERE a.id = ? AND f.backlog_revision >= 0 AND (a.remote_id IS NOT NULL OR f.backlog_revision = f.address_revision) "
               "AND NOT EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = a.feed_id AND p.guid IN (COALESCE(a.source_guid, a.guid), ?) "
-              "AND (a.remote_id IS NOT NULL OR p.address_revision = f.address_revision)) "
-              // A deleted entry that is still in the feed, touched by this fetch, is another one. SQLite
-              // would search every record of the feed without the index named.
-              "AND (a.remote_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM pruned_articles p INDEXED BY pruned_articles_published "
-              "WHERE p.feed_id = a.feed_id AND p.published_at = a.published_at AND p.url IS a.url AND p.address_revision = f.address_revision "
-              "AND (p.gone = 1 OR p.seen_at <> a.fetched_at)))");
+              "AND (a.remote_id IS NOT NULL OR p.address_revision = f.address_revision))");
     for (auto rule : rules) {
         q.bindValue(0, rule); q.bindValue(1, articleId);
         q.bindValue(2, otherGuid);

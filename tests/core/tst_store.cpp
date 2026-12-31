@@ -3871,6 +3871,16 @@ private slots:
         QVERIFY(s.updateFeed(feed));
         QVERIFY(s.upsertArticles(f.feedA, {item("a4", "Four", 4), item("a5", "Five", 5), item("a6", "Six", 6)}, 60).ok);
         QCOMPARE(starred(), 1);
+        // A deleted article shows it as well as one that is still stored.
+        for (const auto& a : s.articles({ViewKind::Feed, f.feedA})) s.setRead(a.id, true);
+        QVERIFY(s.prune(1, QDateTime::currentSecsSinceEpoch(), {f.acc}) > 0);
+        QVERIFY(s.articles({ViewKind::Feed, f.feedA}).isEmpty());
+        feed = *s.feed(f.feedA); feed.url = "https://moved/finally";
+        QVERIFY(s.updateFeed(feed));
+        QVERIFY(s.upsertArticles(f.feedA, {item("a6", "Six", 6), item("a7", "Seven", 7)}, 70).ok);
+        QCOMPARE(starred(), 1);
+        QVERIFY(s.upsertArticles(f.feedA, {item("a4", "Four", 4), item("a7", "Seven", 7)}, 80).ok);
+        QCOMPARE(starred(), 0);
     }
     void aRepeatedGuidThatBecomesUniqueIsNotNew() {
         Store s; QVERIFY(s.open(":memory:"));
@@ -3899,22 +3909,23 @@ private slots:
             return QString("<item><guid>same</guid><title>%1</title><link>https://x/%3</link>"
                            "<pubDate>0%2 Jan 2026 10:00:00 GMT</pubDate></item>").arg(title).arg(day).arg(link);
         };
-        const auto run = [&](const QList<std::pair<QString, int>>& fetches, int pruneAfter) {
+        const auto run = [&](const QList<std::pair<QString, int>>& fetches, int pruneAfter, int pause = 10) {
             Store s;
             if (!s.open(":memory:")) return false;
             const auto f = makeFixture(&s);
+            const auto now = QDateTime::currentSecsSinceEpoch();
             FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.star = true; rule.feedId = f.feedA;
             if (!s.saveFilterRule(rule).error.isEmpty() || !s.upsertArticles(f.feedA, {}, 1).ok) return false;
             for (int i = 0; i < fetches.size(); ++i) {
                 const auto parsed = FeedParser::parse(("<rss version=\"2.0\"><channel><title>F</title>" + fetches[i].first + "</channel></rss>").toUtf8(), QUrl("https://x/feed"));
-                if (!parsed.ok || !s.upsertArticles(f.feedA, parsed.feed.items, QDateTime::currentSecsSinceEpoch() + 10 * (i + 1)).ok) return false;
+                if (!parsed.ok || !s.upsertArticles(f.feedA, parsed.feed.items, now + pause * (i + 1)).ok) return false;
                 const auto done = s.runArrivalRules(f.acc);
                 if (!done || done->starred.size() != fetches[i].second) {
                     qWarning() << "fetch" << i << "starred" << (done ? done->starred.size() : -1);
                     return false;
                 }
                 for (auto id : done->starred) { s.setStarred(id, false); if (i == pruneAfter) s.setRead(id, true); }
-                if (i == pruneAfter && s.prune(1, QDateTime::currentSecsSinceEpoch(), {f.acc}) != done->starred.size()) return false;
+                if (i == pruneAfter && s.prune(1, now, {f.acc}) != done->starred.size()) return false;
             }
             return true;
         };
@@ -3929,6 +3940,7 @@ private slots:
         const auto corrected = entry("Two corrected", 2, "2");
         QVERIFY(run({{one + two, 2}, {corrected, 0}}, -1));
         QVERIFY(run({{one + two, 2}, {one + corrected, 0}}, 0));
+        QVERIFY(run({{one + two, 2}, {one + corrected, 0}}, 0, 0));          // all in the second of the deletion
         const auto unlinked = [](QString text) { return text.remove(QRegularExpression("<link>.*?</link>")); };
         QVERIFY(run({{unlinked(one + two), 2}, {unlinked(one + corrected), 0}}, -1));
         // A batch that shares one time: the deleted entry does not stand for the new one.
