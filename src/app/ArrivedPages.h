@@ -1,4 +1,6 @@
 #pragma once
+#include <QDeadlineTimer>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QSet>
@@ -62,6 +64,7 @@ private:
     std::optional<Attempt> attempt(const rill::Store::ArrivedPage& page) const;
     void setAttempt(const rill::Store::ArrivedPage& page, const std::optional<Attempt>& value);
     void lookIn(int ms);
+    void endRests();
     void look();
     void over(const rill::Store::ArrivedPage& page, const Outcome& outcome);
 
@@ -74,8 +77,8 @@ private:
     bool m_started = false, m_others = false;
     bool m_online = false;                              // something answered, and no page has failed to since
     int m_silent = 0;                                   // pages in a row without an answer
-    QSet<QString> m_quiet;                              // websites that did not answer, until all others had their turn
-    QSet<QString> m_again;                              // those to ask again at once then: there was an answer or a rest since
+    QHash<QString, QDeadlineTimer> m_quiet;             // websites that did not answer: asked again after a rest or once
+                                                        // something else answers, and only when all others had their turn
     QSet<QString> m_uncounted;                          // uids whose attempt did not count, until all others had one
     std::optional<rill::Store::ArrivedPage> m_running;  // the page fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt

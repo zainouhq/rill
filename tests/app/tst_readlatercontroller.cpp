@@ -1011,10 +1011,19 @@ private slots:
         const auto after = a.peer.article(kOne);
         QVERIFY(after > 0 && after != before);
         QCOMPARE(a.peer.store.savedItemUid(after), uid);
-        QSignalSpy finished(&a.later(), &ReadLaterController::pageFinished);
+        // What becomes of the deleted one says nothing about the new one's attempts.
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 2, 30'000);
+        a.extractor.held.swapItemsAt(0, 1);
+        a.extractor.fail();
+        QCOMPARE(a.attempts(kOne), 1);
         QVERIFY(a.later().fetchPage(after));
-        while (!a.extractor.held.isEmpty()) a.extractor.succeed();
+        QCOMPARE(a.extractor.held.size(), 2);
+        QSignalSpy finished(&a.later(), &ReadLaterController::pageFinished);
+        a.extractor.succeed();
+        QCOMPARE(a.attempts(kOne), 1);
+        a.extractor.succeed();
         QVERIFY(a.app->hasReaderHtml(after));
+        QCOMPARE(a.attempts(kOne), 0);
         QVERIFY(std::any_of(finished.cbegin(), finished.cend(), [&](const auto& f) { return f.at(0).toLongLong() == after && f.at(1).toString().isEmpty(); }));
     }
 
@@ -1038,6 +1047,54 @@ private slots:
             a.extractor.fail(false);
         }
         QCOMPARE(last.size(), 2);
+    }
+
+    // Another page that is due earlier does not end the rest of a website.
+    void aRetryDoesNotCutARestShort() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(site(1), "T");
+        a.publish(site(2), "T");
+        QVERIFY(a.refresh());
+        a.quit();
+        a.extractor.held.clear();
+        const auto id = a.peer.article(site(2));
+        QFile notes(a.options.notesFile);
+        QVERIFY(QDir().mkpath(QFileInfo(notes).path()) && notes.open(QIODevice::WriteOnly));
+        notes.write(QStringLiteral(R"({"attempts":{"%1":[1, %2, %3]}})").arg(a.peer.store.savedItemUid(id).value_or(QString()))
+                        .arg(QDateTime::currentSecsSinceEpoch() + 2).arg(id).toUtf8());
+        notes.close();
+        a.options.pages.restMs = 4000;
+        QVERIFY(a.launch());                                                 // no refresh from here on
+        QStringList asked;
+        QElapsedTimer rest;
+        for (int i = 0; i < 3; ++i) {
+            QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 10'000);
+            asked << a.extractor.held.first().url;
+            if (i == 2) QVERIFY2(rest.elapsed() >= 3700, qPrintable(QString::number(rest.elapsed())));
+            a.extractor.fail(false);
+            if (i == 0) rest.start();
+        }
+        QCOMPARE(asked, (QStringList{site(1), site(2), site(1)}));
+    }
+
+    // Reader View brings the text of a link that still waits for it: every view and the search have it then.
+    void readerViewBringsTheTextOfASavedLink() {
+        Device a;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.fail();
+        const auto id = a.peer.article(kOne);
+        QSignalSpy ready(a.app.get(), &AppController::readerReady);
+        a.app->requestReader(id);
+        QCOMPARE(a.extractor.held.size(), 1);
+        a.extractor.succeed();
+        QCOMPARE(ready.count(), 1);
+        const auto article = a.peer.store.article(id);
+        QVERIFY(article->readerHtml.contains("TEXT-OF") && article->contentHtml.contains("TEXT-OF"));
+        QCOMPARE(article->title, QStringLiteral("One"));
     }
 
     // A video without a description is no text, but it has a title.

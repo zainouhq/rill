@@ -2003,6 +2003,10 @@ void AppController::requestReader(const QVariant& idValue, bool automatic) {
             self->m_readerPending.remove(id);
             if (!r.ok) return emit self->readerFailed(itemKey(id), r.error);
             const auto before = self->savedPageImages(id);
+            // A saved link whose text is still to come has it now, in every view.
+            std::optional<Store::ArrivedPage> page;
+            if (self->m_store.readLaterArrivedPage(page, [](const auto&) { return true; }, id) && page)
+                self->m_store.setReadLaterContent(id, page->byRule ? r.title : QString(), r.byline, r.contentHtml);
             if (!self->m_store.setReaderHtml(id, url, r.contentHtml))
                 return emit self->readerFailed(itemKey(id), "Could not save Reader View for this article");
             // A saved page's new Reader text may name images it has no copy of yet.

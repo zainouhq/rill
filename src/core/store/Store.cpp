@@ -2305,9 +2305,12 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
     if (!beginBulk(true)) return 0;
     qint64 id = 0;
     QSqlQuery find(m_db);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?) ORDER BY guid = ? DESC, guid = ? DESC LIMIT 1");
+    // A rule saves the link without its login. While that has no text, it is the same link.
+    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND (guid IN (?, ?) OR (guid = ? AND reader_html IS NULL "
+                 "AND EXISTS (SELECT 1 FROM saved_items s WHERE s.article_id = articles.id AND s.text_wanted))) "
+                 "ORDER BY guid = ? DESC, guid = ? DESC LIMIT 1");
     find.addBindValue(feedId); find.addBindValue(url); find.addBindValue(exact);
-    find.addBindValue(QUrl(url).toString(QUrl::RemoveUserInfo));   // as a rule saves it
+    find.addBindValue(QUrl(url).toString(QUrl::RemoveUserInfo));
     find.addBindValue(exact); find.addBindValue(url);
     if (!exec(find, "saveReadLater/find")) return endBulk(false), 0;
     if (find.next()) {
@@ -2346,8 +2349,9 @@ bool Store::saveForRule(const ArticleRecord& article, int& saved) {
     const auto feed = readLaterFeed();
     if (!feed) return false;
     QSqlQuery find(m_db);
-    find.prepare("SELECT 1 FROM articles WHERE feed_id = ? AND guid IN (?, ?)");
-    find.addBindValue(*feed); find.addBindValue(url); find.addBindValue(normalizeWebUrl(article.url).toString());
+    find.prepare("SELECT 1 FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?)");   // a person's has its login
+    find.addBindValue(*feed); find.addBindValue(url); find.addBindValue(readLaterUrl(article.url).toString());
+    find.addBindValue(normalizeWebUrl(article.url).toString());
     if (!exec(find, "saveForRule/find")) return false;
     if (find.next()) return true;
     find.finish();

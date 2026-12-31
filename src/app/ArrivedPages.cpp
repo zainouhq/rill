@@ -56,7 +56,7 @@ std::optional<ArrivedPages::Attempt> ArrivedPages::attempt(const Store::ArrivedP
 void ArrivedPages::setAttempt(const Store::ArrivedPage& page, const std::optional<Attempt>& value) {
     auto all = m_notes.value(kAttempts);
     if (value) all[page.uid] = QJsonArray{value->count, value->next, page.id};
-    else all.remove(page.uid);
+    else if (attempt(page)) all.remove(page.uid);
     m_notes.set(kAttempts, all);
 }
 
@@ -69,8 +69,12 @@ void ArrivedPages::setOnline(bool online) {
     m_online = online;
     if (!online) return;
     m_silent = 0;
-    m_again = m_quiet;
+    endRests();
     if (m_started) lookIn(0);
+}
+
+void ArrivedPages::endRests() {
+    for (auto& rest : m_quiet) rest = QDeadlineTimer(0);
 }
 
 // Never later than planned already.
@@ -90,12 +94,11 @@ void ArrivedPages::look() {
         if (m_opened.contains(candidate.id) || (!candidate.byRule && !m_others)) return false;
         const auto before = attempt(candidate);
         if (before && before->count > m_timing.retryS.size()) return false;
-        const bool due = !before || before->next <= now;
-        if (due && !m_quiet.contains(QUrl(candidate.url).host())) {
-            if (!m_uncounted.contains(candidate.uid)) return true;
-            uncounted.insert(candidate.uid);
-        }
-        if (!due) wait = std::min(wait, (before->next - now) * 1000);
+        if (before && before->next > now) wait = std::min(wait, (before->next - now) * 1000);
+        else if (const auto rest = m_quiet.constFind(QUrl(candidate.url).host()); rest != m_quiet.cend())
+            wait = std::min(wait, std::max<qint64>(rest->remainingTime(), 0));
+        else if (m_uncounted.contains(candidate.uid)) uncounted.insert(candidate.uid);
+        else return true;
         later = true;
         return false;
     };
@@ -105,12 +108,8 @@ void ArrivedPages::look() {
         if (!m_store.readLaterArrivedPage(page, eligible)) return;
     }
     if (!page) {
-        // All had their turn.
-        if (!m_again.isEmpty()) {
-            m_quiet.subtract(std::exchange(m_again, {}));
-            return look();
-        }
-        m_quiet.clear();
+        // All others had their turn.
+        if (m_quiet.removeIf([](const auto& website) { return website.value().hasExpired(); })) return look();
         if (later) m_next.start(int(wait));
         return;
     }
@@ -130,12 +129,9 @@ void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) 
     }
     m_online = outcome.answered;
     m_silent = m_online ? 0 : m_silent + 1;
-    if (!m_online) {
-        m_quiet.insert(QUrl(page.url).host());
-        m_again.remove(QUrl(page.url).host());
-    }
+    if (m_online) endRests();
+    else m_quiet[QUrl(page.url).host()] = QDeadlineTimer(m_timing.restMs);
     const bool rest = m_silent && m_silent % 3 == 0;
-    if (m_online || rest) m_again = m_quiet;
     m_next.start(rest ? m_timing.restMs : m_timing.pauseMs);
     // Someone who opened it meanwhile waits for the request made for them, or has read what it brought.
     if (!std::exchange(m_shown, false) && !m_opened.contains(page.id)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
