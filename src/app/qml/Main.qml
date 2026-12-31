@@ -789,7 +789,7 @@ ApplicationWindow {
             confirm.message = "Dismiss this note? It is deleted on all your synced devices, and this can't be undone. To keep the text, copy it first."
             confirm.show()
         }
-        function onRemoveAccount(id) { win.confirmAction = "removeAccount"; win.confirmAccountId = id; confirm.message = "Remove this account and its articles from Rill?"; confirm.show() } }
+        function onRemoveAccount(id) { win.confirmAction = "removeAccount"; win.confirmAccountId = id; confirm.message = "Remove this account and its articles from Rill?" + editor.rulesNote(App.rulesLimitedTo("account", id)); confirm.show() } }
     Toast {
         id: toast
         enabled: !win.modal

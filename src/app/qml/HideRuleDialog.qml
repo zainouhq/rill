@@ -2,38 +2,54 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import Rill
 
-// Adds or edits a rule that hides articles. The preview runs the same matcher
-// as the library, a moment after typing stops.
+// Adds or edits a rule that hides articles or acts on new ones. The preview runs the same
+// matcher as the library, a moment after typing stops.
 Dialog {
     id: dlg
     property var ruleId: 0
     property bool regex: false
-    property bool matchTitle: true
-    property bool matchSummary: true
+    property var fields: ({})                // which parts of an article the pattern is looked for in
+    property bool acts: false                // on new articles, instead of hiding
+    property bool markRead: false
+    property bool star: false
     property bool ruleEnabled: true
+    property var scopes: []                  // App.ruleScopes() as of opening
+    property string storedScope: ""
+    // A place missing from the list keeps the rule's limit: saving must never widen it to everywhere.
+    readonly property var scope: scopes[where.currentIndex] || ({ key: storedScope, kind: storedScope.split(":")[0], path: "" })
+    // Everything new in one place needs no pattern.
+    readonly property bool patternOptional: acts && (scope.kind === "folder" || scope.kind === "feed")
     property bool committed: false
     property var preview: ({})
     title: ruleId ? "Edit rule" : "New rule"
 
     function begin(rule) {
-        ruleId = rule ? rule.id : 0
-        regex = rule ? rule.regex : false
-        matchTitle = rule ? rule.title : true
-        matchSummary = rule ? rule.summary : true
-        ruleEnabled = rule ? rule.enabled : true
+        const from = rule || { id: 0, pattern: "", regex: false, title: true, summary: true, author: false, text: false, link: false,
+                               enabled: true, acts: false, markRead: false, star: false, scope: "" }
+        ruleId = from.id
+        regex = from.regex
+        fields = { title: from.title, summary: from.summary, author: from.author, text: from.text, link: from.link }
+        acts = from.acts
+        markRead = from.markRead
+        star = from.star
+        ruleEnabled = from.enabled
+        storedScope = from.scope
+        scopes = App.ruleScopes()
+        where.currentIndex = scopes.findIndex(s => s.key === from.scope)
         committed = false
         App.cancelHideRulePreview()
         preview = ({})
-        pattern.text = rule ? rule.pattern : ""
+        pattern.text = from.pattern
         error.text = ""
         show()
         pattern.focusInput()
         previewTimer.restart()
     }
     function current() {
-        return { id: ruleId, pattern: pattern.text, regex: regex, title: matchTitle, summary: matchSummary, enabled: ruleEnabled }
+        return Object.assign({ id: ruleId, pattern: pattern.text, regex: regex, enabled: ruleEnabled,
+                               acts: acts, markRead: markRead, star: star, scope: scope.key }, fields)
     }
-    // A scan already running describes the old pattern: drop its result.
+    // A scan already running describes the old rule: drop its result.
     function changed() { error.text = ""; App.cancelHideRulePreview(); previewTimer.restart() }
     function submit() {
         if (!open) return
@@ -41,6 +57,7 @@ Dialog {
         const message = App.saveHideRule(current())
         if (message) {
             error.text = message
+            previewTimer.restart()           // what was typed last may not have been scanned yet
             pattern.focusInput()
             scrollToTop()
             return
@@ -54,8 +71,11 @@ Dialog {
         id: previewTimer
         interval: 250
         onTriggered: {
-            if (pattern.text.trim()) App.requestHideRulePreview(dlg.current())
-            else { App.cancelHideRulePreview(); dlg.preview = ({}) }
+            if (!pattern.text.trim() && !dlg.patternOptional) { App.cancelHideRulePreview(); dlg.preview = ({}); return }
+            // What matches does not depend on the action, so show it before one is chosen.
+            const rule = dlg.current()
+            if (rule.acts && !rule.star) rule.markRead = true
+            App.requestHideRulePreview(rule)
         }
     }
     Connections {
@@ -71,37 +91,79 @@ Dialog {
         font.family: Style.desktop.uiFamily
         font.pixelSize: Style.px(12)
     }
+    component Switch: SettingRow {
+        id: row
+        property string name: ""
+        property bool checked: false
+        signal toggled(bool on)
+        surface: Theme.darkBackground
+        Toggle { label: row.label; objectName: row.name; checked: row.checked; onToggled: function(c) { row.toggled(c); dlg.changed() } }
+    }
+    component Field: Switch {
+        required property string field
+        checked: dlg.fields[field] === true
+        onToggled: function(on) { dlg.fields = Object.assign({}, dlg.fields, { [field]: on }) }
+    }
 
     TextField {
         id: pattern
         objectName: "rulePattern"
         width: parent.width
         height: Style.fit(32)
-        placeholder: dlg.regex ? "Regular expression" : "Word or phrase"
+        placeholder: (dlg.regex ? "Regular expression" : "Word or phrase") + (dlg.patternOptional ? ", or empty for every new article" : "")
         onTextChanged: dlg.changed()
         onAccepted: dlg.submit()
     }
     Dialog.Feedback { id: error; objectName: "ruleError"; font.pixelSize: Style.px(12) }
-    SettingRow {
-        surface: Theme.darkBackground
-        label: "Regular expression"
-        hint: dlg.regex ? "Case is ignored unless the pattern starts with (?-i)" : "Off: matches whole words and phrases, ignoring case"
-        Toggle { label: "Regular expression"; objectName: "ruleRegex"; checked: dlg.regex; onToggled: function(c) { dlg.regex = c; dlg.changed() } }
-    }
-    SettingRow {
-        surface: Theme.darkBackground
-        label: "Match titles"
-        Toggle { label: "Match titles"; objectName: "ruleTitle"; checked: dlg.matchTitle; onToggled: function(c) { dlg.matchTitle = c; dlg.changed() } }
-    }
-    SettingRow {
-        surface: Theme.darkBackground
-        label: "Match summaries"
-        Toggle { label: "Match summaries"; objectName: "ruleSummary"; checked: dlg.matchSummary; onToggled: function(c) { dlg.matchSummary = c; dlg.changed() } }
-    }
-    SettingRow {
-        surface: Theme.darkBackground
-        label: "Enabled"
-        Toggle { label: "Enabled"; objectName: "ruleEnabled"; checked: dlg.ruleEnabled; onToggled: function(c) { dlg.ruleEnabled = c; dlg.changed() } }
+    Column {
+        width: parent.width
+        Switch {
+            name: "ruleRegex"
+            label: "Regular expression"
+            hint: dlg.regex ? "Case is ignored unless the pattern starts with (?-i)" : "Off: matches whole words and phrases, ignoring case"
+            checked: dlg.regex
+            onToggled: function(on) { dlg.regex = on }
+        }
+        Field { name: "ruleTitle"; field: "title"; label: "Match titles" }
+        Field { name: "ruleSummary"; field: "summary"; label: "Match summaries" }
+        Field { name: "ruleAuthor"; field: "author"; label: "Match authors" }
+        Field { name: "ruleText"; field: "text"; label: "Match text"; hint: "Only the first 10,000 characters are examined." }
+        Field { name: "ruleLink"; field: "link"; label: "Match links"; hint: "The article's address, not links in its text." }
+        SettingRow {
+            id: whereRow
+            surface: Theme.darkBackground
+            label: "Where"
+            // The list shows a name in its place in the tree. Closed, it needs the way there.
+            hint: dlg.scope.kind === "folder" ? dlg.scope.path + ", with its subfolders" : dlg.scope.kind === "feed" ? dlg.scope.path : ""
+            Picker {
+                id: where
+                objectName: "ruleScope"
+                label: "Where the rule applies"
+                width: Math.min(Style.fit(220), whereRow.width)
+                texts: dlg.scopes.map(s => s.name + (s.kind === "account" || s.kind === "folder" ? " (" + s.kind + ")" : ""))
+                indent: index => dlg.scopes[index].depth
+                onActivated: dlg.changed()
+            }
+        }
+        SettingRow {
+            id: what
+            surface: Theme.darkBackground
+            label: "What to do"
+            hint: dlg.acts ? "Only articles that arrive from now on are changed." : "Starred and Read Later articles are never hidden."
+            SettingSegments {
+                surface: Theme.darkBackground
+                availableWidth: what.width
+                name: "ruleKind"
+                options: [false, true]
+                value: dlg.acts
+                format: acts => acts ? "Act on new articles" : "Hide"
+                describe: acts => acts ? "Act on new articles" : "Hide articles"
+                onChosen: acts => { dlg.acts = acts; dlg.changed() }
+            }
+        }
+        Switch { visible: dlg.acts; name: "ruleMarkRead"; label: "Mark as read"; checked: dlg.markRead; onToggled: function(on) { dlg.markRead = on } }
+        Switch { visible: dlg.acts; name: "ruleStar"; label: "Star"; checked: dlg.star; onToggled: function(on) { dlg.star = on } }
+        Switch { name: "ruleEnabled"; label: "Enabled"; checked: dlg.ruleEnabled; onToggled: function(on) { dlg.ruleEnabled = on } }
     }
     Caption {
         id: previewText
@@ -115,12 +177,11 @@ Dialog {
             if (p.error) return p.error
             if (p.count === undefined) return ""
             if (p.count === 0) return "Matches no articles now."
-            const head = (p.count === 1 ? "Hides 1 article" : "Hides " + p.count + " articles")
+            const head = (dlg.acts ? "Matches " : "Hides ") + (p.count === 1 ? "1 article" : p.count + " articles") + (dlg.acts ? " now" : "")
                          + (p.unread ? " (" + p.unread + " unread)" : "") + ", such as:"
             return [head].concat(p.titles.map(t => "• " + t)).join("\n")
         }
     }
-    Caption { color: dlg.hintColor; text: "Starred and Read Later articles are never hidden." }
     buttons: [
         Dialog.Action { glyph: "Cancel"; label: "Cancel (Esc)"; onClicked: dlg.close() },
         Dialog.Action { objectName: "saveRule"; glyph: "Save"; label: "Save (Enter)"; active: true; onClicked: dlg.submit() }

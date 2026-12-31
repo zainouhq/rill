@@ -1070,9 +1070,10 @@ QVariantMap AppController::removalCounts(const QVariant& feedIdValue) {
     if (!m_store.endBulk() || !counts) return {};
     QByteArray identity;
     QDataStream out(&identity, QIODevice::WriteOnly);
-    out << feedId << feed->accountId << feed->remoteId << feed->title << feed->url << feed->addressRevision << counts->fingerprint;
+    const int rules = rulesLimitedTo("feed", feedId);
+    out << feedId << feed->accountId << feed->remoteId << feed->title << feed->url << feed->addressRevision << counts->fingerprint << rules;
     const auto token = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex();
-    return {{"articles", counts->articles}, {"starred", counts->starred}, {"title", feed->title},
+    return {{"articles", counts->articles}, {"starred", counts->starred}, {"rules", rules}, {"title", feed->title},
             {"url", QUrl(feed->url).toDisplayString(QUrl::RemoveUserInfo)}, {"token", QString::fromLatin1(token)}};
 }
 
@@ -2306,12 +2307,14 @@ void AppController::setStatus(const QString& s, bool error) {
 // ---- rules --------------------------------------------------------------
 
 namespace {
+QString scopeKey(const QString& kind, qint64 id) { return kind + ':' + QString::number(id); }
 QVariantMap ruleMap(const FilterRule& rule) {
     return {{"id", itemKey(rule.id)}, {"pattern", rule.pattern}, {"regex", rule.regex},
             {"title", rule.title}, {"summary", rule.summary}, {"author", rule.author}, {"text", rule.text},
             {"link", rule.link}, {"enabled", rule.enabled}, {"acts", rule.kind == FilterRule::Kind::Act},
-            {"markRead", rule.markRead}, {"star", rule.star}, {"account", itemKey(rule.accountId)},
-            {"folder", itemKey(rule.folderId)}, {"feed", itemKey(rule.feedId)}};
+            {"markRead", rule.markRead}, {"star", rule.star},
+            {"scope", rule.feedId ? scopeKey("feed", rule.feedId) : rule.folderId ? scopeKey("folder", rule.folderId)
+                      : rule.accountId ? scopeKey("account", rule.accountId) : QString()}};
 }
 // An editor that leaves something out keeps what the stored rule says.
 FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
@@ -2324,8 +2327,14 @@ FilterRule ruleFrom(const QVariantMap& map, const Store& store) {
                                      {"author", &rule.author}, {"text", &rule.text}, {"link", &rule.link},
                                      {"enabled", &rule.enabled}, {"markRead", &rule.markRead}, {"star", &rule.star}})
         *field = map.value(key, *field).toBool();
-    for (const auto& [key, field] : {std::pair{"account", &rule.accountId}, {"folder", &rule.folderId}, {"feed", &rule.feedId}})
-        *field = map.value(key, *field).toLongLong();
+    if (map.contains("scope")) {
+        const auto scope = map.value("scope").toString();
+        const auto kind = scope.section(':', 0, 0);
+        const auto id = scope.section(':', 1).toLongLong();
+        rule.accountId = kind == "account" ? id : 0;
+        rule.folderId = kind == "folder" ? id : 0;
+        rule.feedId = kind == "feed" ? id : 0;
+    }
     if (map.contains("acts")) rule.kind = map.value("acts").toBool() ? FilterRule::Kind::Act : FilterRule::Kind::Hide;
     return rule;
 }
@@ -2375,6 +2384,42 @@ QString AppController::setHideRuleEnabled(const QVariant& id, bool enabled) {
 
 bool AppController::removeHideRule(const QVariant& id) {
     return m_store.removeFilterRule(id.toLongLong());
+}
+
+QVariantList AppController::ruleScopes() {
+    QVariantList scopes{QVariantMap{{"key", ""}, {"name", "Everywhere"}, {"kind", ""}, {"depth", 0}, {"path", "Everywhere"}}};
+    const auto add = [&](const QString& kind, qint64 id, const QString& name, int depth, const QString& above) {
+        const auto path = above.isEmpty() ? name : above + " › " + name;
+        scopes << QVariantMap{{"key", scopeKey(kind, id)}, {"name", name}, {"kind", kind}, {"depth", depth}, {"path", path}};
+        return path;
+    };
+    const auto accounts = m_store.accounts();
+    QHash<QString, int> names;
+    for (const auto& account : accounts) ++names[account.name];
+    for (const auto& account : accounts) {
+        if (account.kind == "readlater") continue;
+        const auto tree = m_store.subscriptions(account.id);
+        const auto inside = [&](auto& self, qint64 parent, int depth, const QString& path) -> void {
+            for (const auto& folder : tree.folders.value(parent))
+                self(self, folder.id, depth + 1, add("folder", folder.id, folder.title, depth, path));
+            for (const auto& feed : tree.feeds.value(parent)) add("feed", feed.id, displayTitle(feed), depth, path);
+        };
+        inside(inside, 0, 1, add("account", account.id, names[account.name] > 1 ? accountLabel(account) : account.name, 0, {}));
+    }
+    return scopes;
+}
+
+int AppController::rulesLimitedTo(const QString& kind, const QVariant& idValue) {
+    const auto id = idValue.toLongLong();
+    int count = 0;
+    for (const auto& rule : m_store.filterRules()) {
+        if (kind == "feed") count += rule.feedId == id;
+        else if (kind == "folder") count += rule.folderId == id;   // what is inside it moves up
+        else if (rule.accountId) count += rule.accountId == id;
+        else if (rule.folderId) count += m_store.folder(rule.folderId).value_or(FolderRecord{}).accountId == id;
+        else if (rule.feedId) count += m_store.feed(rule.feedId).value_or(FeedRecord{}).accountId == id;
+    }
+    return count;
 }
 
 QVariantMap AppController::hideRuleSummary() const {

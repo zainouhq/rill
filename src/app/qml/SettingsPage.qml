@@ -33,7 +33,7 @@ FocusScope {
         spacings.options = withCurrent([140, 160, 180], App.settings.readingLineHeight)
         search.text = ""
         fontField.text = App.settings.readingFont
-        hiddenCount = App.hideRuleSummary().hidden
+        refreshRules()
         refreshExports()
         currentSection = 0
         browsing = narrow
@@ -319,9 +319,27 @@ FocusScope {
     property int focusRule: -1
     property string focusPart: ""
     property int hiddenCount: 0
+    property var rulePlaces: ({})            // the path of each place that a rule is limited to
+    function refreshRules() {
+        hiddenCount = App.hideRuleSummary().hidden
+        const places = {}
+        if (App.hideRules.some(r => r.scope)) for (const scope of App.ruleScopes()) places[scope.key] = scope.path
+        rulePlaces = places
+    }
+    // What the rule does, what it looks for and where.
+    function ruleSummary(rule) {
+        const list = names => names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1]
+        const does = list([rule.markRead ? "mark as read" : "", rule.star ? "star" : ""].filter(n => n))
+        const fields = list([["title", "titles"], ["summary", "summaries"], ["author", "authors"], ["text", "text"], ["link", "links"]]
+                            .filter(([field]) => rule[field]).map(([, name]) => name))
+        return [rule.acts ? does.charAt(0).toUpperCase() + does.slice(1) : "Hide",
+                rule.pattern ? (rule.regex ? "Regular expression" : "Words") + " in " + fields : "",
+                rule.scope ? rulePlaces[rule.scope] || "" : "Everywhere",
+                rule.enabled ? "" : "off"].filter(part => part).join(" · ")
+    }
     Connections {
         target: App
-        function onHideRulesChanged() { page.hiddenCount = App.hideRuleSummary().hidden }
+        function onHideRulesChanged() { page.refreshRules() }
         // Stars and refreshes change what rules hide too.
         function onArticleDetailsChanged() { if (page.open) page.hiddenCount = App.hideRuleSummary().hidden }
     }
@@ -719,9 +737,10 @@ FocusScope {
 
                 Section {
                     id: hidden
-                    title: "Filters"
+                    title: "Rules"
                     icon: Icons.eyeSlash
-                    entries: [[showRow, ""], [addRuleRow, "add rule phrase regex"]]
+                    aliases: "filters"
+                    entries: [[showRow, ""], [addRuleRow, "hide phrase regex mark read star author folder"]]
                     Panel {
                         SettingRow {
                             id: showRow
@@ -737,10 +756,8 @@ FocusScope {
                                 required property int index
                                 required property var modelData
                                 labelName: "hideRule"
-                                label: modelData.pattern
-                                hint: (modelData.regex ? "Regular expression" : "Words") + " in "
-                                      + (modelData.title && modelData.summary ? "titles and summaries" : modelData.title ? "titles" : "summaries")
-                                      + (modelData.enabled ? "" : " · off")
+                                label: modelData.pattern || "Every new article"
+                                hint: page.ruleSummary(modelData)
                                 Component.onCompleted: {
                                     if (index !== page.focusRule) return
                                     page.focusRule = -1
@@ -750,7 +767,7 @@ FocusScope {
                                 }
                                 Toggle {
                                     id: enabledToggle
-                                    label: "Enable rule " + ruleRow.modelData.pattern
+                                    label: "Enable rule " + ruleRow.label
                                     objectName: "hideRuleEnabled"
                                     checked: ruleRow.modelData.enabled
                                     onToggled: function(c) {
@@ -773,7 +790,7 @@ FocusScope {
                                 }
                             }
                         }
-                        SettingRow { id: addRuleRow; label: "Hide articles"; hint: "Match a word, phrase or regular expression in the title or summary."
+                        SettingRow { id: addRuleRow; label: "Add a rule"; hint: "Hide articles that match a word, phrase or regular expression, or mark new ones as read or star them."
                             SettingAction { id: addRule; glyph: "Add rule"; label: "Add rule…"; onClicked: { forceActiveFocus(); page.focusRule = -1; page.editHideRule(null) } } }
                     }
                 }

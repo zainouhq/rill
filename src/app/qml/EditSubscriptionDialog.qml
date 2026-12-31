@@ -12,6 +12,7 @@ Dialog {
     property bool busy: false
     property var remote: null
     property var counts: ({})
+    property int rules: 0                   // that apply only to what is removed
     property var choices: []
     property var originalParentId: 0
     // Miniflux deletes a category's feeds with it: only an empty one may be removed.
@@ -38,7 +39,7 @@ Dialog {
             const snapshot = App.removalCounts(id)
             if (snapshot.articles === undefined) { App.toast("Could not count articles."); return }
             showSnapshot(snapshot)
-        }
+        } else if (remove) rules = App.rulesLimitedTo("folder", id)
         if (!remove && !remote) {
             choices = App.folderChoices(feed ? 0 : id)
             originalParentId = feed ? details.folderId : details.parentId
@@ -55,8 +56,14 @@ Dialog {
 
     function showSnapshot(snapshot) {
         counts = snapshot
+        rules = snapshot.rules
         name.text = snapshot.title
         url.text = snapshot.url
+    }
+
+    // The rest of a question about removing something that rules may be limited to.
+    function rulesNote(count) {
+        return !count ? "" : count === 1 ? " 1 rule that applies only there is removed too." : " " + count + " rules that apply only there are removed too."
     }
 
     function finish() { committed = true; close() }
@@ -162,7 +169,8 @@ Dialog {
     Caption {
         objectName: "removalMessage"
         visible: dlg.removing
-        text: !visible ? "" : dlg.feed
+        text: !visible ? "" : question + (dlg.blocked ? "" : dlg.rulesNote(dlg.rules))
+        readonly property string question: dlg.feed
             ? (dlg.remote ? "Unsubscribe on " + dlg.remote.accountName + " and delete local copies of "
                           : "Permanently delete this subscription and ") + dlg.counts.articles
                 + (dlg.counts.articles === 1 ? " article" : " articles") + " (" + dlg.counts.starred + " starred)?"
