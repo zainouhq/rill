@@ -3056,9 +3056,13 @@ private slots:
                                                std::tuple{"token@xn--bcher-kva.de", "https://token@xn--bcher-kva.de/b", "bücher.de"},
                                                std::tuple{"例子.中国/新闻?密钥=abcdef123", "https://例子.中国/新闻?密钥=abcdef123", "例子.中国"},
                                                std::tuple{"密钥？密钥=abc", "https://blog.example/c?密钥=abc", "blog.example"},
+                                               std::tuple{"by token@blog.example", "https://token:x-oauth-basic@blog.example/d", "blog.example"},
+                                               std::tuple{"what?a=b", "", "x"},
                                                std::tuple{"blog.example/private/abc", "https://blog.example/private/abc", "blog.example"},
+                                               std::tuple{"blog.example:8443/private/key", "https://blog.example:8443/private/key", "blog.example"},
+                                               std::tuple{"xn--bcher-kva.de/rss/key", "https://xn--bcher-kva.de/rss/key", "bücher.de"},
                                                std::tuple{"/r/linux weekly", "https://blog.example/r/linux", "/r/linux weekly"}}) {
-            ParsedItem it; it.guid = url; it.title = QString::fromUtf8(title); it.url = QString::fromUtf8(url); it.publishedAt = QDateTime::currentDateTimeUtc();
+            ParsedItem it; it.guid = it.title = QString::fromUtf8(title); it.url = QString::fromUtf8(url); it.publishedAt = QDateTime::currentDateTimeUtc();
             n.items << it;
             const auto one = n.arrive({});
             QCOMPARE(one.size(), 1);
@@ -3072,6 +3076,11 @@ private slots:
         QCOMPARE(post.size(), 1);
         QCOMPARE(post.first().title, "x");
         QCOMPARE(post.first().text, "Post");
+        it.guid = "Post 2"; it.url += "2";
+        n.items << it;
+        const auto many = n.arrive({"A", "B", "C"});
+        QCOMPARE(many.size(), 1);
+        QCOMPARE(many.first().text, "x");
     }
     void aNotificationOpensItsArticle() {
         News n;
@@ -3169,6 +3178,19 @@ private slots:
         QCOMPARE(edited.last().first().toString(), QString());
         QCOMPARE(n.desktop->shown.size(), 1);
         QCOMPARE(n.desktop->shown.first().text, "Fresh");
+        // One older than the library's limits stays while it is announced, also with a cleaning under way.
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.notify = rule.markRead = true; rule.feedId = n.feed;
+        QVERIFY(n.e.store.saveFilterRule(rule).error.isEmpty());
+        const auto then = QDateTime::currentDateTimeUtc().addDays(-40).toString(Qt::RFC2822Date).toUtf8();
+        server.routeStatic("/feed", 200, feed("<item><title>Old</title><guid>3</guid><pubDate>" + then + "</pubDate></item><item><title>Backlog</title><guid>1</guid></item>"));
+        n.e.c.editFeed(n.feed, "Daily", server.baseUrl() + "/one", 0);
+        QTRY_COMPARE(edited.size(), 3);
+        QCOMPARE(n.desktop->shown.size(), 2);
+        QCOMPARE(n.desktop->shown.last().text, "Old");
+        const auto old = n.desktop->shown.last().target;
+        n.e.engine.setRetentionDays(30);
+        n.arrive({});
+        QVERIFY(n.e.store.article(old));
     }
     // Old for the library's limits, but new here: a click still finds it. The next cleaning takes it.
     void anOldArticleStaysWhileItIsAnnounced() {

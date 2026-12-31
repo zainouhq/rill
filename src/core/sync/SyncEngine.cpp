@@ -337,12 +337,15 @@ QString SyncEngine::pendingConflict(qint64 accountId, const SubscriptionChange& 
     return {};
 }
 
+void SyncEngine::announce(const QList<RuleNotice>& notices) {
+    for (const auto& notice : notices) m_announced << notice.article;
+    emit articlesMatched(notices);
+}
+
 void SyncEngine::runNext() {
     // Also when another round follows: on a slow connection one may always.
-    if (const auto matched = m_jobs.isEmpty() ? std::exchange(m_matched, {}) : QList<RuleNotice>(); !matched.isEmpty()) {
-        for (const auto& notice : matched) m_announced << notice.article;
-        emit articlesMatched(matched);
-    }
+    if (const auto matched = m_jobs.isEmpty() ? std::exchange(m_matched, {}) : QList<RuleNotice>(); !matched.isEmpty())
+        announce(matched);
     if (m_jobs.isEmpty() && m_followUp) {
         m_followUp = false;
         queueAccounts(std::exchange(m_followUpForce, false));   // syncing stays on: one run, as far as listeners can tell

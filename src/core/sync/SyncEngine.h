@@ -41,6 +41,8 @@ public:
     void setClock(std::function<qint64()> now) { m_now = std::move(now); }
     bool isSyncing() const { return m_syncing; }
     ActionQueue& queue() { return m_queue; }
+    // Says articlesMatched(). The next cleaning leaves these articles, so that they can be opened from there.
+    void announce(const QList<RuleNotice>& notices);
     qint64 backoffSeconds(int failCount) const;
 
 public slots:
@@ -62,7 +64,8 @@ signals:
     void actionsDropped(qint64 accountId, int count);
     // After a run that asked servers or websites, before finished(): whether any of them answered, if only with a refusal.
     void connectionChecked(bool online);
-    // After each round of the queued accounts, before finished(): what rules with Notify matched in all of them.
+    // What rules with Notify matched: after each round of the queued accounts, before finished(), in all of them,
+    // and when announce() is called.
     void articlesMatched(const QList<rill::RuleNotice>& notices);
     void finished();
 
@@ -99,7 +102,7 @@ private:
     QHash<qint64, qint64> m_lastPruneAt;
     bool m_syncing = false;
     QList<RuleNotice> m_matched;                        // for articlesMatched()
-    QList<qint64> m_announced;                          // by it, since the last run ended
+    QList<qint64> m_announced;                          // since the last run ended
     bool m_asked = false, m_answered = false;           // servers and websites, in this run
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;

@@ -1055,7 +1055,7 @@ void AppController::editFeed(const QVariant& idValue, const QString& title, cons
         if (ok && candidate) {
             m_readLater.setOnline(true);
             emit feedAddressChanged(feed->accountId);
-            if (m_announcements && !notices.isEmpty()) m_announcements->announce(notices);
+            if (!notices.isEmpty()) m_engine.announce(notices);
         }
         emit feedEditFinished(ok ? QString() : QStringLiteral("Could not save subscription."));
     };

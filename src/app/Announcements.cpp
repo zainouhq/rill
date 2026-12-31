@@ -23,11 +23,17 @@ bool holdsAddress(QString name, const QStringList& own) {
         if (const auto match = address.match(name); match.hasMatch() || !match.isValid()) return true;
         for (const auto& text : own) {
             const QUrl url(text);
-            const auto has = [&name](const QString& part) { return name.contains(part.normalized(QString::NormalizationForm_KC)); };
-            const auto login = url.password().isEmpty() ? url.userName(QUrl::FullyDecoded) : url.password(QUrl::FullyDecoded);
+            // glued: the end of an address, however its host is written. On its own, a path may be a name, as /r/linux.
+            const auto has = [&name](QString part, bool glued = false) {
+                part = part.normalized(QString::NormalizationForm_KC);
+                for (auto at = name.indexOf(part, glued ? 1 : 0); at >= 0; at = name.indexOf(part, at + 1))
+                    if (!glued || !name[at - 1].isSpace()) return true;
+                return false;
+            };
+            for (const auto& login : {url.userName(QUrl::FullyDecoded), url.password(QUrl::FullyDecoded)})
+                if (!login.isEmpty() && has(login + u'@')) return true;
             const auto path = url.path(QUrl::FullyDecoded), query = url.query(QUrl::FullyDecoded);
-            if ((!login.isEmpty() && has(login + u'@')) || (path.size() > 1 && has(url.host() + path)) || (!query.isEmpty() && has(u'?' + query)))
-                return true;
+            if ((path.size() > 1 && has(path, true)) || (!query.isEmpty() && has(u'?' + query))) return true;
         }
         const auto decoded = QUrl::fromPercentEncoding(name.toUtf8());
         if (decoded == name) return false;
@@ -40,7 +46,10 @@ bool holdsAddress(QString name, const QStringList& own) {
 // address: that may carry a login or a key, in more ways than can be cut out safely.
 QString nameOrHost(const QString& name, const QStringList& own) {
     const auto line = Announcements::plainLine(name);
-    return line.isEmpty() || holdsAddress(name.simplified().left(2000) + u'\n' + line, own) ? QUrl(own.first()).host() : line;
+    if (!line.isEmpty() && !holdsAddress(name.simplified().left(2000) + u'\n' + line, own)) return line;
+    QString host;
+    for (const auto& address : own) if (host.isEmpty()) host = QUrl(address).host();
+    return host;
 }
 }
 
@@ -71,7 +80,7 @@ QString Announcements::plainLine(const QString& text) {
 
 void Announcements::announce(const QList<RuleNotice>& notices) {
     if (!m_settings.notifications() || !m_notifier->available() || m_windowActive()) return;
-    struct News { qint64 id; QString title, feed; };
+    struct News { qint64 id, feedId; QString title, url; };
     QList<News> news;
     struct Feed { QString name; QStringList addresses; };
     QHash<qint64, Feed> feeds;
@@ -88,16 +97,24 @@ void Announcements::announce(const QList<RuleNotice>& notices) {
                 known.name = displayTitle(*feed);
             }
         }
-        const auto& feed = feeds[a->feedId];
-        news.append({id, nameOrHost(a->title, QStringList{a->url} + feed.addresses),
-                     nameOrHost(feed.name, feed.addresses + QStringList{a->url})});
+        news.append({id, a->feedId, a->title, a->url});
+    }
+    // A feed has one name in all of them, so it must hold nothing of the address of any of its articles.
+    for (auto feed = feeds.begin(); feed != feeds.end(); ++feed) {
+        auto addresses = feed->addresses;
+        for (const auto& n : std::as_const(news)) if (n.feedId == feed.key()) addresses << n.url;
+        feed->name = nameOrHost(feed->name, addresses);
     }
     if (news.size() <= kOneByOne) {
-        for (const auto& n : std::as_const(news)) m_notifier->show(n.feed.isEmpty() ? QStringLiteral("Rill") : n.feed, n.title, n.id);
+        for (const auto& n : std::as_const(news)) {
+            const auto& feed = feeds[n.feedId];
+            m_notifier->show(feed.name.isEmpty() ? QStringLiteral("Rill") : feed.name, nameOrHost(n.title, QStringList{n.url} + feed.addresses), n.id);
+        }
         return;
     }
     QStringList names;
-    for (const auto& n : std::as_const(news)) if (!n.feed.isEmpty() && !names.contains(n.feed)) names << n.feed;
+    for (const auto& n : std::as_const(news))
+        if (const auto& name = feeds[n.feedId].name; !name.isEmpty() && !names.contains(name)) names << name;
     constexpr int kNames = 4;
     const auto more = names.size() - kNames;
     // One more name takes no more room than saying that there is one more.
