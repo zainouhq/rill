@@ -3801,9 +3801,11 @@ private slots:
         const QString address = "https://reader:secret@x/post#part";
         auto bare = item("1", address, 1), about = item("2", "https://x is down", 2), at = item("3", "https://x/ is down", 3);
         auto pipe = item("4", " https://reader:secret@x/a|b ", 4), space = item("5", "https://reader:secret@x/a b", 5);
-        bare.url = address; about.url = "https://x/down"; at.url = "https://x/at"; pipe.url = "https://reader:secret@x/a%7Cb"; space.url = space.title;
-        QVERIFY(s.upsertArticles(f.feedA, {bare, about, at, pipe, space}, 20).ok);
-        QCOMPARE(s.runArrivalRules(f.acc)->saved, 5);
+        bare.url = address; about.url = "https://x/down"; at.url = "https://x/at"; pipe.url = "https://reader:secret@x/a%7Cb"; space.url = "https://reader:secret@x/a%20b#part";
+        auto blank = item("6", "  ", 6);
+        blank.url = "https://x/blank";
+        QVERIFY(s.upsertArticles(f.feedA, {bare, about, at, pipe, space, blank}, 20).ok);
+        QCOMPARE(s.runArrivalRules(f.acc)->saved, 6);
         for (const auto& a : s.articles({ViewKind::ReadLater})) QVERIFY2(!a.title.contains("secret"), qPrintable(a.title));
         const auto title = [&](const QString& url) {
             for (const auto& a : s.articles({ViewKind::ReadLater})) if (a.url == url) return qMakePair(a.id, a.title);
@@ -3812,6 +3814,7 @@ private slots:
         QCOMPARE(title("https://x/post").second, "https://x/post");
         QCOMPARE(title("https://x/down").second, "https://x is down");
         QCOMPARE(title("https://x/at").second, "https://x/ is down");
+        QCOMPARE(title("https://x/blank").second, "https://x/blank");
         s.setReadLaterContent(title("https://x/post").first, "The page's title", {}, "<p>Text</p>");
         QCOMPARE(title("https://x/post").second, "The page's title");
     }
