@@ -2400,9 +2400,20 @@ QVariantList AppController::ruleScopes() {
         if (account.kind == "readlater") continue;
         const auto tree = m_store.subscriptions(account.id);
         const auto inside = [&](auto& self, qint64 parent, int depth, const QString& path) -> void {
-            for (const auto& folder : tree.folders.value(parent))
-                self(self, folder.id, depth + 1, add("folder", folder.id, folder.title, depth, path));
-            for (const auto& feed : tree.feeds.value(parent)) add("feed", feed.id, displayTitle(feed), depth, path);
+            // Neighbors of the same name are told apart: folders by number, as in folderChoices(), feeds by address.
+            QHash<QString, int> seen, feedNames;
+            for (const auto& folder : tree.folders.value(parent)) {
+                const int n = ++seen[folder.title];
+                const auto name = n > 1 ? QStringLiteral("%1 (%2)").arg(folder.title).arg(n) : folder.title;
+                self(self, folder.id, depth + 1, add("folder", folder.id, name, depth, path));
+            }
+            const auto feeds = tree.feeds.value(parent);
+            for (const auto& feed : feeds) ++feedNames[displayTitle(feed)];
+            for (const auto& feed : feeds) {
+                auto name = displayTitle(feed);
+                if (feedNames[name] > 1) name += " · " + QUrl(feed.url).toDisplayString(QUrl::RemoveScheme | QUrl::RemoveUserInfo).mid(2);
+                add("feed", feed.id, name, depth, path);
+            }
         };
         inside(inside, 0, 1, add("account", account.id, names[account.name] > 1 ? accountLabel(account) : account.name, 0, {}));
     }

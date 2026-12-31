@@ -322,6 +322,9 @@ FocusScope {
     property var rulePlaces: ({})            // the path of each place that a rule is limited to
     function refreshRules() {
         hiddenCount = App.hideRuleSummary().hidden
+        refreshPlaces()
+    }
+    function refreshPlaces() {
         const places = {}
         if (App.hideRules.some(r => r.scope)) for (const scope of App.ruleScopes()) places[scope.key] = scope.path
         rulePlaces = places
@@ -340,6 +343,8 @@ FocusScope {
     Connections {
         target: App
         function onHideRulesChanged() { page.refreshRules() }
+        // A sync can rename or move what a rule is limited to.
+        function onAccountStatusChanged(id) { if (page.open && !id) Qt.callLater(page.refreshPlaces) }
         // Stars and refreshes change what rules hide too.
         function onArticleDetailsChanged() { if (page.open) page.hiddenCount = App.hideRuleSummary().hidden }
     }
@@ -746,7 +751,7 @@ FocusScope {
                             id: showRow
                             label: "Show hidden articles"
                             hint: (page.hiddenCount === 1 ? "1 article is hidden now" : page.hiddenCount + " articles are hidden now")
-                                  + ". Hidden articles stay unread and are left out of counts and Mark all read."
+                                  + ". Hiding does not mark them as read. They are left out of counts and Mark all read."
                             Toggle { label: "Show hidden articles"; objectName: "showHidden"; checked: App.settings.showHidden; onToggled: function(c) { App.settings.showHidden = c } }
                         }
                         Repeater {

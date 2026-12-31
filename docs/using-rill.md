@@ -155,12 +155,13 @@ on every article. A rule can be edited, switched off or removed at any time. Rea
 
 ### Hide articles
 
-A rule that hides applies to old and new articles alike. Hidden articles stay unread, here and
-on a FreshRSS server, and are left out of lists, search, counts and Mark all read. Starred and
-Read Later articles are never hidden. Switch a rule off or edit it to bring its articles back,
-or turn on **Show hidden articles** to list them, marked “Hidden”. While shown, they count and
-are marked read like other articles. Because hidden articles stay unread, **Keep read articles**
-never removes them. Show them and mark them read to let them go.
+A rule that hides applies to old and new articles alike. Hiding does not mark them as read, here or
+on a server, but leaves them out of lists, search, counts and Mark all read. Starred and Read Later
+articles are never hidden. Switch a rule off or edit it to bring its articles back, or turn on
+**Show hidden articles** to list them, marked “Hidden”. While shown, they count and are marked read
+like other articles. **Keep read articles** removes only read articles, so hidden ones that are
+unread stay. Show them and mark them read to let them go. A rule that marks new articles as read
+does so for hidden ones too.
 
 ### Mark new articles as read or star them
 

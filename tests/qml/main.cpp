@@ -478,6 +478,11 @@ public:
         emit m_store.feedsChanged();
         return true;
     }
+    // Judges a rule by a few long articles. Otherwise that takes a library of a hundred.
+    Q_INVOKABLE void setSlowRuleLimit(bool strict) {
+        using rill::Store;
+        Store::setFilterBudget(strict ? Store::FilterBudget{100'000, 1} : Store::FilterBudget{});
+    }
     Q_INVOKABLE void clearHideRules() {
         for (const auto& rule : m_store.filterRules()) m_store.removeFilterRule(rule.id);
     }

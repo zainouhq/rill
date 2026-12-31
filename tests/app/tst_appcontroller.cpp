@@ -2912,6 +2912,13 @@ private slots:
         const auto tech = e.store.upsertFolder(folder);
         FeedRecord feed; feed.accountId = e.local(); feed.url = "https://ars.example/feed"; feed.title = "Ars"; feed.folderId = tech;
         const auto ars = e.store.upsertFeed(feed);
+        // Neighbors of the same name get what tells them apart.
+        folder.title = "Twins"; folder.parentId = news;
+        const auto twins = e.store.upsertFolder(folder);
+        feed.folderId = twins; feed.title = "News"; feed.url = "https://user:secret@one.example/feed";
+        const auto one = e.store.upsertFeed(feed);
+        feed.url = "https://two.example/feed?tag=a";
+        const auto two = e.store.upsertFeed(feed);
         feed.url = "https://untitled.example/feed"; feed.title.clear(); feed.folderId.reset();
         const auto untitled = e.store.upsertFeed(feed);
         AccountRecord account; account.kind = "freshrss"; account.name = "Work"; account.endpoint = "https://a.example"; account.username = "me";
@@ -2932,6 +2939,9 @@ private slots:
             key("folder", news) + "|News|folder|1|Local › News",
             key("folder", tech) + "|Tech|folder|2|Local › News › Tech",
             key("feed", ars) + "|Ars|feed|3|Local › News › Tech › Ars",
+            key("folder", twins) + "|Twins|folder|2|Local › News › Twins",
+            key("feed", one) + "|News · one.example/feed|feed|3|Local › News › Twins › News · one.example/feed",
+            key("feed", two) + "|News · two.example/feed?tag=a|feed|3|Local › News › Twins › News · two.example/feed?tag=a",
             key("feed", untitled) + '|' + untitledName + "|feed|1|Local › " + untitledName,
             // Two accounts of the same name are told apart by where they are. Read Later is never matched.
             key("account", first) + "|Work · me@a.example|account|0|Work · me@a.example",

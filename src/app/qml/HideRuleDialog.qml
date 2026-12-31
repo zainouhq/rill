@@ -21,6 +21,8 @@ Dialog {
     readonly property bool patternOptional: acts && (scope.kind === "folder" || scope.kind === "feed")
     property bool committed: false
     property var preview: ({})
+    property bool scanning: false            // the preview still describes the rule before the last change
+    readonly property bool previewable: pattern.text.trim() !== "" || patternOptional
     title: ruleId ? "Edit rule" : "New rule"
 
     function begin(rule) {
@@ -41,6 +43,7 @@ Dialog {
         preview = ({})
         pattern.text = from.pattern
         error.text = ""
+        previewText.held = 0
         show()
         pattern.focusInput()
         previewTimer.restart()
@@ -50,14 +53,20 @@ Dialog {
                                acts: acts, markRead: markRead, star: star, scope: scope.key }, fields)
     }
     // A scan already running describes the old rule: drop its result.
-    function changed() { error.text = ""; App.cancelHideRulePreview(); previewTimer.restart() }
+    function changed() { error.text = ""; startPreview() }
+    function startPreview() {
+        if (!scanning) previewText.held = previewText.visible ? previewText.height : 0
+        scanning = true
+        App.cancelHideRulePreview()
+        previewTimer.restart()
+    }
     function submit() {
         if (!open) return
         previewTimer.stop()
         const message = App.saveHideRule(current())
         if (message) {
             error.text = message
-            previewTimer.restart()           // what was typed last may not have been scanned yet
+            startPreview()                   // what was typed last may not have been scanned yet
             pattern.focusInput()
             scrollToTop()
             return
@@ -71,7 +80,7 @@ Dialog {
         id: previewTimer
         interval: 250
         onTriggered: {
-            if (!pattern.text.trim() && !dlg.patternOptional) { App.cancelHideRulePreview(); dlg.preview = ({}); return }
+            if (!dlg.previewable) { dlg.scanning = false; dlg.preview = ({}); return }
             // What matches does not depend on the action, so show it before one is chosen.
             const rule = dlg.current()
             if (rule.acts && !rule.star) rule.markRead = true
@@ -80,7 +89,7 @@ Dialog {
     }
     Connections {
         target: App
-        function onHideRulePreviewReady(preview) { if (dlg.open) dlg.preview = preview }
+        function onHideRulePreviewReady(preview) { if (dlg.open) { dlg.preview = preview; dlg.scanning = false } }
     }
 
     component Caption: Text {
@@ -169,10 +178,15 @@ Dialog {
         id: previewText
         objectName: "rulePreview"
         visible: text !== ""
-        color: dlg.preview.error ? Style.readable(Theme.red, Theme.darkBackground) : dlg.bodyColor
+        // The dialog keeps its size while a scan runs, so nothing moves with each letter.
+        property real held: 0
+        height: dlg.scanning ? Math.max(held, implicitHeight) : implicitHeight
+        color: dlg.preview.error && !dlg.scanning ? Style.readable(Theme.red, Theme.darkBackground) : dlg.bodyColor
         maximumLineCount: 8
         elide: Text.ElideRight
         text: {
+            if (!dlg.previewable) return ""
+            if (dlg.scanning) return "Checking what matches…"
             const p = dlg.preview
             if (p.error) return p.error
             if (p.count === undefined) return ""

@@ -909,6 +909,80 @@ Item {
                 TestSeed.removeFolder(folder)
             }
         }
+        function test_ruleEditorKeepsWhatWasEnteredForASlowRule() {
+            page.close()
+            // In a long unbroken word this ordinary pattern reads the rest of it from every letter.
+            const articles = [1, 2, 3, 4].map(n => TestSeed.addArticle("Long " + n, "<p>" + "a".repeat(12000) + "</p>", "https://fixture.example/" + n))
+            const feed = App.articleDetails(articles[0]).feedId
+            try {
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                control("rulePattern").text = "(\\w+ )?zebra"
+                const where = control("ruleScope")
+                where.currentIndex = App.ruleScopes().findIndex(s => s.key === "feed:" + feed)
+                for (const name of ["ruleRegex", "ruleText", "ruleTitle"]) press(name)
+                kind(true).clicked()
+                press("ruleStar")
+                const before = JSON.stringify(ruleDialog.current())
+                TestSeed.setSlowRuleLimit(true)
+                press("saveRule", Qt.Key_Return)
+                verify(ruleDialog.open)
+                verify(control("ruleError").visible && control("ruleError").text.indexOf("too slow to run on every article") > 0, control("ruleError").text)
+                compare(JSON.stringify(ruleDialog.current()), before)
+                compare(ruleDialog.current().scope + ruleDialog.current().text + ruleDialog.current().star, "feed:" + feed + "truetrue")
+                compare(App.hideRules.length, 0)
+                tryVerify(() => control("rulePreview").text.indexOf("too slow") > 0, 3000, control("rulePreview").text)
+                // Without the text it is fast enough.
+                TestSeed.setSlowRuleLimit(false)
+                press("ruleText")
+                press("saveRule", Qt.Key_Return)
+                verify(!ruleDialog.open, control("ruleError").text)
+            } finally {
+                TestSeed.setSlowRuleLimit(false)
+                ruleDialog.close()
+                TestSeed.clearHideRules()
+                TestSeed.removeFeed(feed)
+            }
+        }
+        function test_rulePlaceFollowsAMove() {
+            const beta = TestSeed.localFeedId("https://beta.example/feed")
+            const folder = TestSeed.putInFolder(beta, "Places")
+            try {
+                compare(App.saveHideRule({ pattern: "nothing", title: true, enabled: true, scope: "feed:" + beta }), "")
+                selectCategory("Rules")
+                const row = () => find(page, c => c.label === "nothing" && c.hint !== undefined)
+                verify(row().hint.endsWith(" › Places › Beta"), row().hint)
+                const edit = find(row(), c => c.label === "Edit rule…")
+                edit.forceActiveFocus(Qt.TabFocusReason)
+                TestSeed.removeFolder(folder)                             // as a sync can, with Settings open
+                tryVerify(() => row().hint.indexOf("Places") < 0 && row().hint.endsWith(" › Beta"), 1000, row().hint)
+                verify(edit.activeFocus)
+            } finally {
+                TestSeed.clearHideRules()
+                TestSeed.removeFolder(folder)
+            }
+        }
+        function test_deepPlacesStayReadable() {
+            page.close()
+            const folders = [TestSeed.putInFolder(TestSeed.localFeedId("https://beta.example/feed"), "Level 0")]
+            try {
+                for (let i = 1; i < 30; ++i) folders.push(TestSeed.wrapFolder(folders[i - 1], "Level " + i))
+                verify(folders.every(id => id > 0))
+                ruleDialog.begin(null)
+                tryCompare(ruleDialog, "opacity", 1)
+                const where = control("ruleScope")
+                where.currentIndex = App.ruleScopes().findIndex(s => s.key === "folder:" + folders[0])
+                compare(App.ruleScopes()[where.currentIndex].depth, 30)
+                press("ruleScope")
+                tryVerify(() => where.popup.opened)
+                const option = find(where.popup.contentItem, c => c.text === "Level 0 (folder)" && c.contentItem !== undefined)
+                verify(option.contentItem.width >= option.contentItem.implicitWidth, "room for the name: " + option.contentItem.width)
+                keyClick(Qt.Key_Escape)
+            } finally {
+                ruleDialog.close()
+                folders.forEach(id => TestSeed.removeFolder(id))
+            }
+        }
         // Feeds name themselves: markup in a name is shown, never rendered or loaded.
         function test_ruleScopeNamesArePlainText() {
             page.close()
@@ -953,8 +1027,11 @@ Item {
                 refuse("Choose at least one part")
                 press("ruleTitle")
                 tryVerify(() => preview.text.indexOf("Hides ") === 0, 2000, preview.text)
-                // The preview follows the fields.
+                // The preview follows the fields. Until it does, it does not describe the rule before.
+                const height = preview.height
                 press("ruleTitle"); press("ruleAuthor")
+                compare(preview.text, "Checking what matches…")
+                compare(preview.height, height)
                 tryCompare(preview, "text", "Matches no articles now.", 2000)
                 press("ruleTitle"); press("ruleAuthor")
                 // An empty pattern: for hiding never, for acting only in a folder or feed.

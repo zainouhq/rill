@@ -45,7 +45,8 @@ Controls.ComboBox {
         height: picker.height
         highlighted: picker.highlightedIndex === index
         text: modelData
-        leftPadding: 10 + 14 * picker.indent(index)
+        // A place far down a tree still needs room for its name.
+        leftPadding: 10 + Math.min(14 * picker.indent(index), picker.width * 0.3)
         font: picker.font
         background: Rectangle { color: option.highlighted ? Theme.selection : Theme.darkBackground }
         contentItem: Text {
