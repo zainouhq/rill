@@ -3051,15 +3051,27 @@ private slots:
         const auto token = n.arrive({"Token"});
         QCOMPARE(token.size(), 1);
         QCOMPARE(token.first().title, "x");
-        // The feed's login in an article's title, and a host with another spelling than Qt's.
+        // Parts of an article's or its feed's address, in the name of either.
         for (const auto& [title, url, host] : {std::tuple{"secret@private.example", "https://blog.example/a", "blog.example"},
-                                               std::tuple{"token@xn--bcher-kva.de", "https://token@xn--bcher-kva.de/b", "bücher.de"}}) {
-            ParsedItem it; it.guid = it.title = title; it.url = url; it.publishedAt = QDateTime::currentDateTimeUtc();
+                                               std::tuple{"token@xn--bcher-kva.de", "https://token@xn--bcher-kva.de/b", "bücher.de"},
+                                               std::tuple{"例子.中国/新闻?密钥=abcdef123", "https://例子.中国/新闻?密钥=abcdef123", "例子.中国"},
+                                               std::tuple{"密钥？密钥=abc", "https://blog.example/c?密钥=abc", "blog.example"},
+                                               std::tuple{"blog.example/private/abc", "https://blog.example/private/abc", "blog.example"},
+                                               std::tuple{"/r/linux weekly", "https://blog.example/r/linux", "/r/linux weekly"}}) {
+            ParsedItem it; it.guid = url; it.title = QString::fromUtf8(title); it.url = QString::fromUtf8(url); it.publishedAt = QDateTime::currentDateTimeUtc();
             n.items << it;
             const auto one = n.arrive({});
             QCOMPARE(one.size(), 1);
             QCOMPARE(one.first().text, QString::fromUtf8(host));
         }
+        feed.title = "other@private.example";
+        QVERIFY(n.e.store.editFeedDetails(feed, false));
+        ParsedItem it; it.guid = it.title = "Post"; it.url = "https://other@private.example/post"; it.publishedAt = QDateTime::currentDateTimeUtc();
+        n.items << it;
+        const auto post = n.arrive({});
+        QCOMPARE(post.size(), 1);
+        QCOMPARE(post.first().title, "x");
+        QCOMPARE(post.first().text, "Post");
     }
     void aNotificationOpensItsArticle() {
         News n;

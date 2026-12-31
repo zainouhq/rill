@@ -9,7 +9,7 @@
 using namespace rill;
 
 namespace {
-// Whether a name seems to contain an address, or the login of one of its own addresses.
+// Whether a name seems to contain an address, or a part of one of its own addresses that may be secret.
 bool holdsAddress(QString name, const QStringList& own) {
     // C: what holds the parts of one together. Not East Asian letters, as those languages write without spaces,
     // unless a login or a host with a path is plain to see.
@@ -23,9 +23,11 @@ bool holdsAddress(QString name, const QStringList& own) {
         if (const auto match = address.match(name); match.hasMatch() || !match.isValid()) return true;
         for (const auto& text : own) {
             const QUrl url(text);
-            const auto secret = (url.password().isEmpty() ? url.userName(QUrl::FullyDecoded) : url.password(QUrl::FullyDecoded))
-                                    .normalized(QString::NormalizationForm_KC);
-            if (!secret.isEmpty() && name.contains(secret + u'@')) return true;
+            const auto has = [&name](const QString& part) { return name.contains(part.normalized(QString::NormalizationForm_KC)); };
+            const auto login = url.password().isEmpty() ? url.userName(QUrl::FullyDecoded) : url.password(QUrl::FullyDecoded);
+            const auto path = url.path(QUrl::FullyDecoded), query = url.query(QUrl::FullyDecoded);
+            if ((!login.isEmpty() && has(login + u'@')) || (path.size() > 1 && has(url.host() + path)) || (!query.isEmpty() && has(u'?' + query)))
+                return true;
         }
         const auto decoded = QUrl::fromPercentEncoding(name.toUtf8());
         if (decoded == name) return false;
@@ -83,11 +85,12 @@ void Announcements::announce(const QList<RuleNotice>& notices) {
             if (feed) {
                 if (isWebUrl(QUrl(feed->siteUrl))) known.addresses << feed->siteUrl;
                 known.addresses << feed->url;
-                known.name = nameOrHost(displayTitle(*feed), known.addresses);
+                known.name = displayTitle(*feed);
             }
         }
         const auto& feed = feeds[a->feedId];
-        news.append({id, nameOrHost(a->title, QStringList{a->url} + feed.addresses), feed.name});
+        news.append({id, nameOrHost(a->title, QStringList{a->url} + feed.addresses),
+                     nameOrHost(feed.name, feed.addresses + QStringList{a->url})});
     }
     if (news.size() <= kOneByOne) {
         for (const auto& n : std::as_const(news)) m_notifier->show(n.feed.isEmpty() ? QStringLiteral("Rill") : n.feed, n.title, n.id);
