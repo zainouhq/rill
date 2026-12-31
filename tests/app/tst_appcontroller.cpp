@@ -2962,11 +2962,18 @@ private slots:
         folder.title = "News"; folder.parentId = tmp;
         QVERIFY(e.store.upsertFolder(folder));
         QVERIFY(e.c.removeFolder(tmp));                       // its News moves next to the other one
-        QStringList names;
-        for (const auto& scope : e.c.ruleScopes())
-            if (scope.toMap()["kind"] == "folder") names << scope.toMap()["name"].toString();
-        names.sort();
-        QCOMPARE(names, QStringList({"News", "News (2)", "News (3)"}));
+        // Nor does a feed that is called like the label of a folder.
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "https://x/feed"; feed.title = "News (folder)";
+        QVERIFY(e.store.upsertFeed(feed));
+        feed.url = "https://y/feed"; feed.title = "News";
+        QVERIFY(e.store.upsertFeed(feed));
+        QStringList labels;
+        for (const auto& value : e.c.ruleScopes()) {
+            const auto scope = value.toMap();
+            if (scope["depth"].toInt() == 1) labels << scope["name"].toString() + scope["suffix"].toString();
+        }
+        labels.sort();
+        QCOMPARE(labels, QStringList({"News", "News (2) (folder)", "News (3) (folder)", "News (folder)", "News (folder) (feed)"}));
     }
     void removalSaysHowManyRulesGoWithIt() {
         Env e;

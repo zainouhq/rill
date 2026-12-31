@@ -267,8 +267,8 @@ public:
     Q_INVOKABLE QString saveHideRule(const QVariantMap& rule);
     Q_INVOKABLE QString setHideRuleEnabled(const QVariant& id, bool enabled);
     Q_INVOKABLE bool removeHideRule(const QVariant& id);
-    // Where a rule can apply, as a tree in display order: {key, name, kind, depth, path}. The key is "" for
-    // everywhere, otherwise the kind and id, such as "feed:12".
+    // Where a rule can apply, as a tree in display order: {key, name, kind, suffix, depth, path}. The key is ""
+    // for everywhere, otherwise the kind and id, such as "feed:12". The suffix tells kinds apart in a label.
     Q_INVOKABLE QVariantList ruleScopes();
     // How many rules go when this "feed", "folder" or "account" is removed.
     Q_INVOKABLE int rulesLimitedTo(const QString& kind, const QVariant& id);

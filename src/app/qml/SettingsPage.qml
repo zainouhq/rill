@@ -327,7 +327,7 @@ FocusScope {
     function refreshPlaces() {
         const places = {}
         if (App.hideRules.some(r => r.scope)) for (const scope of App.ruleScopes())
-            places[scope.key] = scope.path + (scope.kind === "feed" ? "" : " (" + scope.kind + ")")
+            places[scope.key] = scope.path + scope.suffix
         rulePlaces = places
     }
     // What the rule does, what it looks for and where.

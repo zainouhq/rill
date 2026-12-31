@@ -2387,10 +2387,13 @@ bool AppController::removeHideRule(const QVariant& id) {
 }
 
 QVariantList AppController::ruleScopes() {
-    QVariantList scopes{QVariantMap{{"key", ""}, {"name", "Everywhere"}, {"kind", ""}, {"depth", 0}, {"path", "Everywhere"}}};
+    QVariantList scopes{QVariantMap{{"key", ""}, {"name", "Everywhere"}, {"kind", ""}, {"suffix", ""}, {"depth", 0}, {"path", "Everywhere"}}};
     const auto add = [&](const QString& kind, qint64 id, const QString& name, int depth, const QString& above) {
         const auto path = above.isEmpty() ? name : above + " › " + name;
-        scopes << QVariantMap{{"key", scopeKey(kind, id)}, {"name", name}, {"kind", kind}, {"depth", depth}, {"path", path}};
+        // A feed needs its kind only when its own name ends like the label of another place.
+        static const QRegularExpression likeLabel(" \\((account|folder|feed)\\)$");
+        const auto suffix = kind != "feed" || name.contains(likeLabel) ? " (" + kind + ')' : QString();
+        scopes << QVariantMap{{"key", scopeKey(kind, id)}, {"name", name}, {"kind", kind}, {"suffix", suffix}, {"depth", depth}, {"path", path}};
         return path;
     };
     // Neighbors of the same name are told apart by number, never by one that another of them has as its name.

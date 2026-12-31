@@ -161,7 +161,7 @@ Dialog {
                 objectName: "ruleScope"
                 label: "Where the rule applies"
                 width: Math.min(Style.fit(220), whereRow.width)
-                texts: dlg.scopes.map(s => s.name + (s.kind === "account" || s.kind === "folder" ? " (" + s.kind + ")" : ""))
+                texts: dlg.scopes.map(s => s.name + s.suffix)
                 indent: index => dlg.scopes[index].depth
                 onActivated: index => {
                     if (index < 0) return            // Enter in the list while the chosen place is missing from it
