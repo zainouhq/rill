@@ -27,7 +27,8 @@ bool dropRuleActions(QSqlQuery& q) {
     for (const auto* sql : {"DROP TRIGGER refilter_moved_feed", "DROP TRIGGER refilter_moved_folder", "DROP TABLE refilter_feeds",
                             "DROP TABLE rule_matches", "ALTER TABLE feeds DROP COLUMN backlog_revision",
                             "DROP INDEX pruned_articles_seen", "ALTER TABLE pruned_articles DROP COLUMN gone",
-                            "ALTER TABLE pruned_articles DROP COLUMN published_at",
+                            "DROP INDEX pruned_articles_published", "ALTER TABLE pruned_articles DROP COLUMN published_at",
+                            "ALTER TABLE pruned_articles DROP COLUMN url",
                             "CREATE TABLE old_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, pattern TEXT NOT NULL, "
                             "is_regex INTEGER NOT NULL DEFAULT 0, match_title INTEGER NOT NULL DEFAULT 1, "
                             "match_summary INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 1)",
@@ -3925,6 +3926,13 @@ private slots:
         // A corrected title, next to an entry with the same link and day that is new.
         QVERIFY(run({{one + two, 2}, {one + entry("Two corrected", 2, "2"), 0}}, -1));
         QVERIFY(run({{one + two, 2}, {one + two + entry("Other", 2, "2"), 1}}, -1));
+        const auto corrected = entry("Two corrected", 2, "2");
+        QVERIFY(run({{one + two, 2}, {corrected, 0}}, -1));
+        QVERIFY(run({{one + two, 2}, {one + corrected, 0}}, 0));
+        const auto unlinked = [](QString text) { return text.remove(QRegularExpression("<link>.*?</link>")); };
+        QVERIFY(run({{unlinked(one + two), 2}, {unlinked(one + corrected), 0}}, -1));
+        // A batch that shares one time: the deleted entry does not stand for the new one.
+        QVERIFY(run({{one, 1}, {one + entry("Two", 1, "2"), 1}}, 0));
     }
     void aNewServerArticleAndItsRulesAreStoredTogether() {
         Store s; QVERIFY(s.open(":memory:"));

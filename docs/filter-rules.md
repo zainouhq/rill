@@ -35,8 +35,10 @@ These are not new, so no rule acts on them:
   every day. `pruned_articles` remembers them until the feed is removed; `gone` marks those that the
   feed itself has dropped, which may be stored again.
 - what a feed had before it moved to another address, when an article shows that it is the same publisher
-- an entry known under another key, when a feed gives several entries the same identifier. Rill then also
-  compares their dates and links, so an entry without a date can be taken for new.
+- in a local feed, an article with the same link and date as one that the feed no longer lists. Its
+  identifier changed, for instance because the feed repeats identifiers and the title was corrected.
+  Entries without a date are not recognized this way, and a feed whose entries all share one link and
+  date can lose an action.
 
 ## Text and time limits
 

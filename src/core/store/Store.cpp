@@ -67,7 +67,7 @@ bool hasFilterColumns(const QSqlDatabase& db) {
 bool hasRuleActions(const QSqlDatabase& db) {
     QSqlQuery q(db);
     return q.exec("SELECT r.match_author, r.match_text, r.match_link, r.acts, r.mark_read, r.star, r.account_id, r.folder_id, "
-                  "r.feed_id, f.backlog_revision, p.gone, p.published_at, n.article_id, n.rule_id, m.feed_id "
+                  "r.feed_id, f.backlog_revision, p.gone, p.url, p.published_at, n.article_id, n.rule_id, m.feed_id "
                   "FROM filter_rules r, feeds f, pruned_articles p, rule_matches n, refilter_feeds m LIMIT 0");
 }
 
@@ -1599,7 +1599,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
     // Another address is another publisher, unless it serves articles that are already here.
     bool samePublisher = fetchedBefore && backlog.value(0).toLongLong() == revision;
     backlog.finish();
-    struct Arrival { qint64 id; QList<qint64> rules; const ParsedItem* item; };
+    struct Arrival { qint64 id; QList<qint64> rules; QString otherGuid; };
     QList<Arrival> arrived;      // new articles and the rules to act on them
     QSet<qint64> seen, earlier;  // articles in this response, and the revisions of those known from another address
     for (const auto& it : items) {
@@ -1706,7 +1706,7 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         const qint64 id = q.lastInsertId().toLongLong();
         seen << id;
         if (fetchedBefore && !rules->act.isEmpty())
-            if (const auto matches = rules->act.matchingRules(input); !matches.isEmpty()) arrived.append({id, matches, &it});
+            if (const auto matches = rules->act.matchingRules(input); !matches.isEmpty()) arrived.append({id, matches, it.splitGuid});
     }
     QSqlQuery settle(m_db);
     settle.prepare("UPDATE feeds SET backlog_revision = address_revision WHERE id = ? AND backlog_revision IS NOT address_revision");
@@ -1719,25 +1719,23 @@ bool Store::writeArticles(qint64 feedId, const QList<ParsedItem>& items, qint64 
         q.prepare("UPDATE pruned_articles SET address_revision = ?, gone = 1 WHERE feed_id = ? AND address_revision = ?");
         q.addBindValue(revision); q.addBindValue(feedId); q.addBindValue(old);
         if (!exec(q, "upsertArticles/keepPruned")) return false;
-        q.prepare("INSERT OR IGNORE INTO pruned_articles(feed_id, guid, published_at, seen_at, address_revision, gone) "
-                  "SELECT feed_id, COALESCE(source_guid, guid), published_at, ?, ?, 1 FROM articles WHERE feed_id = ? AND address_revision = ?");
+        q.prepare("INSERT OR IGNORE INTO pruned_articles(feed_id, guid, url, published_at, seen_at, address_revision, gone) "
+                  "SELECT feed_id, COALESCE(source_guid, guid), url, published_at, ?, ?, 1 FROM articles WHERE feed_id = ? AND address_revision = ?");
         q.addBindValue(fetchedAt); q.addBindValue(revision); q.addBindValue(feedId); q.addBindValue(old);
         if (!exec(q, "upsertArticles/keepKnown")) return false;
     }
-    for (const auto& [id, matches, item] : std::as_const(arrived)) {
+    for (const auto& [id, matches, otherGuid] : std::as_const(arrived)) {
         if (!samePublisher) break;
-        bool corrected = false;
-        if (!item->repeatedGuid.isEmpty()) {
-            // The title is part of the key then. An article with the same link and date that is no
-            // longer in the feed is this one before its title changed.
-            QSqlQuery q(m_db);
-            q.prepare("SELECT o.id FROM articles o JOIN articles a ON a.id = ? AND o.feed_id = a.feed_id "
-                      "AND o.published_at = a.published_at AND o.url = a.url AND o.address_revision = a.address_revision");
-            q.addBindValue(id);
-            if (!exec(q, "upsertArticles/corrected")) return false;
-            while (q.next()) corrected |= !seen.contains(q.value(0).toLongLong());
-        }
-        if (!corrected && !noteArrival(id, matches, *item)) return false;
+        // An article with the same link and date that is no longer in the feed is this one under
+        // another identifier. The title can be part of it.
+        QSqlQuery q(m_db);
+        q.prepare("SELECT o.id FROM articles a JOIN articles o ON o.feed_id = a.feed_id AND o.published_at = a.published_at "
+                  "AND o.url IS a.url AND o.address_revision = a.address_revision WHERE a.id = ?");
+        q.addBindValue(id);
+        if (!exec(q, "upsertArticles/known")) return false;
+        bool known = false;
+        while (q.next()) known |= !seen.contains(q.value(0).toLongLong());
+        if (!known && !noteArrival(id, matches, otherGuid)) return false;
     }
     // Only a complete fetch can show that the publisher dropped a pruned item.
     // Otherwise a corrected entry would come back as unread on the next refresh.
@@ -2972,8 +2970,8 @@ int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds)
     // knows that it is not new.
     QSqlQuery mark(m_db);
     // Historical rows cannot suppress a different publisher's current items.
-    mark.prepare("INSERT OR REPLACE INTO pruned_articles(feed_id, guid, published_at, seen_at, address_revision) "
-                 "SELECT feed_id, COALESCE(source_guid, guid), published_at, ?, address_revision FROM articles WHERE "
+    mark.prepare("INSERT OR REPLACE INTO pruned_articles(feed_id, guid, url, published_at, seen_at, address_revision) "
+                 "SELECT feed_id, COALESCE(source_guid, guid), url, published_at, ?, address_revision FROM articles WHERE "
                  "(remote_id IS NOT NULL OR address_revision = (SELECT address_revision FROM feeds WHERE id = articles.feed_id)) AND " + where);
     mark.addBindValue(now); mark.addBindValue(cutoff);
     for (auto id : accountIds) mark.addBindValue(id);
@@ -3293,16 +3291,21 @@ bool Store::refilterMovedFeeds() {
     return exec(q, "refilterMovedFeeds/clear");
 }
 
-bool Store::noteArrival(qint64 articleId, const QList<qint64>& rules, const ParsedItem& item) {
+bool Store::noteArrival(qint64 articleId, const QList<qint64>& rules, const QString& otherGuid) {
     QSqlQuery q(m_db);
     // Address revisions tell publishers apart. A server's feed keeps its articles whatever its address.
     q.prepare("INSERT INTO rule_matches(article_id, rule_id) SELECT a.id, ? FROM articles a JOIN feeds f ON f.id = a.feed_id "
               "WHERE a.id = ? AND f.backlog_revision >= 0 AND (a.remote_id IS NOT NULL OR f.backlog_revision = f.address_revision) "
-              "AND NOT EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = a.feed_id AND (p.guid IN (COALESCE(a.source_guid, a.guid), ?) "
-              "OR (p.guid = ? AND p.published_at = a.published_at)) AND (a.remote_id IS NOT NULL OR p.address_revision = f.address_revision))");
+              "AND NOT EXISTS (SELECT 1 FROM pruned_articles p WHERE p.feed_id = a.feed_id AND p.guid IN (COALESCE(a.source_guid, a.guid), ?) "
+              "AND (a.remote_id IS NOT NULL OR p.address_revision = f.address_revision)) "
+              // A deleted entry that is still in the feed, touched by this fetch, is another one. SQLite
+              // would search every record of the feed without the index named.
+              "AND (a.remote_id IS NOT NULL OR NOT EXISTS (SELECT 1 FROM pruned_articles p INDEXED BY pruned_articles_published "
+              "WHERE p.feed_id = a.feed_id AND p.published_at = a.published_at AND p.url IS a.url AND p.address_revision = f.address_revision "
+              "AND (p.gone = 1 OR p.seen_at <> a.fetched_at)))");
     for (auto rule : rules) {
         q.bindValue(0, rule); q.bindValue(1, articleId);
-        q.bindValue(2, item.splitGuid); q.bindValue(3, item.repeatedGuid);
+        q.bindValue(2, otherGuid);
         if (!exec(q, "noteArrival")) return false;
     }
     return true;
