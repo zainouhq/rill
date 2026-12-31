@@ -22,7 +22,7 @@ QString videoText(const QString& text);
 bool isVideoText(const QString& html);
 
 // Fetches an article page and runs Readability on it in a hidden WebEngine page. Requests queue
-// behind kMaxConcurrent running ones; `done` is always called later from the event loop, exactly
+// behind kMaxConcurrent running ones, not counting pages nobody asked for; `done` is always called later from the event loop, exactly
 // once, and never after the extractor is destroyed.
 class ReaderExtractor : public AddressGuard {
     Q_OBJECT

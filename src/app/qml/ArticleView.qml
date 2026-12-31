@@ -633,6 +633,7 @@ Rectangle {
             // The other request may have brought it already: loading it anew would stop a video and hide its images.
             const content = App.articleContent(id, pane.readerView)
             if (pane.displayedContent && content.body === pane.displayedContent.body) return
+            App.cacheSavedPage(id)
             pane.selectContent(pane.readerView)
             pane.crossFade()
         }

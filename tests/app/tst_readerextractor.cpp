@@ -553,6 +553,28 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(askedBefore >= 0, 10000);
         QCOMPARE(askedBefore, 4);
     }
+    // Nor does it hold up the next one while it is under way itself.
+    void aPageNobodyAskedForTakesNoPlace() {
+        // Every name is public here, but the connection goes to this computer.
+        struct Extractor : ReaderExtractor {
+            using ReaderExtractor::ReaderExtractor;
+            void lookUp(const QString&, std::function<void(const QList<QHostAddress>&)> done) override {
+                QTimer::singleShot(0, this, [done] { done({QHostAddress("9.9.9.9")}); });
+            }
+        } ex(&nam);
+        StreamServer dead;
+        ex.setDeadline(20'000);
+        const auto url = [&](const char* path) { return QUrl(QString(dead.baseUrl()).replace("127.0.0.1", "localhost") + path); };
+        ex.extractPublic(url("/slow"), [](ExtractResult) {});
+        QTRY_COMPARE_WITH_TIMEOUT(dead.paths.size(), 1, 10'000);
+        ex.extract(url("/slow"), [](ExtractResult) {});
+        ex.extract(url("/next"), [](ExtractResult) {});
+        ex.extract(url("/third"), [](ExtractResult) {});
+        ex.extractPublic(url("/other"), [](ExtractResult) {});
+        QTRY_COMPARE_WITH_TIMEOUT(dead.paths.size(), 3, 5000);
+        QTest::qWait(300);
+        QCOMPARE(dead.paths, (QStringList{"/slow", "/slow", "/next"}));
+    }
     void sharesOneFetchForTheSameUrl() {
         FakeHttpServer srv;
         srv.routeStatic("/post", 200, articlePage(), {{"Content-Type", "text/html"}});

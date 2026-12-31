@@ -380,15 +380,18 @@ TestCase {
         const id = TestSeed.arrivePage(base + "/held/twice", "Saved elsewhere")
         verify(id)
         App.selectView(4, 0)
+        App.settings.offlineImages = true
         const win = open(1280, 800), view = win.parts.view
         TestSeed.openArticle(id)
         tryVerify(() => TestSeed.heldReaders() === 1)
         verify(TestSeed.releaseReader(false, ""))
         tryVerify(() => !view.textLoading)
-        TestSeed.storePageText(id, "<p>The text that came later.</p>")
+        TestSeed.storePageText(id, '<p>The text that came later.</p><img alt="Lake" src="' + base + '/images/late/plain">')
         App.readLater.pageFinished(id, "")
         tryVerify(() => view.displayedContent.body.indexOf("came later") > 0)
         readers.waitForDocument(view)
+        tryVerify(() => TestSeed.offlineDownloads() === 0 && App.offlineImages.imageCount === 1, 5000)
+        App.settings.offlineImages = false
         // The end of the other request says so again. The page is not loaded anew.
         const loaded = view.renderGeneration
         App.readLater.pageFinished(id, "")
