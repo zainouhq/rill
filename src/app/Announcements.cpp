@@ -13,8 +13,8 @@ namespace {
 bool holdsAddress(QString name, const QStringList& own) {
     // C: what holds the parts of one together. Not East Asian letters, as those languages write without spaces,
     // unless a login or a host with a path is plain to see.
-    static const QRegularExpression address(QStringLiteral("//\\S|:\\S*@(?:C|\\S*\\.)|C@\\S*/\\S|\\S[/.]C*\\?\\w|"
-                                                           "\\.[A-Za-z]{2,}(?::\\d+)?/\\S*\\?\\S|[?#]C*=")
+    static const QRegularExpression address(QStringLiteral("//\\S|:\\S*@(?:C|\\S*\\.)|C@\\S*/\\S|\\S@[\\w.-]+\\.[A-Za-z]{2,}(?::\\d+)?/|\\S[/.]C*\\?\\w|"
+                                                           "\\.[A-Za-z]{2,}(?::\\d+)?(?:/\\S*\\?\\S|\\?\\S*=)|[?#]C*=")
                                                 .replace(u'C', QStringLiteral("[^\\s\\x{2E80}-\\x{FFEF}]")));
     // Also escaped, more than once if it stood in another address.
     for (int round = 0; round < 4; ++round) {

@@ -3017,7 +3017,8 @@ private slots:
                                  "secret@x.example/feed", "https%3A%2F%2Fuser%3Asecret%40x.example", "https%253A%252F%252Fuser%253Asecret%2540x.example",
                                  "x.example%2Frss%3Ftoken%3Dsecret", "secret@site.example", "user:sécret@x.example",
                                  "user:secret@例え.jp", "例え.jp/rss?token=secret", "user:秘密@x.example",
-                                 "user:secret密@x.example/feed", "x.example/検索?secrettoken", "x.example/検索?鍵=secret"}) {
+                                 "user:secret密@x.example/feed", "x.example/検索?secrettoken", "x.example/検索?鍵=secret", "secret@x.example/",
+                                 "秘密@x.example/feed", "x.example?鍵=secret"}) {
             const auto one = n.arrive({QString::fromUtf8(name)});
             QCOMPARE(one.size(), 1);
             QCOMPARE(one.first().text, "site.example");

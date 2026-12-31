@@ -62,7 +62,7 @@ signals:
     void actionsDropped(qint64 accountId, int count);
     // After a run that asked servers or websites, before finished(): whether any of them answered, if only with a refusal.
     void connectionChecked(bool online);
-    // After a run, before finished(): the articles that rules with Notify matched in all its accounts.
+    // After each round of the queued accounts, before finished(): what rules with Notify matched in all of them.
     void articlesMatched(const QList<rill::RuleNotice>& notices);
     void finished();
 
@@ -86,7 +86,7 @@ private:
     bool runArrivalRules(const AccountRecord& account, const StateSnapshot& state, QList<RuleNotice>& notify);
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);
     void setSyncing(bool on);
-    void maybePrune(const QList<RuleNotice>& matched);
+    void maybePrune();
     void pumpFullText();
 
     Store& m_store;
@@ -99,6 +99,7 @@ private:
     QHash<qint64, qint64> m_lastPruneAt;
     bool m_syncing = false;
     QList<RuleNotice> m_matched;                        // for articlesMatched()
+    QList<qint64> m_announced;                          // by it, since the last run ended
     bool m_asked = false, m_answered = false;           // servers and websites, in this run
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;

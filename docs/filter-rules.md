@@ -38,8 +38,8 @@ answer it rests for an hour, or until a refresh or sync goes through. A website 
 only after the others had their turn. Links from another computer wait for a
 sync that works. Rules never change a link that is already saved.
 
-Articles to announce are collected until the whole refresh is over. `SyncEngine::articlesMatched` then names
-those of all its accounts at once, only after their transactions are committed. If Rill quits in between, they
+Articles to announce are collected until all accounts are done, whether or not another
+refresh follows. `SyncEngine::articlesMatched` then names those of all accounts at once, only after their transactions are committed. If Rill quits in between, they
 are not announced later. Matches that still wait for the state of their articles are announced by the refresh
 that brings it, like the other actions. Left out is what is read on the server, even if an edit that waits to
 be sent keeps it unread here. `Announcements` looks at each article as it is by then and leaves out the hidden

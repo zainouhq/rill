@@ -1697,6 +1697,27 @@ private slots:
         QCOMPARE(runs, QList<QStringList>({{"Rust A", "Rust B"}}));
         QVERIFY(refresh());
         QCOMPARE(runs.size(), 1);
+        // Asked for during a refresh, the next one follows without a pause. It does not hold up the news of this one.
+        for (auto& batch : batches) {
+            auto more = batch.remoteArticles.first();
+            more.remoteId = more.guid = more.title = "More rust " + QString::number(batch.remoteArticles.size());
+            batch.remoteArticles << more;
+            break;
+        }
+        int finished = -1;
+        QSignalSpy done(&engine, &SyncEngine::finished);
+        connect(&engine, &SyncEngine::articlesMatched, this, [&] { finished = done.count(); });
+        int accounts = 0;
+        const auto again = connect(&engine, &SyncEngine::accountFinished, this, [&] {
+            if (++accounts == 1) engine.refreshAll(true);
+            if (accounts == 3) QCOMPARE(runs.size(), 2);                     // the next round has begun
+        });
+        engine.refreshAll(true);
+        QVERIFY(done.count() || done.wait());
+        disconnect(again);
+        QCOMPARE(accounts, 4);
+        QCOMPARE(runs.size(), 2);
+        QCOMPARE(finished, 0);
     }
     void nothingIsAnnouncedBeforeItIsSaved_data() {
         QTest::addColumn<bool>("atomic");
