@@ -1686,9 +1686,9 @@ private slots:
             return source;
         });
         QList<QStringList> runs;
-        connect(&engine, &SyncEngine::articlesMatched, this, [&](const QList<qint64>& ids) {
+        connect(&engine, &SyncEngine::articlesMatched, this, [&](const QList<RuleNotice>& notices) {
             QStringList titles;
-            for (const auto id : ids) titles << store.article(id)->title;
+            for (const auto& notice : notices) titles << store.article(notice.article)->title;
             titles.sort();
             runs << titles;
         });
@@ -1719,7 +1719,7 @@ private slots:
         QVERIFY(q.exec("DROP TRIGGER stop"));
         e.refresh();
         QCOMPARE(matched.count(), 1);
-        QCOMPARE(matched.first().first().value<QList<qint64>>(), QList<qint64>{e.row("1").id});
+        QCOMPARE(matched.first().first().value<QList<RuleNotice>>(), (QList<RuleNotice>{{e.row("1").id}}));
     }
     // An edit that waits to be sent keeps the server's flags out of the library, but not out of this.
     void whatWasReadOnTheServerIsNotAnnounced() {
@@ -1734,7 +1734,7 @@ private slots:
         e.refresh();
         QVERIFY(!e.row("1").isRead);
         QCOMPARE(matched.count(), 1);
-        QCOMPARE(matched.first().first().value<QList<qint64>>(), QList<qint64>{e.row("2").id});
+        QCOMPARE(matched.first().first().value<QList<RuleNotice>>(), (QList<RuleNotice>{{e.row("2").id}}));
     }
     void rulesWaitForAStateThatFailedOrAQuit() {
         QTemporaryDir dir;

@@ -3406,7 +3406,8 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
     q.setForwardOnly(true);
     // A rule switched off since then does nothing.
     q.prepare("SELECT n.article_id, f.remote_id, a.is_read = 0 AND MAX(r.mark_read AND r.enabled), a.is_starred = 0 AND MAX(r.star AND r.enabled), "
-              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id, MAX(r.notify AND r.enabled) FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
+              "MAX(r.save_later AND r.enabled), a.url, a.title, a.author, a.feed_id, MAX(r.notify AND r.enabled), "
+              "a.is_read = 0 AND MAX(r.notify AND r.mark_read AND r.enabled) FROM rule_matches n CROSS JOIN filter_rules r ON r.id = n.rule_id CROSS JOIN articles a ON a.id = n.article_id "
               "CROSS JOIN feeds f ON f.id = a.feed_id WHERE f.account_id = ? GROUP BY n.article_id ORDER BY n.article_id");
     q.addBindValue(accountId);
     if (!exec(q, "runArrivalRules")) return fail();
@@ -3425,7 +3426,7 @@ std::optional<RuleActions> Store::runArrivalRules(qint64 accountId, const std::o
             link.feedId = q.value(8).toLongLong();
             links << link;
         }
-        if (q.value(9).toBool()) done.notify << id;
+        if (q.value(9).toBool()) done.notify.append({id, q.value(10).toBool()});
     }
     if (q.lastError().isValid()) return fail();
     q.finish();

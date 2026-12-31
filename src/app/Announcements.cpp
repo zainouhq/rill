@@ -34,15 +34,15 @@ QString Announcements::plainLine(const QString& text) {
     return line.trimmed() + u'…';
 }
 
-void Announcements::announce(const QList<qint64>& articles) {
+void Announcements::announce(const QList<RuleNotice>& notices) {
     if (!m_settings.notifications() || !m_notifier->available() || m_windowActive()) return;
     struct News { qint64 id; QString title, feed; };
     QList<News> news;
     QHash<qint64, QString> feeds;
-    for (const auto id : articles) {
+    for (const auto& [id, readByRule] : notices) {
         // As it is now: another rule, the server or the person may have read it since it was stored.
         const auto a = m_store.article(id);
-        if (!a || a->isRead || (a->filtered && !a->isStarred)) continue;
+        if (!a || (a->isRead && !readByRule) || (a->filtered && !a->isStarred)) continue;
         if (!feeds.contains(a->feedId)) {
             const auto feed = m_store.feed(a->feedId);
             feeds[a->feedId] = plainLine(feed ? displayTitle(*feed) : QString());

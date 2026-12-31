@@ -223,7 +223,26 @@ private slots:
     }
 
     // Most desktops start the service with the first notification.
-    void aServiceThatCanBeStartedIsAvailable() {
+    void aServiceThatHasToStartIsAskedForItself() {
+        QFile entry(m_dir.filePath("services/notify.service"));
+        QVERIFY(entry.open(QIODevice::WriteOnly));
+        entry.write("[D-BUS Service]\nName=org.freedesktop.Notifications\nExec=/bin/sleep 5\n");   // takes a while
+        entry.close();
+        cleanup();
+        init();
+        DBusNotifier notifier(client());
+        QTRY_VERIFY(notifier.available());
+        notifier.show("F", "a & b", 1);
+        settle();
+        Service service(m_address, connection());
+        QVERIFY(service.come());
+        QTRY_COMPARE(service.shown.size(), 1);
+        settle();
+        QCOMPARE(service.shown.size(), 1);
+        QCOMPARE(service.shown.first().text, "a & b");
+        QVERIFY(entry.remove());
+    }
+    void aServiceThatDoesNotStartIsUnavailable() {
         QFile entry(m_dir.filePath("services/notify.service"));
         QVERIFY(entry.open(QIODevice::WriteOnly));
         entry.write("[D-BUS Service]\nName=org.freedesktop.Notifications\nExec=/bin/false\n");

@@ -2972,6 +2972,13 @@ private slots:
         QVERIFY(n.e.store.saveFilterRule(read).error.isEmpty());
         shown = n.arrive({"A secret", "Seen", "Eight", "Nine", "Ten"});
         QCOMPARE(shown.size(), 3);
+        // Unless the rule that marks it read announces it too.
+        read.pattern = "both"; read.notify = true;
+        QVERIFY(n.e.store.saveFilterRule(read).error.isEmpty());
+        shown = n.arrive({"Both", "Seen too"});
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().text, "Both");
+        QVERIFY(n.e.store.article(shown.first().target)->isRead);
         // Nothing while the window is active, while paused or without a service, and nothing of it later.
         n.active = true;
         QCOMPARE(n.arrive({"Active"}).size(), 0);
@@ -3083,7 +3090,7 @@ private slots:
         QCOMPARE(e.c.notifications(), QString());
         const auto feed = e.addFeedWithArticles("https://x/feed", 1);
         QCOMPARE(e.c.setAnnounces("feed:" + QString::number(feed), true), QString());
-        emit e.engine.articlesMatched({e.store.articles({ViewKind::Feed, feed}).first().id});
+        emit e.engine.articlesMatched({{e.store.articles({ViewKind::Feed, feed}).first().id, false}});
     }
     void ruleScopesListAccountsFoldersAndFeedsInTheirPlaces() {
         Env e;

@@ -17,7 +17,7 @@ public:
                   std::function<bool()> windowActive, QObject* parent = nullptr);
 
     bool available() const { return m_notifier->available(); }
-    void announce(const QList<qint64>& articles);
+    void announce(const QList<rill::RuleNotice>& notices);
 
     // One line without control characters or the login of an address, cut to a length any service can show.
     static QString plainLine(const QString& text);

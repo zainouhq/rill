@@ -191,7 +191,7 @@ without a pattern on or off, and the rule is listed in Settings like the others.
 Up to three articles of one refresh are announced one by one, and more as one summary. Clicking a
 notification opens its article. Clicking a summary brings Rill forward. Articles that are hidden or
 already read, here or on the server, are not announced, and nothing is shown if Rill's window is active
-when the refresh ends. **Show notifications** in Settings → Rules pauses all of them and leaves the rules as they are.
+when the refresh ends. A rule that marks articles as read and notifies still announces what it marks. **Show notifications** in Settings → Rules pauses all of them and leaves the rules as they are.
 If no notification service runs on the desktop, Settings says so, and rules do everything else.
 
 ## Web page view

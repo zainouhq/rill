@@ -439,7 +439,7 @@ void SyncEngine::runAccount(const Job& job) {
                         finishAccount(source, account, state.error);
                         return;
                     }
-                    QList<qint64> notify;
+                    QList<RuleNotice> notify;
                     // Without the flags, rules for new articles wait for a refresh that brings them.
                     if (!state.ok) qCWarning(rillSync) << "fetching read/starred state for" << account.name << "failed:" << state.error;
                     else if (state.value.available && m_store.account(account.id)) {
@@ -494,7 +494,7 @@ void SyncEngine::fetchImport(Source* source, const AccountRecord& account, const
                 const auto row = m_store.account(account.id);
                 return row && row->lastSyncAt == account.lastSyncAt && source->isCurrent();
             };
-            const auto notify = std::make_shared<QList<qint64>>();
+            const auto notify = std::make_shared<QList<RuleNotice>>();
             auto write = [account, subs, startedAt, batch, notify, flags = std::move(state.value)](Store& db) {
                 SyncEngine importer(db);
                 importer.setClock([startedAt] { return startedAt; });
@@ -615,7 +615,7 @@ bool SyncEngine::reconcile(const AccountRecord& account, const SubscriptionSnaps
 }
 
 // What rules mark or star reaches a server the same way as an edit made by hand.
-bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapshot& state, QList<qint64>& notify) {
+bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapshot& state, QList<RuleNotice>& notify) {
     if (!m_store.hasArrivedArticles(account.id)) return true;
     if (!m_store.beginBulk(/*reserveWriter=*/true)) return false;
     std::optional<QSet<QString>> covered;
@@ -629,8 +629,8 @@ bool SyncEngine::runArrivalRules(const AccountRecord& account, const StateSnapsh
     }
     if (done) notify = done->notify;
     // Read on the server meanwhile, although an edit that waits here left it unread.
-    if (state.available) notify.removeIf([&](qint64 id) {
-        const auto article = m_store.article(id);
+    if (state.available) notify.removeIf([&](const RuleNotice& notice) {
+        const auto article = m_store.article(notice.article);
         const auto feed = article && state.byFeed ? m_store.feed(article->feedId) : std::nullopt;
         const auto& unread = feed ? state.byFeed->value(feed->remoteId).unreadRemoteIds : state.unreadRemoteIds;
         return !article || (!article->remoteId.isEmpty() && !unread.contains(article->remoteId));

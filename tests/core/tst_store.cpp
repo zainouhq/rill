@@ -3918,7 +3918,7 @@ private slots:
         const auto done = s.runArrivalRules(f.acc);
         QVERIFY(done);
         QStringList titles;
-        for (const auto id : done->notify) titles << s.article(id)->title;
+        for (const auto& notice : done->notify) titles << s.article(notice.article)->title;
         QCOMPARE(titles, (QStringList{"Rust news", "Rust"}));              // each once, whatever else is done with it
         QCOMPARE(done->read.size(), 1);
         QVERIFY(s.runArrivalRules(f.acc)->notify.isEmpty());
