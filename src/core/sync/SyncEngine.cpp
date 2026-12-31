@@ -344,10 +344,11 @@ void SyncEngine::runNext() {
     }
     if (m_jobs.isEmpty()) {
         setSyncing(false);
+        const auto matched = std::exchange(m_matched, {});
+        maybePrune(matched);
         const bool asked = std::exchange(m_asked, false), answered = std::exchange(m_answered, false);
         if (asked) emit connectionChecked(answered);
-        if (const auto matched = std::exchange(m_matched, {}); !matched.isEmpty()) emit articlesMatched(matched);
-        maybePrune();                                   // may take an old article that has just been announced
+        if (!matched.isEmpty()) emit articlesMatched(matched);
         emit finished();
         return;
     }
@@ -355,7 +356,7 @@ void SyncEngine::runNext() {
     run();
 }
 
-void SyncEngine::maybePrune() {
+void SyncEngine::maybePrune(const QList<RuleNotice>& matched) {
     const auto refreshed = std::exchange(m_pruneAccounts, {});
     if (m_retentionDays <= 0 || refreshed.isEmpty()) return;
     const qint64 now = m_now();
@@ -366,7 +367,9 @@ void SyncEngine::maybePrune() {
         due << id;
     }
     if (due.isEmpty()) return;
-    const int n = m_store.prune(m_retentionDays, now, due);
+    QList<qint64> keep;                                 // announced now, to be opened from there
+    for (const auto& notice : matched) keep << notice.article;
+    const int n = m_store.prune(m_retentionDays, now, due, keep);
     if (n > 0) qCInfo(rillSync) << "pruned" << n << "article(s) older than" << m_retentionDays << "days";
 }
 

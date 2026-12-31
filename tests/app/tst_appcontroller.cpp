@@ -132,12 +132,12 @@ class tst_appcontroller : public QObject {
     // From a choice in the feed's menu to the notification, refresh by refresh.
     struct News {
         Env e;
-        RecordingNotifier* desktop = new RecordingNotifier;
+        RecordingNotifier* desktop = nullptr;
         bool active = false;
         qint64 feed = 0;
         QList<ParsedItem> items;
-        News() {
-            e.c.setNotifier(std::unique_ptr<Notifier>(desktop), [this] { return active; });
+        explicit News(bool notifications = true) {
+            if (notifications) e.c.setNotifier(std::unique_ptr<Notifier>(desktop = new RecordingNotifier), [this] { return active; });
             FeedRecord f; f.accountId = e.local(); f.url = "https://user:secret@x/feed?key=secret"; f.title = "Daily <b>News</b>";
             feed = e.store.upsertFeed(f);
             e.engine.setSourceFactory([this](const AccountRecord& account, QObject* parent) -> Source* {
@@ -159,11 +159,11 @@ class tst_appcontroller : public QObject {
                 ParsedItem it; it.guid = title; it.title = title; it.url = "https://user:secret@site.example/a?key=secret"; it.publishedAt = QDateTime::currentDateTimeUtc();
                 items << it;
             }
-            desktop->shown.clear();
+            if (desktop) desktop->shown.clear();
             QSignalSpy finished(&e.engine, &SyncEngine::finished);
             e.engine.refreshAll(true);
             if (!finished.count()) finished.wait();
-            return desktop->shown;
+            return desktop ? desktop->shown : QList<RecordingNotifier::Shown>();
         }
     };
     // One remote account whose fake server and feed site count what an import costs.
@@ -3016,7 +3016,8 @@ private slots:
                                  "https:／／x.example／rss？token=secret", "x.example／rss？token＝secret", "x.example/#key=secret",
                                  "secret@x.example/feed", "https%3A%2F%2Fuser%3Asecret%40x.example", "https%253A%252F%252Fuser%253Asecret%2540x.example",
                                  "x.example%2Frss%3Ftoken%3Dsecret", "secret@site.example", "user:sécret@x.example",
-                                 "user:secret@例え.jp", "例え.jp/rss?token=secret"}) {
+                                 "user:secret@例え.jp", "例え.jp/rss?token=secret", "user:秘密@x.example",
+                                 "user:secret密@x.example/feed", "x.example/検索?secrettoken", "x.example/検索?鍵=secret"}) {
             const auto one = n.arrive({QString::fromUtf8(name)});
             QCOMPARE(one.size(), 1);
             QCOMPARE(one.first().text, "site.example");
@@ -3147,28 +3148,37 @@ private slots:
         QCOMPARE(n.desktop->shown.size(), 1);
         QCOMPARE(n.desktop->shown.first().text, "Fresh");
     }
-    // Old for the library's limits, but new here: announced before it is deleted.
-    void anOldArticleIsAnnouncedBeforeItGoes() {
+    // Old for the library's limits, but new here: a click still finds it. The next cleaning takes it.
+    void anOldArticleStaysWhileItIsAnnounced() {
         News n;
         n.arrive({"Backlog"});
         FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.notify = rule.markRead = true; rule.feedId = n.feed;
         QVERIFY(n.e.store.saveFilterRule(rule).error.isEmpty());
-        n.e.engine.setClock([] { return QDateTime::currentSecsSinceEpoch() + 2 * 86400; });   // the next day's cleaning
+        qint64 day = 2;
+        n.e.engine.setClock([&day] { return QDateTime::currentSecsSinceEpoch() + day * 86400; });
         n.e.engine.setRetentionDays(30);
         ParsedItem old; old.guid = old.title = "Old"; old.publishedAt = QDateTime::currentDateTimeUtc().addDays(-40);
         n.items << old;
         const auto shown = n.arrive({});
         QCOMPARE(shown.size(), 1);
         QCOMPARE(shown.first().text, "Old");
-        const auto left = n.e.store.articles({ViewKind::Feed, n.feed});
-        QVERIFY(std::none_of(left.cbegin(), left.cend(), [](const auto& a) { return a.title == "Old"; }));
+        QSignalSpy opened(&n.e.c, &AppController::articleOpenRequested);
+        emit n.desktop->chosen(shown.first().target);
+        QCOMPARE(opened.size(), 1);
+        day = 4;
+        QCOMPARE(n.arrive({}).size(), 0);
+        QVERIFY(!n.e.store.article(shown.first().target));
     }
     void withoutNotificationsRulesStillAct() {
-        Env e;
-        QCOMPARE(e.c.notifications(), QString());
-        const auto feed = e.addFeedWithArticles("https://x/feed", 1);
-        QCOMPARE(e.c.setAnnounces("feed:" + QString::number(feed), true), QString());
-        emit e.engine.articlesMatched({{e.store.articles({ViewKind::Feed, feed}).first().id, false}});
+        News n(false);                                                       // as on a system that Rill cannot notify on
+        QCOMPARE(n.e.c.notifications(), QString());
+        n.arrive({"Backlog"});
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.notify = rule.star = rule.markRead = true; rule.feedId = n.feed;
+        QVERIFY(n.e.store.saveFilterRule(rule).error.isEmpty());
+        n.arrive({"News"});
+        const auto starred = n.e.store.articles({ViewKind::Feed, n.feed, 0, ViewFilter::Starred});
+        QCOMPARE(starred.size(), 1);
+        QVERIFY(starred.first().title == "News" && starred.first().isRead);
     }
     void ruleScopesListAccountsFoldersAndFeedsInTheirPlaces() {
         Env e;

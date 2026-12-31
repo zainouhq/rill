@@ -3038,7 +3038,7 @@ UnreadCounts Store::unreadCounts(bool includeHidden, std::optional<DayInterval> 
     return c;
 }
 
-int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds) {
+int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds, const QList<qint64>& keep) {
     // Rows with a queued action stay: the FK cascade would drop the action and the server would never learn.
     QString where = QStringLiteral(
         "is_read = 1 AND is_starred = 0 AND published_at < ? AND feed_id NOT IN "
@@ -3047,6 +3047,7 @@ int Store::prune(int retentionDays, qint64 now, const QList<qint64>& accountIds)
     if (!accountIds.isEmpty())
         where += " AND feed_id IN (SELECT id FROM feeds WHERE account_id IN ("
             + QStringList(accountIds.size(), "?").join(',') + "))";
+    if (!keep.isEmpty()) where += " AND id NOT IN (" + articleIds(keep) + ')';
     const qint64 cutoff = now - qint64(retentionDays) * 86400;
     if (!beginBulk()) return 0;
     // Every row leaves a tombstone. It stops the next fetch of a local feed that still carries the

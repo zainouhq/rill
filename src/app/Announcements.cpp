@@ -11,8 +11,10 @@ using namespace rill;
 namespace {
 // Whether a name seems to contain an address, or the login of one of its own addresses.
 bool holdsAddress(QString name, const QStringList& own) {
-    // C: what holds the parts of one together. Not East Asian letters: those languages write without spaces.
-    static const QRegularExpression address(QStringLiteral("//\\S|:C*@(?:C|\\S*\\.)|C@\\S*/\\S|\\S[/.]C*\\?\\w|[?#]C*=")
+    // C: what holds the parts of one together. Not East Asian letters, as those languages write without spaces,
+    // unless a login or a host with a path is plain to see.
+    static const QRegularExpression address(QStringLiteral("//\\S|:\\S*@(?:C|\\S*\\.)|C@\\S*/\\S|\\S[/.]C*\\?\\w|"
+                                                           "\\.[A-Za-z]{2,}(?::\\d+)?/\\S*\\?\\S|[?#]C*=")
                                                 .replace(u'C', QStringLiteral("[^\\s\\x{2E80}-\\x{FFEF}]")));
     // Also escaped, more than once if it stood in another address.
     for (int round = 0; round < 4; ++round) {

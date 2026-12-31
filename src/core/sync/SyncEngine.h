@@ -86,7 +86,7 @@ private:
     bool runArrivalRules(const AccountRecord& account, const StateSnapshot& state, QList<RuleNotice>& notify);
     bool applyBatch(const AccountRecord& account, const ItemBatch& batch, bool accountWideIds);
     void setSyncing(bool on);
-    void maybePrune();
+    void maybePrune(const QList<RuleNotice>& matched);
     void pumpFullText();
 
     Store& m_store;

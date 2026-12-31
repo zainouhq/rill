@@ -448,7 +448,7 @@ public:
     UnreadCounts unreadCounts(bool includeHidden = false, std::optional<DayInterval> today = {}) const;
     // Deletes read, unstarred articles published before the retention cutoff, except Read Later and
     // rows a pending action still refers to; leaves a tombstone so a later fetch can't re-insert them.
-    int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {});
+    int prune(int retentionDays, qint64 now, const QList<qint64>& accountIds = {}, const QList<qint64>& keep = {});
 
     // Rules that hide articles or act on new ones. Each change re-evaluates what is hidden in one
     // transaction and either applies completely or leaves everything as it was.
