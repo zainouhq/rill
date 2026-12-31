@@ -896,6 +896,30 @@ private slots:
         QVERIFY2(rest.elapsed() < 2500, qPrintable(QString::number(rest.elapsed())));
     }
 
+    // Once it is over, the wait for a later attempt at another page is not taken for it.
+    void aRestThatIsOverHoldsUpNothing() {
+        Device a;
+        a.options.pages.restMs = 3000;
+        QVERIFY(a.open() && a.followFeed());
+        a.publish(kOne, "One");
+        QVERIFY(a.refresh());
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
+        a.extractor.fail();
+        for (int i = 1; i <= 3; ++i) a.publish(site(i), "T");
+        QVERIFY(a.refresh());
+        QCOMPARE(a.serve([](const QString&) { return ""; }).size(), 3);
+        for (int i = 1; i <= 3; ++i) QVERIFY(a.peer.store.removeSavedItem(a.peer.article(site(i))));
+        QTest::qWait(3300);
+        QVERIFY(a.extractor.held.isEmpty());
+        ParsedItem it; it.guid = it.url = kTwo; it.title = "Two"; it.publishedAt = QDateTime::currentDateTimeUtc();
+        const auto local = a.peer.store.accountByKind("local")->id;
+        QVERIFY(a.peer.store.upsertArticles(a.peer.store.feeds(local).first().id, {it}, QDateTime::currentSecsSinceEpoch()).ok);
+        QVERIFY(a.peer.store.runArrivalRules(local));
+        emit a.engine->accountFinished(local, {});
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 1500);
+        QCOMPARE(a.extractor.held.first().url, kTwo);
+    }
+
     // One dead link among the pages of a website must not be asked for in place of the others forever, also when
     // nothing else tells that there is a connection.
     void aDeadLinkDoesNotHoldUpItsWebsite() {

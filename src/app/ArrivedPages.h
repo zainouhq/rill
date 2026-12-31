@@ -79,7 +79,7 @@ private:
     QTimer m_next;
     bool m_started = false, m_others = false;
     bool m_online = false;                              // something answered, and no page has failed to since
-    int m_silent = 0;                                   // pages in a row without an answer
+    int m_silent = 0;                                   // pages in a row without an answer; at three they rest
     QHash<QString, QDeadlineTimer> m_quiet;             // websites that did not answer: asked again after a rest or once
                                                         // something else answers, and only when all others had their turn
     QSet<QString> m_uncounted;                          // uids whose attempt did not count, until all others had one

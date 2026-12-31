@@ -74,8 +74,7 @@ void ArrivedPages::setOnline(bool online) {
 }
 
 void ArrivedPages::wake() {
-    const bool resting = m_next.isActive() && m_silent && m_silent % 3 == 0;
-    if (m_started && !resting) lookIn(0);
+    if (m_started && m_silent < 3) lookIn(0);
 }
 
 void ArrivedPages::endRests() {
@@ -90,6 +89,7 @@ void ArrivedPages::lookIn(int ms) {
 void ArrivedPages::look() {
     // An import holds the library's writer; importReleased looks again.
     if (m_running || m_store.publishingImport()) return;
+    if (m_silent == 3) m_silent = 0;                    // that rest is over
     const qint64 now = m_clock();
     qint64 wait = m_timing.restMs;
     bool later = false;
@@ -136,8 +136,7 @@ void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) 
     m_silent = m_online ? 0 : m_silent + 1;
     if (m_online) endRests();
     else m_quiet[QUrl(page.url).host()] = QDeadlineTimer(m_timing.restMs);
-    const bool rest = m_silent && m_silent % 3 == 0;
-    m_next.start(rest ? m_timing.restMs : m_timing.pauseMs);
+    m_next.start(m_silent == 3 ? m_timing.restMs : m_timing.pauseMs);
     // Someone who opened it meanwhile waits for the request made for them.
     if (!m_opened.contains(page.id)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
 }
