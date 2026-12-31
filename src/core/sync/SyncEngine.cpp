@@ -338,7 +338,7 @@ QString SyncEngine::pendingConflict(qint64 accountId, const SubscriptionChange& 
 }
 
 void SyncEngine::announce(const QList<RuleNotice>& notices) {
-    for (const auto& notice : notices) m_announced << notice.article;
+    for (const auto& notice : notices) m_announced.insert(notice.article, m_now());
     emit articlesMatched(notices);
 }
 
@@ -363,10 +363,10 @@ void SyncEngine::runNext() {
 }
 
 void SyncEngine::maybePrune() {
-    const auto announced = std::exchange(m_announced, {});   // stay for now, to be opened from there
+    const qint64 now = m_now();
+    m_announced.removeIf([now](const auto& article) { return now - article.value() >= 86400; });
     const auto refreshed = std::exchange(m_pruneAccounts, {});
     if (m_retentionDays <= 0 || refreshed.isEmpty()) return;
-    const qint64 now = m_now();
     QList<qint64> due;
     for (auto id : refreshed) {
         if (m_lastPruneAt.contains(id) && now - m_lastPruneAt.value(id) < 86400) continue;
@@ -374,7 +374,7 @@ void SyncEngine::maybePrune() {
         due << id;
     }
     if (due.isEmpty()) return;
-    const int n = m_store.prune(m_retentionDays, now, due, announced);
+    const int n = m_store.prune(m_retentionDays, now, due, m_announced.keys());
     if (n > 0) qCInfo(rillSync) << "pruned" << n << "article(s) older than" << m_retentionDays << "days";
 }
 

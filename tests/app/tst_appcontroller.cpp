@@ -2997,6 +2997,30 @@ private slots:
         n.desktop->setUp(true);
         QCOMPARE(n.arrive({"Last"}).size(), 1);
     }
+    // Not all of many feeds, and not how many are left, as two may have the same name.
+    void aSummaryNamesFourFeeds() {
+        News n;
+        FilterRule rule; rule.kind = FilterRule::Kind::Act; rule.notify = true; rule.pattern = "new";
+        QVERIFY(n.e.store.saveFilterRule(rule).error.isEmpty());
+        n.arrive({"Backlog"});
+        const auto add = [&](const char* title) {
+            FeedRecord f; f.accountId = n.e.local(); f.url = QStringLiteral("https://feeds.example/%1").arg(n.e.store.feeds(f.accountId).size()); f.title = title;
+            QVERIFY(n.e.store.upsertFeed(f) > 0);
+        };
+        for (const char* title : {"A", "B", "C", "D"}) add(title);
+        n.arrive({});                                                      // the backlog of these
+        auto shown = n.arrive({"New"});
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().title, "5 new articles");
+        QCOMPARE(shown.first().text.count(", "), 3);
+        QVERIFY2(shown.first().text.contains(" and "), qPrintable(shown.first().text));
+        for (const char* title : {"D", "E"}) add(title);
+        n.arrive({});
+        shown = n.arrive({"New too"});
+        QCOMPARE(shown.size(), 1);
+        QCOMPARE(shown.first().title, "7 new articles");
+        QVERIFY2(shown.first().text.endsWith(" and 2 more"), qPrintable(shown.first().text));
+    }
     void anAnnouncementIsOnePlainLine() {
         News n;
         QCOMPARE(n.e.c.setAnnounces(n.scope(), true), QString());
@@ -3189,6 +3213,13 @@ private slots:
         QCOMPARE(n.desktop->shown.last().text, "Old");
         const auto old = n.desktop->shown.last().target;
         n.e.engine.setRetentionDays(30);
+        AccountRecord other; other.kind = "miniflux"; other.name = "Other"; other.endpoint = "https://rss.example"; other.username = "7";
+        other.id = n.e.store.addAccount(other);
+        QVERIFY(other.id);
+        FeedRecord elsewhere; elsewhere.accountId = other.id; elsewhere.url = "https://other.example/feed";
+        QSignalSpy finished(&n.e.engine, &SyncEngine::finished);
+        n.e.engine.refreshFeed(n.e.store.upsertFeed(elsewhere));           // one of another account changes nothing
+        QTRY_VERIFY(finished.size() > 0);
         n.arrive({});
         QVERIFY(n.e.store.article(old));
     }

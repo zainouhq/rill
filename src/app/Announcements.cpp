@@ -118,7 +118,7 @@ void Announcements::announce(const QList<RuleNotice>& notices) {
     constexpr int kNames = 4;
     const auto more = names.size() - kNames;
     // One more name takes no more room than saying that there is one more.
-    if (more > 1) names = names.mid(0, kNames) << QStringLiteral("%1 more feeds").arg(more);
+    if (more > 1) names = names.mid(0, kNames) << QStringLiteral("%1 more").arg(more);
     const auto last = names.isEmpty() ? QString() : names.takeLast();
     m_notifier->show(QStringLiteral("%1 new articles").arg(QLocale().toString(news.size())),
                      names.isEmpty() ? last : names.join(QStringLiteral(", ")) + QStringLiteral(" and ") + last, 0);

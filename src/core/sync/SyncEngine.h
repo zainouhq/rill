@@ -41,7 +41,7 @@ public:
     void setClock(std::function<qint64()> now) { m_now = std::move(now); }
     bool isSyncing() const { return m_syncing; }
     ActionQueue& queue() { return m_queue; }
-    // Says articlesMatched(). The next cleaning leaves these articles, so that they can be opened from there.
+    // Says articlesMatched(). For a day, no cleaning takes these articles, so that they can be opened from there.
     void announce(const QList<RuleNotice>& notices);
     qint64 backoffSeconds(int failCount) const;
 
@@ -102,7 +102,7 @@ private:
     QHash<qint64, qint64> m_lastPruneAt;
     bool m_syncing = false;
     QList<RuleNotice> m_matched;                        // for articlesMatched()
-    QList<qint64> m_announced;                          // since the last run ended
+    QHash<qint64, qint64> m_announced;                  // article to when, within a day
     bool m_asked = false, m_answered = false;           // servers and websites, in this run
     bool m_followUp = false, m_followUpForce = false;   // refreshAll() arrived mid-run: go again once it ends
     QSet<qint64> m_pruneAccounts;
