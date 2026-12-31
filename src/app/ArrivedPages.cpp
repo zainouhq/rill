@@ -67,7 +67,11 @@ void ArrivedPages::start() {
 
 void ArrivedPages::setOnline(bool online) {
     m_online = online;
-    if (!online) return;
+    if (!online) {
+        // The rules acted all the same, on what an earlier refresh had brought.
+        if (m_started && !m_next.isActive()) lookIn(0);
+        return;
+    }
     m_silent = 0;
     endRests();
     if (m_started) lookIn(0);
@@ -133,8 +137,8 @@ void ArrivedPages::over(const Store::ArrivedPage& page, const Outcome& outcome) 
     else m_quiet[QUrl(page.url).host()] = QDeadlineTimer(m_timing.restMs);
     const bool rest = m_silent && m_silent % 3 == 0;
     m_next.start(rest ? m_timing.restMs : m_timing.pauseMs);
-    // Someone who opened it meanwhile waits for the request made for them, or has read what it brought.
-    if (!std::exchange(m_shown, false) && !m_opened.contains(page.id)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
+    // Someone who opened it meanwhile waits for the request made for them.
+    if (!m_opened.contains(page.id)) emit finished(page.id, outcome.ok ? QString() : outcome.error);
 }
 
 bool ArrivedPages::fetchNow(qint64 articleId) {
@@ -145,10 +149,7 @@ bool ArrivedPages::fetchNow(qint64 articleId) {
     m_fetch(*page, true, [self = QPointer(this), page = *page](const Outcome& outcome) {
         if (!self) return;
         self->m_opened.remove(page.id);
-        if (outcome.ok) {
-            self->setAttempt(page, std::nullopt);
-            if (self->m_running && self->m_running->id == page.id) self->m_shown = true;
-        }
+        if (outcome.ok) self->setAttempt(page, std::nullopt);
         self->lookIn(self->m_timing.restMs);            // it may have been left out while it was open
         emit self->finished(page.id, outcome.ok ? QString() : outcome.error);
     });

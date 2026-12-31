@@ -968,26 +968,18 @@ private slots:
         QCOMPARE(finished.first().at(1).toString(), QString());
     }
 
-    // What the person's own request brought is on the screen: the other one must not load the page anew.
-    void aTextIsAnnouncedOnce() {
+    // Rill quit before the rule acted. The next refresh fails, but the rule acts and the website is there.
+    void aLinkSavedByARefreshThatFailsIsFetched() {
         Device a;
         QVERIFY(a.open() && a.followFeed());
-        a.publish(kOne, "One");
+        QVERIFY(a.launchAgain());
+        QTest::qWait(50);                                                    // nothing to fetch yet
+        ParsedItem it; it.guid = it.url = kOne; it.title = "One"; it.publishedAt = QDateTime::currentDateTimeUtc();
+        QVERIFY(a.peer.store.upsertArticles(a.peer.store.feeds(a.peer.store.accountByKind("local")->id).first().id, {it}, QDateTime::currentSecsSinceEpoch()).ok);
+        a.online = false;
         QVERIFY(a.refresh());
-        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
-        QSignalSpy finished(&a.later(), &ReadLaterController::pageFinished);
-        QVERIFY(a.later().fetchPage(a.peer.article(kOne)));
-        a.extractor.held.swapItemsAt(0, 1);
-        a.extractor.succeed();
-        QCOMPARE(finished.count(), 1);
-        a.extractor.succeed();
-        QCOMPARE(finished.count(), 1);
-        // The next one says so again.
-        a.publish(kTwo, "Two");
-        QVERIFY(a.refresh());
-        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 30'000);
-        a.extractor.succeed();
-        QCOMPARE(finished.count(), 2);
+        QVERIFY(a.peer.article(kOne) > 0);
+        QTRY_COMPARE_WITH_TIMEOUT(a.extractor.held.size(), 1, 5000);
     }
 
     // Deleted while it was opened and saved again by a rule: with sync it keeps its uid.

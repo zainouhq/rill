@@ -389,5 +389,10 @@ TestCase {
         App.readLater.pageFinished(id, "")
         tryVerify(() => view.displayedContent.body.indexOf("came later") > 0)
         readers.waitForDocument(view)
+        // The end of the other request says so again. The page is not loaded anew.
+        const loaded = view.renderGeneration
+        App.readLater.pageFinished(id, "")
+        compare(view.renderGeneration, loaded)
+        verify(!view.transitioning)
     }
 }

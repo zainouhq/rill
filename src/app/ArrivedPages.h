@@ -57,6 +57,7 @@ public:
     void setClock(std::function<qint64()> clock) { m_clock = std::move(clock); }
 
 signals:
+    // Both requests for a page, by itself and for a person, may say so.
     void finished(qint64 articleId, const QString& error);
 
 private:
@@ -82,6 +83,5 @@ private:
     QSet<QString> m_uncounted;                          // uids whose attempt did not count, until all others had one
     std::optional<rill::Store::ArrivedPage> m_running;  // the page fetched by itself
     std::optional<Attempt> m_before;                    // its entry before this attempt
-    bool m_shown = false;                               // someone opened the running page and has its text by now
     QSet<qint64> m_opened;                              // articles fetched because they were opened
 };
