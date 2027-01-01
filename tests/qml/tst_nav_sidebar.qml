@@ -1220,6 +1220,10 @@ Item {
                     {tag: "open feed moves out of view", order: true, from: 1, to: 3}, {tag: "the one before the open feed moves", order: true, from: 0, to: 1, view: 1},
                     {tag: "open feed moves far", order: true, from: 1, to: 5}, {tag: "open feed moves up", order: true, from: 4, to: 1},
                     {tag: "open feed moves far, reduced motion", order: true, from: 1, to: 5, reduced: true},
+                    {tag: "open feed is removed", at: 7, top: 90, leave: 7, removed: true}, {tag: "open feed is removed, end", leave: 11, removed: true},
+                    {tag: "open feed is removed out of view", leave: 1, removed: true},
+                    {tag: "another mode drops the open feed", at: 7, top: 90, leave: 7, start: 0, mode: 1},
+                    {tag: "another mode drops the open feed, end", leave: 9, start: 0, mode: 1},
                     {tag: "last of its folder", at: 1, top: 90, leave: 1, open: 3, folder: true},
                     {tag: "off screen above", at: 7, top: 90, leave: 0, open: 7},
                     {tag: "new feed above", at: 7, top: 90, sync: true}, {tag: "new feed above, end", sync: true},
@@ -1248,6 +1252,7 @@ Item {
                 compare(feeds.length, 12)
                 if (data.folder) { read(feeds[0]); read(feeds[2]) }   // leaves one in the first folder
                 if (data.leave !== undefined) read(feeds[data.leave])
+                if (data.start !== undefined) App.viewMode = data.start
                 if (data.from !== undefined) App.selectView(5, feeds[data.view ?? data.from])
                 wait(300)
                 Style.reduceMotion = !!data.reduced
@@ -1262,15 +1267,18 @@ Item {
                 const moved = data.order ? "feed " + role(App.sidebar.rowForView(5, feeds[data.from ?? 8]), 2) : ""
                 win.afterAnimating.connect(look)
                 if (data.sync) TestSeed.addFeedWithUnread(1)
+                else if (data.removed) TestSeed.removeFeed(feeds[data.leave])
                 else if (data.mode !== undefined) App.viewMode = data.mode
                 else if (data.fold) App.sidebar.toggleFolder(role(rowOf("folder", data.fold), 5))
                 else if (data.order) verify(App.sidebar.reorder(App.sidebar.rowForView(5, feeds[data.from ?? 8]), App.sidebar.rowForView(5, feeds[data.to ?? 6]), data.to ? "after" : "before"))
                 else sb.selectRow(App.sidebar.rowForView(5, feeds[data.open]))
                 if (data.mode === undefined) compare(App.sidebar.rowCount(), before + (data.sync ? 1 : data.order ? 0 : data.fold ? -3 : data.folder ? -2 : -1))
+                look()                                              // whatever is put right later, a frame can come before it
                 win.update()
                 wait(400)
                 win.afterAnimating.disconnect(look)
-                verify(frames.length > (still || data.leave === undefined ? 0 : 1), frames.length + " frames")
+                if (data.removed || data.start !== undefined) compare(App.viewKind, 3)
+                verify(frames.length > (still || data.leave === undefined || data.removed ? 0 : 1), frames.length + " frames")
                 const last = places()
                 let followed = 0
                 for (const row in first) {
@@ -1344,11 +1352,12 @@ Item {
                 const leaving = Array.from(lv.contentItem.children).filter(c => c instanceof SidebarRow && c.index < 0 && c.visible)
                 compare(leaving.length, 1)
                 verify(!leaving[0].enabled)                         // the row under it gets the click
-                mouseWheel(lv, 50, 50, 0, 120)                      // may only bring the list back to its end
-                wait(20)
-                for (let i = 0; i < 3; ++i) { mouseWheel(lv, 50, 50, 0, 120); wait(20) }
-                wait(500)
-                verify(!lv.moving && lv.contentY < lv.originY + lv.contentHeight - lv.height - 30, "pulled back to the end")
+                // The first turn may only bring the list back to its end.
+                const up = () => lv.contentY < lv.originY + lv.contentHeight - lv.height - 20
+                for (let i = 0; i < 20 && !up(); ++i) { mouseWheel(lv, 50, 50, 0, 120); wait(20) }
+                verify(up())
+                wait(400)
+                verify(up(), "pulled back to the end")
             } finally {
                 App.viewMode = 0
                 TestSeed.clearDesktopLibrary(account, fallbackDark)

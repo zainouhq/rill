@@ -171,7 +171,9 @@ Rectangle {
     function toggleFolder() { if (roleAt(currentRow, Qt.UserRole + 1) === "folder") App.sidebar.toggleFolder(roleAt(currentRow, Qt.UserRole + 5)) }
     property bool still: false                  // another mode or account replaces the list: nothing slides
     property bool following: false              // the slide leads to the open view's row
+    function openView() { return App.viewKind + ":" + App.viewId }   // rows can change before viewChanged, so no binding
     property string shownView
+    property bool orphaned: false               // the open view is gone, so All opens next: the list stays where it is
     // At once: deferred, one frame could show the list at another position or the wrong row selected.
     function settle() {
         const y = list.contentY, aim = glide.running ? glide.to : y, hidden = currentRow < 0
@@ -181,7 +183,9 @@ Rectangle {
         // Rows gone from a list scrolled to its end: move with the rows closing the gap, not ahead of them.
         if (aim > end) slide(y, end, still ? 0 : Style.folder)
         still = false
-        if (currentRow >= 0 && (hidden || following)) reveal()
+        const same = openView() === shownView
+        if (same) orphaned = currentRow < 0 && hiddenParentRow() < 0
+        if (currentRow >= 0 && (hidden && same || following)) reveal()
     }
     function slide(from, to, duration) {
         glide.stop()
@@ -205,10 +209,11 @@ Rectangle {
     Connections {
         target: App
         function onViewChanged() {
-            const view = App.viewKind + ":" + App.viewId, another = view !== shownView
-            shownView = view
+            const lead = pane.openView() !== pane.shownView && !pane.orphaned
+            pane.shownView = pane.openView()
+            pane.orphaned = false
             pane.syncSelection()
-            if (another && pane.currentRow >= 0) pane.reveal()
+            if (lead && pane.currentRow >= 0) pane.reveal()
         }
     }
     Connections {
