@@ -6,6 +6,17 @@
 
 void installMacMenu(QQuickWindow* window, bool hasUpdater);
 
+// A view of another window that wants the keys.
+@interface KeyTaker : NSView {
+@public
+    QString taken;
+}
+@end
+@implementation KeyTaker
+- (BOOL)acceptsFirstResponder { return YES; }
+- (void)keyDown:(NSEvent*)event { taken += QString::fromNSString(event.characters); }
+@end
+
 // The menu bar that AppKit gets. Which commands it has and when they work is in tst_qml.
 class tst_macmenu : public QObject {
     Q_OBJECT
@@ -135,13 +146,17 @@ private slots:
         NSPanel* const panel = [[[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100) styleMask:NSWindowStyleMaskTitled
                                                               backing:NSBackingStoreBuffered defer:NO] autorelease];
         panel.releasedWhenClosed = NO;
+        KeyTaker* const view = [[[KeyTaker alloc] initWithFrame:NSMakeRect(0, 0, 100, 100)] autorelease];
+        panel.contentView = view;
         [panel makeKeyAndOrderFront:nil];
+        [panel makeFirstResponder:view];
         QVERIFY(NSApp.keyWindow != native);
         const auto elsewhere = [&](NSString* plain, NSEventModifierFlags flags) {
             return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
                                 windowNumber:panel.windowNumber context:nil characters:plain charactersIgnoringModifiers:plain isARepeat:NO keyCode:1];
         };
-        QVERIFY(!press(elsewhere(@"s", 0)));
+        press(elsewhere(@"s", 0));
+        QCOMPARE(view->taken, "s");
         press(elsewhere(@"w", NSEventModifierFlagCommand));
         QVERIFY2(ran().isEmpty(), qPrintable(ran().join(' ')));
         QVERIFY(m_keys.seen.isEmpty());

@@ -105,7 +105,8 @@ bool matches(NSMenuItem* item, NSEvent* event) {
 @end
 
 // AppKit offers a key to the menus first. Rill's window decides itself what a key does: a text field and a web page
-// take theirs, and J steps through whichever pane has the focus. So the menus show the keys and hand them on.
+// take theirs, and J steps through whichever pane has the focus. So the menus show the keys and hand them on. Another
+// window gets its keys too, as AppKit would drop one of a gray item; only what `system` names is left to AppKit there.
 @interface RillMenuKeys : NSObject <NSMenuDelegate>
 @end
 
@@ -115,7 +116,8 @@ bool matches(NSMenuItem* item, NSEvent* event) {
     for (NSMenuItem* each in menu.itemArray) {
         if (![each isKindOfClass:RillMenuItem.class]) continue;
         auto* item = static_cast<RillMenuItem*>(each);
-        if (item->menuOnly || !item->window || event.window != nativeWindow(item->window) || !matches(item, event)) continue;
+        if (!event.window || !matches(item, event)) continue;
+        if (event.window == nativeWindow(item->window) ? item->menuOnly : item->system != nil) continue;
         // A key that the window leaves can come back here.
         if (passing != event) {
             NSEvent* const before = passing;
