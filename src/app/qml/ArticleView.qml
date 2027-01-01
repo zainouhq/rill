@@ -144,12 +144,15 @@ Rectangle {
         return "(function(d){const r=document.scrollingElement||document.documentElement;if(d>0&&r.scrollTop+innerHeight>=r.scrollHeight-2)return true;"
              + "scrollBy({top:d*(" + step + "),behavior:'" + (Style.reduceMotion ? "auto" : "smooth") + "'});return false})(" + dir + ")"
     }
-    // At the end of a live page Space stays put: jumping to the next article there would surprise.
+    // At the end of a live page Space stays put: jumping to the next article there would surprise. So nothing waits for
+    // that page's answer. Qt would crash on an answer that is already on its way when the page closes.
     function pageDown() {
         // With no article there is nothing to scroll, and the hidden web view need not answer.
         if (articleId <= 0) { if (!browserOpen) reachedEnd(); return }
-        const v = scrollTarget(), live = browserOpen, id = articleId
-        if (v) v.runJavaScript(scrollScript(1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !live && !pane.browserOpen && id === pane.articleId) pane.reachedEnd() })
+        const v = scrollTarget(), script = scrollScript(1, "innerHeight*0.9"), id = articleId
+        if (!v) return
+        if (v === browser) v.runJavaScript(script, WebEngineScript.ApplicationWorld)
+        else v.runJavaScript(script, WebEngineScript.ApplicationWorld, function(atEnd) { if (atEnd === true && !pane.browserOpen && id === pane.articleId) pane.reachedEnd() })
     }
     function pageUp() { const v = scrollTarget(); if (v) v.runJavaScript(scrollScript(-1, "innerHeight*0.9"), WebEngineScript.ApplicationWorld) }
     // Down/Up: `dir` lines down (> 0) or up, stopping at either end (no next article, unlike Space).

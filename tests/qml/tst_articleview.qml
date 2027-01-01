@@ -3104,6 +3104,25 @@ Item {
             verify(!view.browserOpen); compare(view.browser, null)   // unloaded, so audio and video stop
             verify(web().visible)
         }
+        // A closed page is gone only in the next turn of the event loop. Qt crashes when a callback gets its reply before.
+        function test_pageClosesWithAReplyOnItsWay_data() {
+            const close = () => view.closeBrowser(), next = () => { view.articleId = TestSeed.addArticle("No page", "<p>x</p>", "") }
+            return [{ tag: "Space", act: () => view.pageDown(), close: close },
+                    { tag: "Space, next article", act: () => view.pageDown(), close: next },
+                    { tag: "Shift+Space", act: () => view.pageUp(), close: close },
+                    { tag: "Down", act: () => view.scrollLines(1), close: close },
+                    { tag: "Undo", act: () => view.browser.undo(), close: close }]
+        }
+        function test_pageClosesWithAReplyOnItsWay(data) {
+            openPage(TestSeed.servePage('<body style="height:5000px">'))
+            waitLoaded()
+            data.act()
+            const end = Date.now() + 200
+            while (Date.now() < end) {}                         // the page answers, but Rill is busy
+            data.close()
+            compare(view.browser, null)
+            wait(200)
+        }
         function test_websiteDefaultIsolatedAcrossSelections() {
             App.settings.remoteImages = false
             const offline = fixture("Old", "<p>Old</p>", TestSeed.closedUrl())
