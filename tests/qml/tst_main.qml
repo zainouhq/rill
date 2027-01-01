@@ -5780,6 +5780,15 @@ TestCase {
                 {tag: "one column", leave: win => { win.focusedPane = 3; win.width = 480 }},
                 {tag: "click", leave: win => mouseClick(win.parts.list, 100, 200)},
                 {tag: "right click", leave: win => mouseClick(win.parts.list, 100, 200, Qt.RightButton)},
+                // Before the first frame of the fade, when the scrim is still fully transparent.
+                {tag: "click at once", leave: win => {
+                    win.parts.list.markAllQuestion.answered(false)
+                    tryVerify(() => !win.parts.list.markAllQuestion.visible)
+                    wait(300)
+                    win.markAllRead()
+                    mousePress(win.parts.list, 100, 200)
+                    mouseRelease(win.parts.list, 100, 200)
+                }},
                 {tag: "sidebar menu", leave: win => {
                     const row = win.parts.sidebar.currentItem
                     mouseClick(row, 40, row.height / 2, Qt.RightButton)
