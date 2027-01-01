@@ -16,7 +16,7 @@ what is new.
 | --- | --- | --- |
 | Omarchy, Arch Linux | [Add Rill's repository](#omarchy-and-arch-linux) | Rill then updates with the system |
 | Other Linux, x86_64 | Download the AppImage, make it executable with `chmod +x` and run it | It needs glibc 2.39 or newer, as in Ubuntu 24.04, and Wayland or X11. It [updates itself](docs/settings-and-data.md#updates) |
-| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon, `x86_64` for Intel and `universal` for both. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
+| macOS 14.4 or newer | Open the DMG and drag Rill to Applications | `arm64` is for Apple silicon and `x86_64` for Intel. Notarized by Apple. It [updates itself](docs/settings-and-data.md#updates) |
 | Windows 11, x64 | Download the installer and open it. It needs no administrator | The installer isn't signed yet, so [Windows warns about it](#windows). It [updates itself](docs/settings-and-data.md#updates) |
 
 ### Omarchy and Arch Linux

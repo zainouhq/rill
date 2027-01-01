@@ -227,14 +227,21 @@ with Homebrew's Qt it runs only on the same processor and about the same macOS v
 
 ### macOS download
 
-`scripts/macos-release.sh` builds the DMGs for other people: one for Apple silicon, one for Intel and a
-universal one for both. It uses Qt's own macOS kit and OpenSSL, which `scripts/macos-qt.sh` puts in
-`~/Library/Caches/rill-macos-qt`, so the app runs from macOS 14.4 on. `scripts/macos-slim.sh` leaves out the
-parts of Qt that Rill never uses and, except in the universal one, the code for the other processor. That
-takes the app from about 800 MB to 330 MB on Apple silicon. It signs the app with a Developer ID and the
-hardened runtime, has Apple notarize each app and DMG, and then checks the finished apps on their processors.
+`scripts/macos-release.sh` builds the DMGs for other people: one for Apple silicon and one for Intel. It
+uses Qt's own macOS kit and OpenSSL, which `scripts/macos-qt.sh` puts in `~/Library/Caches/rill-macos-qt`, so the
+app runs from macOS 14.4 on. `scripts/macos-slim.sh` leaves out the parts of Qt that Rill never uses and the code for
+the other processor. That takes the app from about 800 MB to 330 MB on Apple silicon. It signs the app with a
+Developer ID and the hardened runtime, has Apple notarize each app and DMG, and then checks the finished apps.
 Before that it runs the tests with the same Qt, except the QML tests, which open windows on the Mac's screen.
-Apart from Xcode, CMake and Ninja it needs Rosetta and two items in your keychain:
+
+It starts only the app for this Mac's own processor. For the other one it checks the signature, the notarization, and
+the processor, the oldest macOS and the libraries of every program in it. So a build on Apple silicon does not show
+that the Intel app starts. Rosetta could start it, but macOS then warns the person at the Mac that Rill will not open
+in macOS 28. To try it anyway, for example after a Qt update, install Rosetta and open the app from the Intel DMG.
+An installed copy updates itself only to a version that can print its version number on that Mac. That does not show that
+the window or the browser engine works.
+
+Apart from Xcode, CMake and Ninja the script needs two items in your keychain:
 
 - a **Developer ID Application** certificate with its private key
 - App Store Connect credentials, saved with `xcrun notarytool store-credentials PROFILE`

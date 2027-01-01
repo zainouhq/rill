@@ -14,8 +14,8 @@ const { publicKey, privateKey } = generateKeyPairSync('ed25519')
 writeFileSync(join(work, 'public.pem'), publicKey.export({ type: 'spki', format: 'pem' }))
 const sha256 = data => createHash('sha256').update(data).digest('hex')
 
-const people = ['LICENSE-Qt-LGPL-3.txt', 'Rill-1.2.3-macos-arm64.dmg', 'Rill-1.2.3-macos-universal.dmg', 'Rill-1.2.3-macos-x86_64.dmg',
-  'Rill-1.2.3-windows-x64.exe', 'Rill-1.2.3-x86_64.AppImage', 'SHA256SUMS', 'SHA256SUMS.sig']
+const people = ['LICENSE-Qt-LGPL-3.txt', 'Rill-1.2.3-macos-arm64.dmg', 'Rill-1.2.3-macos-x86_64.dmg', 'Rill-1.2.3-windows-x64.exe',
+  'Rill-1.2.3-x86_64.AppImage', 'SHA256SUMS', 'SHA256SUMS.sig']
 const machines = ['Rill-1.2.3-x86_64-from-1.2.2.patch', 'rill.db', 'rill.db.sig', 'rill-package-key.asc', 'rill-reader-1.2.3.r9.gabc1234-1-x86_64.pkg.tar.zst']
 
 let forgejo, github, broken, log
@@ -108,7 +108,7 @@ test('offers the files for people, and only checks them the next time', async ()
   log = []
   const second = await run()
   assert.equal(second.status, 0, second.output)
-  assert.match(second.output, /already has these 8 files/)
+  assert.match(second.output, /already has these 7 files/)
   assert.ok(log.every(line => line.startsWith('GET ')), log.join('\n'))
 })
 test('goes on after a broken upload', async () => {
@@ -144,6 +144,18 @@ test('does not publish a draft that someone changed meanwhile', async () => {
   }
   await refuses(/differs\. Wrong: none\. Missing: SHA256SUMS$/m)
 })
+test('corrects the notes of a release from when there was a universal DMG', async () => {
+  const name = 'Rill-1.2.3-macos-universal.dmg', data = Buffer.from('both')
+  forgejo.files.set(name, data)
+  forgejo.files.set('SHA256SUMS', Buffer.concat([forgejo.files.get('SHA256SUMS'), Buffer.from(`${sha256(data)}  ${name}\n`)]))
+  forgejo.files.set('SHA256SUMS.sig', sign(null, forgejo.files.get('SHA256SUMS'), privateKey))
+  assert.equal((await run()).status, 0)
+  assert.ok(github.releases[0].assets.some(asset => asset.name === name))
+  forgejo.release.body = '- **Corrected.**'
+  const { status, output } = await run()
+  assert.equal(status, 0, output)
+  assert.equal(github.releases[0].body, '- **Corrected.**')
+})
 test('needs every installer but the one for Windows', async () => {
   const without = name => {
     forgejo.files.delete(name)
@@ -153,10 +165,10 @@ test('needs every installer but the one for Windows', async () => {
   without('Rill-1.2.3-windows-x64.exe')
   const { status, output } = await run()
   assert.equal(status, 0, output)
-  assert.match(output, /public with 7 files/)
+  assert.match(output, /public with 6 files/)
   github.releases = []
-  without('Rill-1.2.3-macos-universal.dmg')
-  await refuses(/SHA256SUMS lacks Rill-1\.2\.3-macos-universal\.dmg/)
+  without('Rill-1.2.3-macos-x86_64.dmg')
+  await refuses(/SHA256SUMS lacks Rill-1\.2\.3-macos-x86_64\.dmg/)
 })
 test('refuses files that the key did not sign', async () => {
   forgejo.files.set('Rill-1.2.3-windows-x64.exe', Buffer.from('other'))

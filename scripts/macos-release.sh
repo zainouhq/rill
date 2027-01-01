@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Builds the macOS downloads that a release offers, in build/macos/dist: signed and notarized DMGs for Apple silicon,
-# for Intel and, for copies of 0.1.0 to update to, for both, with their checksums. SIGN_IDENTITY names the Developer ID
-# certificate and NOTARY_PROFILE the notarytool credentials, both in this user's keychain. Written for macOS's stock
-# bash 3.2.
+# Builds the macOS downloads that a release offers, in build/macos/dist: signed and notarized DMGs for Apple silicon and
+# for Intel, with their checksums. SIGN_IDENTITY names the Developer ID certificate and NOTARY_PROFILE the notarytool
+# credentials, both in this user's keychain. Written for macOS's stock bash 3.2.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SIGN_IDENTITY:?a release needs a Developer ID Application identity}"
 : "${NOTARY_PROFILE:?a release needs a notarytool profile}"
 fail() { echo "macos-release: $1" >&2; exit 1; }
-arch -x86_64 /usr/bin/true 2>/dev/null ||
-    fail "install Rosetta to check the Intel half (softwareupdate --install-rosetta)"
 build=$PWD/build/macos
 qt=${RILL_MACOS_QT:-$HOME/Library/Caches/rill-macos-qt}
 minimum=14.4
+# Not uname, which says x86_64 to a shell that Rosetta runs.
+own=x86_64
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then own=arm64; fi
 
 rm -rf "$build"
 scripts/macos-qt.sh "$qt"
@@ -42,10 +42,8 @@ cleanup() {
 trap cleanup EXIT
 
 # Use a finished image as someone who downloads it would.
-check() {     # check DMG MOST_MB PROCESSOR...
-    local dmg=$1 most=$2 processors app file
-    shift 2
-    processors=$*
+check() {     # check DMG MOST_MB PROCESSOR
+    local dmg=$1 most=$2 processor=$3 app file
     rm -rf "$work"
     mkdir "$work"
     codesign --verify --strict "$dmg"
@@ -73,15 +71,15 @@ check() {     # check DMG MOST_MB PROCESSOR...
         [ -e "$app/Contents/$part" ] || fail "Rill.app lacks $part"
     done
 
-    # Every binary runs on exactly these processors and the oldest macOS, finds its libraries in the app, and loads
+    # Every binary runs on exactly this processor and the oldest macOS, finds its libraries in the app, and loads
     # nothing from this Mac's own folders.
     binaries=0
     bundled=0
     while IFS= read -r -d '' file; do
         case $(file -b "$file") in *Mach-O*) ;; *) continue ;; esac
         binaries=$((binaries + 1))
-        [ "$(lipo -archs "$file" | tr ' ' '\n' | sort | xargs)" = "$processors" ] || fail "$file is not for $processors"
-        commands=$(otool -arch all -l "$file")
+        [ "$(lipo -archs "$file" | xargs)" = "$processor" ] || fail "$file is not for $processor"
+        commands=$(otool -l "$file")
         newest=$(awk '$1 == "minos" { split($2, v, "."); n = v[1] * 100 + v[2]; if (n > max) { max = n; name = $2 } }
             END { print max + 0, name }' <<< "$commands")
         [ "${newest%% *}" -gt 0 ] && [ "${newest%% *}" -le $((${minimum%.*} * 100 + ${minimum#*.})) ] ||
@@ -107,31 +105,32 @@ check() {     # check DMG MOST_MB PROCESSOR...
     # Most of it is the browser engine. A new Qt may bring back what scripts/macos-slim.sh leaves out.
     size=$(($(du -sk "$app" | cut -f1) / 1024))
     [ "$size" -le "$most" ] || fail "Rill.app takes $size MB"
-    echo "macos-release: $binaries binaries support $processors and macOS $minimum in $size MB"
+    echo "macos-release: $binaries binaries support $processor and macOS $minimum in $size MB"
 
+    # Rosetta could start the Intel app on Apple silicon, but macOS then warns whoever uses this Mac that Rill will not
+    # open in macOS 28, which has no Rosetta for it.
+    if [ "$processor" != "$own" ]; then
+        echo "macos-release: did not start the app for $processor, because this Mac has another processor"
+        return
+    fi
     # The packaged app answers queries, imports feeds and extracts an article with its own WebEngine.
     # Part of the test runs it without a window. The app has no plugin for that and loads only what the same team signed.
     mkdir "$work/platforms"
     cp "$qt/plugins/platforms/libqoffscreen.dylib" "$work/platforms/"
     codesign --force --sign "$SIGN_IDENTITY" "$work/platforms/libqoffscreen.dylib"
-    export QT_QPA_PLATFORM_PLUGIN_PATH=$work/platforms
-    for processor in $processors; do
-        printf '#!/bin/sh\nexec arch -%s "%s" "$@"\n' "$processor" "$app/Contents/MacOS/Rill" > "$work/rill"
-        chmod +x "$work/rill"
-        bash tests/app/tst_cli.sh "$work/rill" tests/fixtures/opml/nested.opml
-    done
+    QT_QPA_PLATFORM_PLUGIN_PATH=$work/platforms \
+        bash tests/app/tst_cli.sh "$app/Contents/MacOS/Rill" tests/fixtures/opml/nested.opml
 }
 
-for download in "arm64 340 arm64" "x86_64 410 x86_64" "universal 700 arm64 x86_64"; do
-    read -r name most processors <<< "$download"
-    stage=$build/$name
-    dmg=$build/dist/Rill-$version-macos-$name.dmg
+for download in "arm64 340" "x86_64 410"; do
+    read -r processor most <<< "$download"
+    stage=$build/$processor
+    dmg=$build/dist/Rill-$version-macos-$processor.dmg
     mkdir "$stage"
     ditto "$build/dmg/Rill.app" "$stage/Rill.app"
-    scripts/macos-slim.sh "$stage/Rill.app" "$name"
+    scripts/macos-slim.sh "$stage/Rill.app" "$processor"
     scripts/macos-dmg.sh "$stage" "$dmg" "$version"
-    # shellcheck disable=SC2086 # one or two words
-    check "$dmg" "$most" $processors
+    check "$dmg" "$most" "$processor"
     # How installed copies of the published version get this one.
     scripts/update-patch.sh "$build/src/app/update/rill-patch" "$dmg" "$build/dist"
     rm -rf "$stage"

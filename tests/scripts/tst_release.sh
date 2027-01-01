@@ -41,7 +41,7 @@ sets() {       # sets LINUX_VERSION MACOS_VERSION [WINDOWS_VERSION]
     echo patch > "linux/Rill-$1-x86_64-from-0.0.9.patch"
     echo package > "linux/rill-reader-$1.r7.gabc1234-1-x86_64.pkg.tar.zst"
     for name in Monocypher Qt-GPL-3 Qt-LGPL-3 Readability Rill xcb-util-cursor zstd; do echo license > "linux/LICENSE-$name.txt"; done
-    for processor in arm64 universal x86_64; do echo "$processor" > "macos/Rill-$2-macos-$processor.dmg"; done
+    for processor in arm64 x86_64; do echo "$processor" > "macos/Rill-$2-macos-$processor.dmg"; done
     echo patch > "macos/Rill-$2-macos-arm64-from-0.0.9.patch"
     echo setup > "windows/Rill-${3:-$1}-windows-x64.exe"
     sums
@@ -55,15 +55,15 @@ sums() {
 assemble=("$work/scripts/assemble-release.sh" linux macos windows release)
 sets 0.1.0 0.1.0
 expect 0 "Release 0.1.0" "${assemble[@]}"
-[[ $(find release -type f | wc -l) == 24 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
+[[ $(find release -type f | wc -l) == 23 && -s release/Rill-0.1.0-x86_64-from-0.0.9.patch ]]
 (cd release && sha256sum --quiet --strict -c SHA256SUMS)
 cmp CHANGELOG.md release/CHANGELOG.md
-[[ $(wc -l < release/SHA256SUMS) == 22 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
+[[ $(wc -l < release/SHA256SUMS) == 21 && $(wc -c < release/SHA256SUMS.sig) == 64 ]]
 expect 1 "release exists" "${assemble[@]}"
 rm -r release
 # A release may come without Windows.
 expect 0 "Release 0.1.0" "$work/scripts/assemble-release.sh" linux macos release
-[[ $(find release -type f | wc -l) == 23 && $(wc -l < release/SHA256SUMS) == 21 && ! -e release/Rill-0.1.0-windows-x64.exe ]]
+[[ $(find release -type f | wc -l) == 22 && $(wc -l < release/SHA256SUMS) == 20 && ! -e release/Rill-0.1.0-windows-x64.exe ]]
 expect 1 "release exists" "$work/scripts/assemble-release.sh" linux macos release
 rm -r release
 expect 1 "name the file with the private package key" env -u RILL_PACKAGE_SIGNING_KEY "${assemble[@]}"
@@ -77,7 +77,7 @@ expect 1 "lack Rill-0.1.0-macos-arm64.dmg" "${assemble[@]}"
 sets 0.1.0 0.1.0 0.1.1
 expect 1 "expected only Rill-0.1.0-windows-x64.exe" "${assemble[@]}"
 sets 0.1.0 0.1.0
-echo changed >> macos/Rill-0.1.0-macos-universal.dmg
+echo changed >> macos/Rill-0.1.0-macos-x86_64.dmg
 expect 1 "do not match their checksums" "${assemble[@]}"
 sets 0.1.0 0.1.0
 echo changed >> windows/Rill-0.1.0-windows-x64.exe
@@ -91,15 +91,15 @@ expect 1 "other files than their checksums name" "${assemble[@]}"
 sets 0.1.0 0.1.0
 touch windows/extra
 expect 1 "other files than their checksums name" "${assemble[@]}"
-for wrong in linux/Rill-0.0.8-x86_64-from-0.0.7.patch macos/Rill-0.0.8-macos-universal-from-0.0.7.patch \
+for wrong in linux/Rill-0.0.8-x86_64-from-0.0.7.patch macos/Rill-0.1.0-macos-universal.dmg \
+    macos/Rill-0.0.8-macos-arm64-from-0.0.7.patch \
     macos/Rill-0.1.0-macos-arm64-from-0.0.8.patch macos/Rill-0.1.0-macos-x86_64-from-.patch; do
     sets 0.1.0 0.1.0
     echo patch > "$wrong"
     sums
     expect 1 "expected" "${assemble[@]}"
 done
-# Copies of 0.1.0 update themselves only to the universal one.
-for processor in arm64 universal x86_64; do
+for processor in arm64 x86_64; do
     sets 0.1.0 0.1.0
     rm "macos/Rill-0.1.0-macos-$processor.dmg"
     sums
@@ -137,10 +137,9 @@ cp new/Rill-0.1.1-x86_64.AppImage new/Rill-0.0.10-x86_64.AppImage
 expect 0 "0.1.0 is published already" patch new/Rill-0.0.10-x86_64.AppImage
 head -c 300000 /dev/urandom > new/Rill-0.1.2-x86_64.AppImage
 expect 0 "too much changed" patch new/Rill-0.1.2-x86_64.AppImage
-touch new/Rill-0.1.1-macos-{arm64,x86_64,universal,ppc}.dmg
-for processor in arm64 x86_64; do expect 0 "0.1.0 has no Rill-0.1.0-macos-$processor.dmg, so there is no patch" patch "new/Rill-0.1.1-macos-$processor.dmg"; done
-expect 1 "0.1.0 has no Rill-0.1.0-macos-universal.dmg" patch new/Rill-0.1.1-macos-universal.dmg
-expect 1 "not a download of Rill" patch new/Rill-0.1.1-macos-ppc.dmg
+touch new/Rill-0.1.1-macos-{arm64,x86_64,universal}.dmg
+for processor in arm64 x86_64; do expect 1 "0.1.0 has no Rill-0.1.0-macos-$processor.dmg" patch "new/Rill-0.1.1-macos-$processor.dmg"; done
+expect 1 "not a download of Rill" patch new/Rill-0.1.1-macos-universal.dmg
 echo damaged >> site/rill/v0.1.0/Rill-0.1.0-x86_64.AppImage
 expect 1 "does not match its checksum" patch new/Rill-0.1.1-x86_64.AppImage
 publish other.pem

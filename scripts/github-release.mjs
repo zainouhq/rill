@@ -39,6 +39,7 @@ const json = (method, body) => ({ method, headers, body: JSON.stringify(body) })
 async function publish(tag) {
   const version = tag.slice(1).replaceAll('.', '\\.')
   // What people download themselves. The patches and the repository for Arch are read from downloads.zainou.com.
+  // Up to 0.1.9 a release also had a universal DMG, and running this again corrects their notes.
   const offered = new RegExp(`^(Rill-${version}-(x86_64\\.AppImage|macos-(arm64|x86_64|universal)\\.dmg|windows-x64\\.exe)|LICENSE-[\\w-]+\\.txt|SHA256SUMS(\\.sig)?)$`)
 
   const source = await (await request(`${tag} on Forgejo`, `${forgejo}/releases/tags/${tag}`)).json()
@@ -55,7 +56,7 @@ async function publish(tag) {
     if (offered.test(name)) files.set(name, sha256)
   }
   // scripts/assemble-release.sh allows a release without Windows.
-  for (const needed of ['x86_64.AppImage', 'macos-arm64.dmg', 'macos-x86_64.dmg', 'macos-universal.dmg'])
+  for (const needed of ['x86_64.AppImage', 'macos-arm64.dmg', 'macos-x86_64.dmg'])
     if (!files.has(`Rill-${tag.slice(1)}-${needed}`)) fail(`SHA256SUMS lacks Rill-${tag.slice(1)}-${needed}`)
 
   // Without its tag, GitHub would make one at the newest commit.

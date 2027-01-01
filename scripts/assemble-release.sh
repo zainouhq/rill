@@ -26,7 +26,7 @@ openssl pkey -in "$key" -pubout | cmp -s - "$public" || fail "this is not the ke
 linux_downloads "$linux"
 (cd "$macos" && sha256sum --quiet --strict -c SHA256SUMS-macos) || fail "the macOS downloads do not match their checksums"
 mac=$(cut -c67- "$macos/SHA256SUMS-macos" | LC_ALL=C sort)
-for processor in arm64 universal x86_64; do
+for processor in arm64 x86_64; do
     dmg=Rill-$version-macos-$processor
     grep -qxF "$dmg.dmg" <<< "$mac" || fail "the macOS downloads lack $dmg.dmg"
     mac=$(grep -vxF "$dmg.dmg" <<< "$mac" || true)

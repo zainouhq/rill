@@ -38,9 +38,10 @@ run's commit is the tag's, unpack the artifact and run `sha256sum -c SHA256SUMS`
 whole set, licenses and `SHA256SUMS` included.
 
 The Forgejo workflow **macOS download** does the same for the Mac, on tags and on manual runs. It
-uploads the `Rill-macos` artifact, the DMGs `arm64` for Apple silicon, `x86_64` for Intel and `universal` with
-`SHA256SUMS-macos`, only after Apple notarized them and the apps in them passed their checks. Check
-the commit and the checksum as above. The runner's Mac needs someone logged in, the Zainou Developer
+uploads the `Rill-macos` artifact, the DMGs `arm64` for Apple silicon and `x86_64` for Intel with
+`SHA256SUMS-macos`, only after Apple notarized them and the apps in them passed their checks. On a Mac with Apple
+silicon it checks the Intel app [without starting it](building.md#macos-download). Check the commit and the checksum
+as above. The runner's Mac needs someone logged in, the Zainou Developer
 ID certificate, which expires on 2028-01-22, and the `zainou-notary` credentials. The [build
 instructions](building.md#macos-download) describe both. Before tagging, check for a newer OpenSSL
 3.5 than the one `scripts/macos-qt.sh` pins. Before the first release, open the downloaded DMGs on a
@@ -102,9 +103,9 @@ the DMG, the installer's options `/S /PREPARE` and the `part\bin\rill.exe` that 
 names `rill.exe` and `QtWebEngineProcess.exe` in that `bin`, `uninstaller` beside `bin`, what
 `rill --version` prints, the bundle identifier and the team that signs the Mac app.
 
-Copies of 0.1.0 know only the universal DMG, so keep it in every release. Later copies ask for their own processor's,
-and a universal one turns into that at its next update. Offer people the two small DMGs: once a release has them, link
-both in `website/public/index.html` instead of the universal one.
+Up to 0.1.9 a release also had a `universal` DMG for both processors. An installed universal Rill turns into the one
+for its Mac's processor at its next update. Only 0.1.0 can't: it knows no other DMG, says that the new version could not
+be installed and offers the download page.
 
 ## What the mirror pushes
 
