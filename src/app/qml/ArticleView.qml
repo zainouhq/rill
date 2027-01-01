@@ -721,6 +721,11 @@ Rectangle {
             NumberAnimation { target: rise; property: "y"; from: 8; to: 0; duration: Style.d(Style.articleIn); easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeOutQuint }
         }
 
+        // Under everything else here, so it gets only what nothing else took: the title, and on a Mac the margins.
+        WheelRelay {
+            anchors { left: parent.left; right: parent.right; top: toolbarSpace.bottom; bottom: parent.bottom }
+            page: web
+        }
         Column {
             id: header
             anchors { top: toolbarSpace.bottom; topMargin: pane.height >= 500 ? 32 : 10 }

@@ -562,6 +562,15 @@ public:
     Q_INVOKABLE void repeatExactShortcut() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_E, Qt::ControlModifier, "e", true);
     }
+    // One event of a trackpad, or of the momentum after it, in the coordinates of the item.
+    Q_INVOKABLE void trackpad(QQuickItem* item, qreal x, qreal y, int dx, int dy, int phase) {
+        static QPointingDevice pad(QStringLiteral("trackpad"), 77, QInputDevice::DeviceType::TouchPad, QPointingDevice::PointerType::Finger,
+                                   QInputDevice::Capability::Position | QInputDevice::Capability::Scroll | QInputDevice::Capability::PixelScroll, 2, 0);
+        const QPointF at = item->mapToScene({x, y});
+        QWheelEvent event(at, item->window()->mapToGlobal(at), {dx, dy}, {dx * 2, dy * 2}, Qt::NoButton, Qt::NoModifier,
+                          Qt::ScrollPhase(phase), false, Qt::MouseEventSynthesizedBySystem, &pad);
+        QCoreApplication::sendEvent(item->window(), &event);
+    }
     Q_INVOKABLE void repeatSpace() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);
     }

@@ -20,6 +20,7 @@ Item {
         when: windowShown
         ReaderWindows { id: readers; testCase: tc }
         SignalSpy { id: toastSpy; target: App; signalName: "toast" }
+        SignalSpy { id: popSpy; target: view; signalName: "popRequested" }
         SignalSpy { id: endSpy; target: view; signalName: "reachedEnd" }
         SignalSpy { id: tagsSpy; target: view; signalName: "tagsRequested" }
         SignalSpy { id: highlightsSpy; target: view; signalName: "highlightsRequested" }
@@ -1793,6 +1794,85 @@ Item {
         }
         // A pane that happens to be as wide as the new column's web view: only the document's limit changes, not
         // the width. A long article keeps the page busy, so several probes are under way at once.
+        function test_wheelBesideThePageScrollsIt_data() {
+            return [{tag: "other systems", mac: false}, {tag: "mac", mac: true}]
+        }
+        function test_wheelBesideThePageScrollsIt(data) {
+            root.width = 1400
+            root.macReader = data.mac
+            App.settings.readingMeasure = 60
+            const code = "<pre>" + "wide ".repeat(200) + "\n".repeat(60) + "</pre>"
+            open(fixture("Scroll from the margins", code + "<p>text</p>".repeat(200), "https://example.com/margins"))
+            tryVerify(() => !view.settling)
+            const headline = findChild(view, "articleHeadline"), title = headline.mapToItem(view, 20, 10)
+            const middle = view.height * 0.7
+            const places = {title: [title.x, title.y]}
+            if (data.mac) {
+                tryVerify(() => webX() > 50 && view.width - webX() - web().width > 50, 5000, "margins beside the page")
+                places.left = [10, middle]
+                places.right = [view.width - 10, middle]
+                places.corner = [10, title.y]
+            }
+            places.text = [view.width / 2, view.height - 20]
+            const moved = {}
+            for (const place in places) {
+                appJs("scrollTo(0, 0); document.querySelector('pre').scrollLeft = 0; 1")
+                tryVerify(() => appJs("scrollY") === 0)
+                const [x, y] = places[place]
+                mouseWheel(view, x, y, 0, -240)
+                tryVerify(() => appJs("scrollY") > 0, 2000, place)
+                let last = -1
+                tryVerify(() => { const at = appJs("scrollY"), still = at === last; last = at; wait(80); return still })
+                moved[place] = last
+                compare(last, moved.title, place + " scrolls as far")
+                mouseWheel(view, x, y, 0, 240)
+                tryVerify(() => appJs("scrollY") === 0, 2000, place + " and back")
+            }
+            // Sideways it must not move a code block that is only level with the pointer.
+            if (data.mac) {
+                mouseWheel(view, 10, middle, -240, 0)
+                wait(300)
+                compare(appJs("document.querySelector('pre').scrollLeft"), 0)
+            }
+        }
+        // A trackpad scroll has a beginning, an end and momentum after it, and the pointer may cross the edge of the page meanwhile.
+        function test_trackpadScrollCrossesTheEdgeOfThePage_data() {
+            return [{tag: "into the page", from: 10, to: 700}, {tag: "out of it", from: 700, to: 10}]
+        }
+        function test_trackpadScrollCrossesTheEdgeOfThePage(data) {
+            root.width = 1400
+            root.macReader = true
+            App.settings.readingMeasure = 60
+            open(fixture("Trackpad", "<p>text</p>".repeat(200), "https://example.com/trackpad"))
+            tryVerify(() => !view.settling && webX() > 50)
+            const y = view.height * 0.7
+            const scroll = (x, dy, phase) => { TestSeed.trackpad(view, x, y, 0, dy, phase); wait(16) }
+            const still = () => { let last = -1; tryVerify(() => { const at = appJs("scrollY"), same = at === last; last = at; wait(80); return same }); return last }
+            scroll(data.from, 0, Qt.ScrollBegin)
+            for (let i = 0; i < 5; ++i) scroll(data.from, -20, Qt.ScrollUpdate)
+            const half = still()
+            verify(half > 0)
+            for (let i = 0; i < 5; ++i) scroll(data.to, -20, Qt.ScrollUpdate)
+            scroll(data.to, 0, Qt.ScrollEnd)
+            const whole = still()
+            verify(whole > half)
+            for (let i = 0; i < 3; ++i) scroll(data.to, -20, Qt.ScrollMomentum)
+            scroll(data.to, 0, Qt.ScrollEnd)
+            verify(still() > whole)
+        }
+        function test_swipeOverTheTitleGoesBack() {
+            open(fixture("Swipe", "<p>text</p>".repeat(200), "https://example.com/swipe"))
+            tryVerify(() => !view.settling)
+            const title = findChild(view, "articleHeadline").mapToItem(view, 20, 10)
+            popSpy.clear()
+            view.stackMode = true
+            try {
+                TestSeed.trackpad(view, title.x, title.y, 0, 0, Qt.ScrollBegin)
+                for (let i = 0; i < 5; ++i) TestSeed.trackpad(view, title.x, title.y, 30, 4, Qt.ScrollUpdate)
+                TestSeed.trackpad(view, title.x, title.y, 0, 0, Qt.ScrollEnd)
+                compare(popSpy.count, 1)
+            } finally { view.stackMode = false }
+        }
         function test_macColumnInPaneOfItsWidthKeepsPosition() {
             Style.reduceMotion = true
             root.macReader = true
