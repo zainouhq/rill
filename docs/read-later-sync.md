@@ -15,6 +15,8 @@ gets the text from the page's website itself, one page at a time. It tries a pag
 hour, a day and a week, and whenever you open the page. A page whose address is in your own network stays a
 link until you open it, because anyone with access to the folder could have put the link there. If you
 [keep saved images offline](using-rill.md#saved-pages-offline), its images are stored when you open the page.
+The user name and password in an address you save don't sync. To get such a page's text on another computer, save
+it there with them too.
 
 **Rill does not encrypt the files in the folder.** Whoever can read the folder, such as the server's
 administrator, can read them.

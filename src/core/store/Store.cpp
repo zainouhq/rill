@@ -2327,7 +2327,7 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
     if (find.next()) id = find.value(0).toLongLong();
     find.finish();
     if (!id && !exact.isEmpty()) {
-        // An earlier version stored a page with the login it was saved with. Few links have one, and only the index is read.
+        // An earlier version stored a page with the login it was saved with. Only the index is read, and only links with an @ are compared.
         find.prepare("SELECT id, guid FROM articles WHERE feed_id = ? AND guid LIKE '%://%@%' ORDER BY id DESC");
         find.addBindValue(feedId);
         if (!exec(find, "saveReadLater/login")) return endBulk(false), 0;
