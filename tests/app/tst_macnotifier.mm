@@ -122,8 +122,10 @@ private slots:
     void aRefusalIsToldApart() {
         m_center->answer = UNAuthorizationStatusDenied;
         MacNotifier notifier(center(), "library");
+        QSignalSpy afterRefusal(&notifier, &Notifier::stillNotAsked);
         notifier.askPermission();
         QTRY_COMPARE(notifier.state(), Notifier::State::Refused);
+        QCOMPARE(afterRefusal.count(), 0);
         // macOS did not ask at all, such as for an app that is not signed. The person can try again.
         FakeCenter* other = [[[FakeCenter alloc] init] autorelease];
         other->cannotAsk = YES;
@@ -133,6 +135,9 @@ private slots:
         QCOMPARE(stillNotAsked.count(), 0);
         unsignedApp.askPermission();
         QTRY_COMPARE(stillNotAsked.count(), 1);
+        emit qGuiApp->applicationStateChanged(Qt::ApplicationActive);       // says it once, not at every return
+        settle();
+        QCOMPARE(stillNotAsked.count(), 1);
         QCOMPARE(other->asked, 1);
         QCOMPARE(unsignedApp.state(), Notifier::State::NotAsked);
         other->cannotAsk = NO;
