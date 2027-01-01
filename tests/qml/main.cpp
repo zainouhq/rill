@@ -561,6 +561,10 @@ public:
     Q_INVOKABLE void repeatExactShortcut() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_E, Qt::ControlModifier, "e", true);
     }
+    // Held, by way of the window's shortcuts.
+    Q_INVOKABLE void repeatA() {
+        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_A, Qt::NoModifier, "a", true);
+    }
     Q_INVOKABLE void repeatSpace() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);
     }

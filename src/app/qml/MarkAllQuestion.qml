@@ -44,6 +44,8 @@ Rectangle {
     }
     // Before the window's shortcuts see the key. A is a key of the question too, so that pressing it twice does nothing.
     function screen(event) {
+        // Only the key that asked can still be held, whatever letter it types in this keyboard layout.
+        if (event.isAutoRepeat) { event.accepted = true; return }
         if ([Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_CapsLock].includes(event.key)) return
         const modifiers = event.modifiers & ~Qt.KeypadModifier
         const own = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_A, Qt.Key_Left, Qt.Key_Right]
@@ -105,7 +107,7 @@ Rectangle {
         glyph: question.action
         readonly property font normal: Style.desktop.title.font
         font: Qt.font({ family: normal.family, weight: normal.weight,
-                        pixelSize: Math.floor(normal.pixelSize * Math.min(1, textRoom / Math.max(1, confirmText.advanceWidth))) })
+                        pixelSize: Math.max(1, Math.floor(normal.pixelSize * Math.min(1, textRoom / Math.max(1, confirmText.advanceWidth)))) })
         label: question.action + " (Enter)"
         active: true
         activeFill: Theme.accent

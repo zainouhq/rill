@@ -5690,7 +5690,8 @@ TestCase {
         activate(win)
         keyClick(Qt.Key_A)
         keyClick(Qt.Key_A)
-        TestSeed.repeatKey(Qt.Key_A)
+        TestSeed.repeatA()
+        verify(question.open)
         TestSeed.repeatKey(Qt.Key_Return)
         verify(question.open)
         compare(App.unreadCountInView(3, 0), 4)
@@ -5778,6 +5779,15 @@ TestCase {
                 {tag: "account", leave: win => App.accountFilter = App.accountDetails(App.feedDetails(bulkFeed).accountId).id},
                 {tag: "one column", leave: win => { win.focusedPane = 3; win.width = 480 }},
                 {tag: "click", leave: win => mouseClick(win.parts.list, 100, 200)},
+                {tag: "right click", leave: win => mouseClick(win.parts.list, 100, 200, Qt.RightButton)},
+                {tag: "sidebar menu", leave: win => {
+                    const row = win.parts.sidebar.currentItem
+                    mouseClick(row, 40, row.height / 2, Qt.RightButton)
+                    tryVerify(() => win.menuOpen)
+                    keyClick(Qt.Key_Escape)
+                    tryVerify(() => !win.menuOpen)
+                    tryVerify(() => win.parts.view.activeFocus)
+                }},
                 {tag: "settings", leave: win => win.parts.settings.show()}]
     }
     function test_questionEndsWithItsView(data) {
@@ -5844,6 +5854,14 @@ TestCase {
             keyClick(Qt.Key_Escape)
             for (let row = 1; row < App.articles.count; ++row) App.setRead(App.articles.articleIdAt(row), row > 1)
         }
+        // rill open and a notification can change the view behind the dialog.
+        const feed = App.articleDetails(App.articles.articleIdAt(1)).feedId
+        keyClick(Qt.Key_A)
+        App.selectView(5, feed)
+        verify(!win.confirmDialog.open)
+        compare(App.confirmMarkAllRead(), 0)
+        App.selectView(3, 0)
+        win.parts.list.activate(0)
         keyClick(Qt.Key_A)
         keyClick(Qt.Key_Return)
         compare(App.unreadCountInView(3, 0), 0)

@@ -93,8 +93,12 @@ ApplicationWindow {
         if (watching) { Qt.callLater(focusPlayer); return }
         if (articleList.markAllQuestion.open) {
             if (!activeFocusItem || articleList.markAllQuestion.holds(activeFocusItem)) return
-            dropMarkAll()                                     // the focus went elsewhere and stays there
+            // The focus went elsewhere and stays there. A menu gives it back to the question, which can't take it.
+            articleList.markAllQuestion.close()
+            App.cancelMarkAllRead()
+            focusOwed = true
         }
+        if (focusOwed && activeFocusItem && !activeFocusItem.parent) { focusOwed = false; Qt.callLater(restoreFocus) }
         if (modal || !activeFocusItem) return
         if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
             paneControl = null
@@ -102,6 +106,7 @@ ApplicationWindow {
         // even while the selected story's website is still open.
         if (!browserOpen || activeFocusItem instanceof TextInput) followControl()
     }
+    property bool focusOwed: false
     function followControl() {
         if (!(activeFocusItem instanceof ToolButton || activeFocusItem instanceof TextInput)) return
         for (let item = activeFocusItem; item; item = item.parent) {
@@ -673,6 +678,7 @@ ApplicationWindow {
     function markAllRead() {
         const question = articleList.markAllQuestion
         if (question.open) return
+        focusOwed = false
         const n = App.prepareMarkAllRead()
         if (n < 0) return                                       // Today moved to a new day; a toast says so
         const skipped = App.hasReadOnlyUnread()
@@ -687,7 +693,6 @@ ApplicationWindow {
                           + (skipped ? " Articles in read-only accounts will stay unread." : "")
         confirm.show()
     }
-    function dropMarkAll() { articleList.markAllQuestion.close(); App.cancelMarkAllRead() }
     function answerMarkAll(yes) {
         if (!articleList.markAllQuestion.open) return
         articleList.markAllQuestion.close()
@@ -696,12 +701,16 @@ ApplicationWindow {
         restoreFocus()
     }
     Connections { target: articleList.markAllQuestion; function onAnswered(yes) { win.answerMarkAll(yes) } }
+    function withdrawMarkAll() {
+        answerMarkAll(false)
+        if (confirmAction === "markAllRead") confirm.close()
+    }
     // The question is about the view and search it counted, in a header that is on screen.
     Connections {
         target: App
-        function onViewChanged() { win.answerMarkAll(false) }
-        function onViewModeChanged() { win.answerMarkAll(false) }
-        function onAccountFilterChanged() { win.answerMarkAll(false) }
+        function onViewChanged() { win.withdrawMarkAll() }
+        function onViewModeChanged() { win.withdrawMarkAll() }
+        function onAccountFilterChanged() { win.withdrawMarkAll() }
     }
     Connections {
         target: App.articles
