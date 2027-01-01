@@ -947,7 +947,8 @@ ApplicationWindow {
         case "redo": return field.canRedo
         case "paste": return field.canPaste
         case "selectAll": return field.length > 0
-        default: return field.selectedText.length > 0 && (command === "copy" || !field.readOnly)
+        default: // Qt does not copy out of a password field.
+            return field.selectedText.length > 0 && (field.echoMode ?? TextInput.Normal) === TextInput.Normal && (command === "copy" || !field.readOnly)
         }
     }
     function edit(command) { if (typing) activeFocusItem[command](); else articleView.edit(command) }

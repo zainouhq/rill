@@ -2207,6 +2207,9 @@ TestCase {
         menuItem(win, "Edit", "Select All").run()
         compare(win.activeFocusItem.selectedText, "sj")
         verify(copy.state().enabled)
+        win.activeFocusItem.echoMode = TextInput.Password
+        verify(!copy.state().enabled)
+        win.activeFocusItem.echoMode = TextInput.Normal
         menuItem(win, "Edit", "Cut").run()
         compare(win.parts.list.searchText, "")
         verify(paste.state().enabled)

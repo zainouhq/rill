@@ -162,7 +162,15 @@ static void addMenus(QQuickWindow* window, QObject* commands) {
         holder.submenu = menu;
         [NSApp.mainMenu addItem:holder];
         // macOS adds its own commands to these two.
-        if ([title isEqualToString:@"Window"]) NSApp.windowsMenu = menu;
+        if ([title isEqualToString:@"Window"]) {
+            NSApp.windowsMenu = menu;
+            // AppKit leaves out a window without a title, which Rill's is while its toolbar is in the title bar.
+            const auto list = [window] {
+                if (NSWindow* const native = nativeWindow(window)) [NSApp changeWindowsItem:native title:@"Rill" filename:NO];
+            };
+            list();
+            QObject::connect(window, &QWindow::windowTitleChanged, window, list);
+        }
         if ([title isEqualToString:@"Help"]) NSApp.helpMenu = menu;
     }
 }

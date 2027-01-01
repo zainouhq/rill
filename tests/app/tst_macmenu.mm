@@ -66,7 +66,9 @@ private slots:
     }
 
     void itShowsTheMenus() {
-        QCOMPARE(NSApp.mainMenu.itemArray[1].title.UTF8String, "File");
+        QStringList shown;
+        for (NSMenuItem* each in NSApp.mainMenu.itemArray) if (!each.hidden) shown << QString::fromNSString(each.title);
+        QCOMPARE(shown.mid(1), QStringList({"File", "Window", "Help"}));
         NSMenu* file = menu(@"File");
         QCOMPARE(QString::fromNSString(file.itemArray[0].keyEquivalent), "s");
         QCOMPARE(file.itemArray[0].keyEquivalentModifierMask, NSEventModifierFlags(0));
@@ -81,6 +83,13 @@ private slots:
         NSMenuItem* minimize = [menu(@"Window") itemWithTitle:@"Minimize"];
         QVERIFY(minimize.action == @selector(performMiniaturize:) && !minimize.target);
         QCOMPARE(QString::fromNSString(minimize.keyEquivalent), "m");
+        // The window has no title, except while the welcome page is open.
+        for (const auto* name : {"", "Rill", ""}) {
+            m_window->setTitle(name);
+            int listed = 0;
+            for (NSMenuItem* each in menu(@"Window").itemArray) listed += [each.title isEqualToString:@"Rill"];
+            QCOMPARE(listed, 1);
+        }
         // Settings and the rest of the first menu stay.
         QVERIFY([NSApp.mainMenu.itemArray[0].submenu itemWithTitle:@"Settings…"]);
     }
