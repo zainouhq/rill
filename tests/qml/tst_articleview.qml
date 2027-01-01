@@ -1864,9 +1864,9 @@ Item {
             const half = scrolledTo()
             verify(half > 0)
             for (let i = 0; i < 5; ++i) scroll(data.to, -20, Qt.ScrollUpdate)
-            scroll(data.to, 0, Qt.ScrollEnd)
             const whole = scrolledTo()
             verify(whole > half)
+            // macOS sends the end only after the momentum.
             for (let i = 0; i < 3; ++i) scroll(data.to, -20, Qt.ScrollMomentum)
             scroll(data.to, 0, Qt.ScrollEnd)
             verify(scrolledTo() > whole)
