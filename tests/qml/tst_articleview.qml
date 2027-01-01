@@ -1794,6 +1794,14 @@ Item {
         }
         // A pane that happens to be as wide as the new column's web view: only the document's limit changes, not
         // the width. A long article keeps the page busy, so several probes are under way at once.
+        // On a Mac a page just opened drops the wheel for a moment, over its text as well.
+        function untilThePageScrolls() {
+            tryVerify(() => { mouseWheel(view, view.width / 2, view.height - 20, 0, -120); wait(50); return appJs("scrollY") > 0 })
+            let last = -1
+            tryVerify(() => { const at = appJs("scrollY"), same = at === last; last = at; wait(80); return same })
+            appJs("scrollTo(0, 0); 1")
+            tryVerify(() => appJs("scrollY") === 0)
+        }
         function test_wheelBesideThePageScrollsIt_data() {
             return [{tag: "other systems", mac: false}, {tag: "mac", mac: true}]
         }
@@ -1814,6 +1822,7 @@ Item {
                 places.corner = [10, title.y]
             }
             places.text = [view.width / 2, view.height - 20]
+            untilThePageScrolls()
             const moved = {}
             for (const place in places) {
                 appJs("scrollTo(0, 0); document.querySelector('pre').scrollLeft = 0; 1")
@@ -1845,6 +1854,7 @@ Item {
             App.settings.readingMeasure = 60
             open(fixture("Trackpad", "<p>text</p>".repeat(200), "https://example.com/trackpad"))
             tryVerify(() => !view.settling && webX() > 50)
+            untilThePageScrolls()
             const y = view.height * 0.7
             const scroll = (x, dy, phase) => { TestSeed.trackpad(view, x, y, 0, dy, phase); wait(16) }
             const still = () => { let last = -1; tryVerify(() => { const at = appJs("scrollY"), same = at === last; last = at; wait(80); return same }); return last }
