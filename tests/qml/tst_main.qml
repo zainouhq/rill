@@ -2222,6 +2222,13 @@ TestCase {
         win.focusPane(2)
         tryVerify(() => star.state().enabled)
 
+        win.parts.list.openMenu(0)
+        tryCompare(win.parts.list.contextMenu, "opened", true)
+        verify(!help.state().enabled && !menuItem(win, "File", "Add Subscription…").state().enabled)
+        win.parts.list.contextMenu.close()
+        tryCompare(win.parts.list.contextMenu, "opened", false)
+        tryVerify(() => help.state().enabled)
+
         help.run()
         tryVerify(() => win.shortcutsDialog.open)
         const close = menuItem(win, "File", "Close Window")
@@ -2298,6 +2305,22 @@ TestCase {
             undo.run()
             tryVerify(() => App.unreadCountInView(3, 0) > 0)
             shows("q")
+
+            // The page's own alert has the keys, which no Shortcut says.
+            const next = menuItem(win, "Article", "Next Article"), close = menuItem(win, "File", "Close Window")
+            verify(next.state().enabled && close.state().enabled)
+            page.runJavaScript("alert('Hello')")
+            tryVerify(() => !next.state().enabled && !close.state().enabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => next.state().enabled && close.state().enabled)
+
+            // The answer can find the page closed.
+            App.selectView(3, 0)
+            menuItem(win, "Article", "Mark All as Read…").run()
+            page.forceActiveFocus()
+            undo.run()
+            win.closeBrowser()
+            wait(300)
         } finally {
             TestSeed.removeArticle(id)
         }

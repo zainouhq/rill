@@ -10,7 +10,7 @@ import Rill
 // `menuOnly`: the key comes from the menu, as the window has no Shortcut for it.
 QtObject {
     property var menus: []
-    property bool blocked: false                 // something else has every key
+    property var blocked: () => false            // whether something else has every key
 
     function structure() {
         return menus.map(menu => ({ title: menu.title, items: menu.items.map(item => item.text === undefined ? {} : {
@@ -22,7 +22,7 @@ QtObject {
         if (!item.key) return item.keys || ""
         return String(item.key.sequences.length ? item.key.sequences[0] : item.key.sequence)
     }
-    function enabled(item) { return !blocked && (!item.key || item.key.enabled) && (!item.when || !!item.when()) }
+    function enabled(item) { return !blocked() && (!item.key || item.key.enabled) && (!item.when || !!item.when()) }
     function state(menu, index) {
         const item = menus[menu].items[index]
         return { text: title(item), enabled: enabled(item), on: !!item.on && !!item.on() }

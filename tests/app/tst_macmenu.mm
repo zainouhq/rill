@@ -162,6 +162,15 @@ private slots:
         QVERIFY2(ran().isEmpty(), qPrintable(ran().join(' ')));
         QVERIFY(m_keys.seen.isEmpty());
         [panel orderOut:nil];
+        // No window has the keys, as with the only one in the Dock.
+        [native orderOut:nil];
+        QVERIFY(!NSApp.keyWindow);
+        for (NSString* each in @[@"s", @"w"])
+            press([NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:[each isEqualToString:@"w"] ? NSEventModifierFlagCommand : 0
+                                  timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:0 context:nil characters:each
+                charactersIgnoringModifiers:each isARepeat:NO keyCode:1]);
+        QVERIFY2(ran().isEmpty(), qPrintable(ran().join(' ')));
+        [native orderFront:nil];
         // The pointer still chooses a command.
         [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
                                         windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];

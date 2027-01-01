@@ -163,13 +163,8 @@ Rectangle {
     }
     function canEdit(command) { return webAction(command)?.enabled ?? false }
     function edit(command) { webAction(command)?.trigger() }
-    // Calls back with whether a field of the web page has the keys. Qt offers Undo on any page, typed in or not.
-    function whenTyping(done) {
-        const view = scrollTarget()
-        if (!view || !view.activeFocus) { done(false); return }
-        view.runJavaScript("(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;"
-            + "return !!e && (e.isContentEditable || /^(INPUT|TEXTAREA|IFRAME)$/.test(e.tagName)) })()", WebEngineScript.ApplicationWorld, typing => done(typing === true))
-    }
+    // Takes back the typing in a field of the web page, and Mark All as Read otherwise.
+    function undo() { if (browser?.activeFocus) browser.undo(); else App.undoMarkRead() }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
     // Any open article: the editor tells a feed article's reader to save it to Read Later first.
@@ -1044,7 +1039,16 @@ Rectangle {
                 // As for the article view: a live site's console output names its URLs and resources.
                 onJavaScriptConsoleMessage: function(level, message, line, source) {
                     const [key, r, g, b] = message.split(" ", 4)
-                    if (key === backgroundKey) background = Qt.rgba(r / 255, g / 255, b / 255, 1)
+                    if (key !== backgroundKey) return
+                    if (r !== "undo") background = Qt.rgba(r / 255, g / 255, b / 255, 1)
+                    else if (g === "true") pane.edit("undo")
+                    else App.undoMarkRead()
+                }
+                // Qt offers Undo on any page, typed in or not, so this asks the page whether a field has the keys.
+                function undo() {
+                    runJavaScript("(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;"
+                        + "console.log('" + backgroundKey + " undo ' + (!!e && (e.isContentEditable || /^(INPUT|TEXTAREA|IFRAME)$/.test(e.tagName)))) })()",
+                        WebEngineScript.ApplicationWorld)
                 }
                 // The script logs its answer: Qt crashes when the reply to a callback finds the page closed.
                 // The site cannot see the key, so it cannot answer for the script.

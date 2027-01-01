@@ -958,14 +958,16 @@ ApplicationWindow {
     function edit(command) { if (typing) activeFocusItem[command](); else articleView.edit(command) }
     // An article has nothing to type in, which Qt does not tell. Undo is for Mark All as Read there, and beside a web page's fields.
     function canType(command) { return (typing || browserOpen) && canEdit(command) }
-    function undo() {
-        if (typing) edit("undo")
-        else if (browserOpen) articleView.whenTyping(inPage => { if (inPage) articleView.edit("undo"); else App.undoMarkRead() })
-        else App.undoMarkRead()
+    function undo() { if (typing) edit("undo"); else articleView.undo() }
+    // An open menu of Qt, or a web page's own alert, takes the keys from every Shortcut without disabling it.
+    function popupHasKeys() {
+        let item = activeFocusItem
+        while (item && item !== Overlay.overlay) item = item.parent
+        return !!item
     }
     AppMenu {
         id: appMenu
-        blocked: sidebar.reordering
+        blocked: () => sidebar.reordering || win.menuOpen || win.popupHasKeys()
         readonly property var info: articleView.info
         readonly property bool hasLink: !!info.url
         menus: [
@@ -1010,7 +1012,7 @@ ApplicationWindow {
                 { text: "Previous Subscription", key: previousViewKey },
                 { text: "Next Subscription", key: nextViewKey },
                 {},
-                { text: "Expand or Collapse Folder", key: folderKey, when: () => App.viewKind === 4 },
+                { text: "Expand or Collapse Folder", key: folderKey, when: () => App.viewKind === 4 && sidebar.currentRow >= 0 },
                 {},
                 { text: "Reorder…", when: () => win.readerEnabled && App.sidebar.canDrag(App.sidebar.rowForView(App.viewKind, App.viewId)),
                   run: () => { if (win.visiblePanes().includes(1)) win.focusPane(1); else win.toggleSidebar()
