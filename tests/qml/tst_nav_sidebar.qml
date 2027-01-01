@@ -1653,6 +1653,88 @@ Item {
                 compare(String(sb.sourceId), String(row.model.itemId))
             } finally { sb.cancelMove(); mouseRelease(sb, p.x, p.y + 25) }
         }
+        // Rows arrive between the list and the feed it slides to. They push the others down as it moves on.
+        function test_rowsArriveDuringTheSlideToAFeed_data() { return [{tag: "folder unfolds"}, {tag: "sync", sync: true}] }
+        function test_rowsArriveDuringTheSlideToAFeed(data) {
+            const list = listView(), win = list.Window.window, seen = []
+            longLibrary([6, 6, 6, 12, 6, 6, 6, 6])
+            root.height = 500
+            const feeds = [], late = [], folder = role(rowOf("folder", "F3"), 5)
+            for (let i = 0; i < App.sidebar.rowCount(); ++i)
+                if (role(i, 1) === "feed") (/^n3-[1-9]/.test(role(i, 2)) ? late : feeds).push(role(i, 5))
+            if (data.sync) { TestSeed.addUnread(feeds); App.viewMode = 1 }
+            else App.sidebar.toggleFolder(folder)
+            wait(300)
+            sb.selectRow(rowOf("feed", "n2-0")); wait(300)
+            list.positionViewAtIndex(rowOf("feed", "n2-0"), ListView.Beginning); wait(100)
+            const row = list.itemAtIndex(rowOf("folder", "F4")), look = () => seen.push(row.mapToItem(list, 0, 0).y), y = list.contentY
+            App.selectView(5, role(rowOf("feed", "n5-5"), 5))
+            tryVerify(() => list.contentY > y + 5)
+            look()
+            win.afterAnimating.connect(look)
+            try {
+                if (data.sync) TestSeed.addUnread(late)
+                else App.sidebar.toggleFolder(folder)
+                look()
+                fuzzyCompare(seen[1], seen[0], 1)
+                wait(400)
+            } finally { win.afterAnimating.disconnect(look) }
+            verify(seen[seen.length - 1] < seen[0] - 50, "the list did not go on: " + seen)
+            seen.forEach((at, i) => verify(!i || at <= seen[i - 1] + 1, "went back: " + seen))
+            verify(inView(list, sb.currentRow))
+        }
+        function test_anotherModeDuringASlideIsInstant_data() { return [{tag: "down", to: "n4-0"}, {tag: "up", from: "n6-0", to: "n3-0"}] }
+        function test_anotherModeDuringASlideIsInstant(data) {
+            const list = listView(), feeds = []
+            longLibrary()
+            for (let i = 0; i < App.sidebar.rowCount(); ++i) if (role(i, 1) === "feed" && /[024]$/.test(role(i, 2))) feeds.push(role(i, 5))
+            TestSeed.addUnread(feeds)
+            App.viewMode = 1; wait(300)
+            sb.selectRow(rowOf("feed", data.from ?? "n1-0")); wait(400)
+            const y = list.contentY
+            App.selectView(5, role(rowOf("feed", data.to), 5))
+            tryVerify(() => Math.abs(list.contentY - y) > 5)
+            App.viewMode = 0
+            verify(inView(list, sb.currentRow))
+            const at = list.contentY
+            wait(300)
+            compare(list.contentY, at)
+        }
+        // The rows closing the gap must not go on sliding in a list that is already at its end.
+        function test_windowResizedDuringTheSlideToTheEnd_data() { return [{tag: "grows", by: 60}, {tag: "shrinks", by: -60}] }
+        function test_windowResizedDuringTheSlideToTheEnd(data) {
+            const list = listView()
+            longLibrary()
+            root.height = 600; wait(50)
+            list.positionViewAtEnd(); wait(100)
+            const y = list.contentY
+            App.sidebar.toggleFolder(role(rowOf("folder", "F8"), 5))
+            tryVerify(() => list.contentY < y - 5)
+            root.height += data.by
+            const rows = ["F7", "F8", "F9"].map(name => list.itemAtIndex(rowOf("folder", name))), places = () => rows.map(row => row.mapToItem(list, 0, 0).y)
+            const at = places()
+            fuzzyCompare(list.contentY, list.originY + list.contentHeight - list.height + Math.min(0, data.by), 1)   // cut at the bottom
+            wait(300)
+            compare(places(), at)
+            verify(rowsInPlace(list) > 8)
+        }
+        // Read Later opens by itself then. The list stays, as it does for All.
+        function test_deletingTheOpenTagKeepsTheListInPlace_data() { return [{tag: "middle"}, {tag: "end", end: true}] }
+        function test_deletingTheOpenTagKeepsTheListInPlace(data) {
+            const list = listView(), link = TestSeed.saveLink("https://saved.example/x", "Saved"), tags = []
+            for (let i = 10; i < 50; ++i) tags.push(App.tagArticle(link, "T" + i).id)
+            tryVerify(() => rowOf("tag", "T49") > 0)
+            sb.selectRow(rowOf("tag", "T40")); wait(300)
+            if (data.end) list.positionViewAtEnd(); else list.positionViewAtIndex(rowOf("tag", "T40"), ListView.Center)
+            wait(100)
+            const row = list.itemAtIndex(rowOf("tag", data.end ? "T46" : "T38")), at = () => row.mapToItem(list, 0, 0).y, y = at()
+            compare(App.removeTag(tags[30]), "")
+            compare(App.viewKind, 2)
+            compare(sb.currentRow, App.sidebar.rowForView(2, 0))
+            fuzzyCompare(at(), y, 1)
+            wait(400)
+            fuzzyCompare(at(), y, 1)                                     // at the end those above close the gap
+        }
         function test_windowGrowsDuringTheSlideToAFeed() {
             const list = listView()
             longLibrary()

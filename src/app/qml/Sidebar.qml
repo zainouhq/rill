@@ -205,13 +205,13 @@ Rectangle {
         syncSelection()
         const leading = glide.running && following
         const end = list.originY + list.contentHeight - list.height
-        const to = Math.max(list.originY, Math.min(aim, end))
+        const to = Math.max(list.originY, Math.min(aim, end)), duration = still ? 0 : Style.folder
         // Rows gone from a list scrolled to its end: move with the rows closing the gap, not ahead of them.
         // They have just started anew, so a slide under way does too.
-        if (to !== aim || glide.running) slide(y, to, still ? 0 : Style.folder, curve)
+        if (to !== aim || glide.running) slide(y, to, duration, curve)
         else if (list.contentY !== y) list.contentY = y    // the layout keeps it inside the list, a slide may not be there yet
         still = false
-        if (leading || hidden && openView() === shownView) reveal()   // hidden: its folder unfolds
+        if (leading || hidden && openView() === shownView) reveal(duration, curve)   // hidden: its folder unfolds
     }
     function slide(from, to, duration, curve) {
         glide.stop()
@@ -230,16 +230,16 @@ Rectangle {
             y += (row > near.index ? 1 : -1) * Style.subscriptionRowHeight(roleAt(i, Qt.UserRole + 1))
         return y
     }
-    function reveal() {
+    // A held key turns the slide to the next row before it ends.
+    function reveal(duration = Style.selectionMove, curve = glide.running && following ? Style.easeOutQuint : Style.easeInOutCubic) {
         if (currentRow < 0) return
         const y = list.contentY, aim = glide.running ? glide.to : y, top = rowTop(currentRow)
         const bottom = top + Style.subscriptionRowHeight(roleAt(currentRow, Qt.UserRole + 1))
         const to = top < aim ? top : bottom > aim + list.height ? bottom - list.height : aim
         if (to === aim) { following = glide.running; return }
         // Too far to slide past every row: the view would guess on the way.
-        if (Style.reduceMotion || !(Math.abs(to - y) <= 3 * list.height)) { glide.stop(); show(currentRow); return }
-        // A held key turns the slide to the next row before it ends.
-        slide(y, to, Style.selectionMove, glide.running && following ? Style.easeOutQuint : Style.easeInOutCubic)
+        if (Style.reduceMotion || !duration || !(Math.abs(to - y) <= 3 * list.height)) { glide.stop(); show(currentRow); return }
+        slide(y, to, duration, curve)
         following = true
     }
     NumberAnimation {
@@ -255,8 +255,8 @@ Rectangle {
             const another = pane.openView() !== pane.shownView
             pane.shownView = pane.openView()
             pane.syncSelection()
-            // All also opens by itself, when the open view is gone. The list stays where it is then.
-            if (another && App.viewKind !== 3) pane.reveal()
+            // All, or Read Later after a tag, also opens by itself when the open view is gone. The list stays where it is then.
+            if (another && App.viewKind !== 3 && !App.viewReplaced()) pane.reveal()
         }
     }
     Connections {
@@ -356,7 +356,11 @@ Rectangle {
         }
         acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
         onMovementStarted: glide.stop()
-        onHeightChanged: if (glide.running) { glide.complete(); returnToBounds() }   // its target may now be past the end
+        onHeightChanged: if (glide.running) {        // its target may now be past the end, so the slide is over, for the rows too
+            glide.complete()
+            pane.rows().forEach(row => row.hold(row.y))
+            returnToBounds()
+        }
         onContentYChanged: {
             if (drag.active && pane.reordering)
                 pane.pointAt(drag.centroid.position.x, drag.centroid.position.y - list.y)
