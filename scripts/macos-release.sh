@@ -10,6 +10,9 @@ fail() { echo "macos-release: $1" >&2; exit 1; }
 build=$PWD/build/macos
 qt=${RILL_MACOS_QT:-$HOME/Library/Caches/rill-macos-qt}
 minimum=14.4
+# Not uname, which says x86_64 to a shell that Rosetta runs.
+own=x86_64
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ]; then own=arm64; fi
 
 rm -rf "$build"
 scripts/macos-qt.sh "$qt"
@@ -106,7 +109,7 @@ check() {     # check DMG MOST_MB PROCESSOR
 
     # Rosetta could start the Intel app on Apple silicon, but macOS then warns whoever uses this Mac that Rill will not
     # open in macOS 28, which has no Rosetta for it.
-    if [ "$processor" != "$(uname -m)" ]; then
+    if [ "$processor" != "$own" ]; then
         echo "macos-release: did not start the app for $processor, because this Mac has another processor"
         return
     fi
