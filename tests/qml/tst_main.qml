@@ -2130,6 +2130,278 @@ TestCase {
         }
     }
 
+    // The menu bar of macOS. What AppKit does with it is in tst_macmenu.
+    function menuItem(win, menu, text) {
+        const m = win.appMenu.menus.findIndex(entry => entry.title === menu)
+        const i = win.appMenu.menus[m].items.findIndex((item, index) => item.text !== undefined && win.appMenu.state(m, index).text === text)
+        verify(i >= 0, menu + ": " + text)
+        return { state: () => win.appMenu.state(m, i), run: () => win.appMenu.run(m, i) }
+    }
+    function test_menuBarShowsTheKeysOfTheWindow() {
+        const seen = {}
+        try {
+            macPreview = true
+            const win = makeWin(1280)
+            const listed = [].concat(...KeyMap.groups.map(group => group.keys.map(key => key[0]))).join(" ").split(/ \/ | or | /)
+            const standard = ["Ctrl+W", "Ctrl+M", "Ctrl+Meta+F", "Ctrl+Shift+Z", "Ctrl+X", "Ctrl+C", "Ctrl+V", "Ctrl+A"]
+            for (const menu of win.appMenu.structure()) {
+                verify(menu.title && menu.items.length)
+                for (const item of menu.items) {
+                    if (item.text === undefined) continue
+                    verify(item.text && (item.own || item.system), menu.title + ": " + item.text)
+                    if (!item.keys) continue
+                    verify(!seen[item.keys], item.keys + " is used twice")
+                    seen[item.keys] = true
+                    verify(standard.includes(item.keys) || listed.includes(item.keys), item.keys + " is not in the list of shortcuts")
+                }
+            }
+            verify(seen["Ctrl+M"] && seen["S"])
+            compare(KeyMap.label(KeyMap.reorder), "⇧⌘M")
+        } finally {
+            macPreview = false
+        }
+        if (Qt.platform.os !== "osx") compare(KeyMap.reorder, "Ctrl+M")
+    }
+    function test_menuBarActsOnTheOpenArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const star = menuItem(win, "Article", "Star")
+        verify(!star.state().enabled && !menuItem(win, "Article", "Copy Link").state().enabled && !menuItem(win, "Article", "Reader View").state().enabled)
+        star.run()
+        verify(menuItem(win, "Article", "Next Article").state().enabled)
+        menuItem(win, "Article", "Next Article").run()
+        const id = win.currentArticleId
+        verify(id > 0)
+        tryVerify(() => star.state().enabled)
+        verify(!App.articleDetails(id).isStarred)
+        star.run()
+        verify(App.articleDetails(id).isStarred)
+        compare(star.state().text, "Unstar")
+        menuItem(win, "Article", "Mark as Unread").run()
+        verify(!App.articleDetails(id).isRead)
+        menuItem(win, "Article", "Mark as Read").run()
+        verify(App.articleDetails(id).isRead)
+        // J in the sidebar steps through the sidebar, the menu through the articles.
+        win.focusPane(1)
+        menuItem(win, "Article", "Next Article").run()
+        verify(win.currentArticleId > 0 && win.currentArticleId !== id)
+        menuItem(win, "Article", "Previous Article").run()
+        compare(win.currentArticleId, id)
+    }
+    function test_menuBarLeavesTypingAndDialogsAlone() {
+        const win = makeWin(1400, true)
+        activate(win)
+        menuItem(win, "Article", "Next Article").run()
+        const id = win.currentArticleId
+        const star = menuItem(win, "Article", "Star"), copy = menuItem(win, "Edit", "Copy"), paste = menuItem(win, "Edit", "Paste")
+        const undo = menuItem(win, "Edit", "Undo"), help = menuItem(win, "Help", "Keyboard Shortcuts")
+        tryVerify(() => star.state().enabled)
+        verify(!undo.state().enabled)
+        menuItem(win, "Edit", "Find").run()
+        tryVerify(() => win.typing)
+        keyClick(Qt.Key_S); keyClick(Qt.Key_J)
+        compare(win.parts.list.searchText, "sj")
+        verify(!star.state().enabled && !help.state().enabled && !copy.state().enabled)
+        star.run()
+        verify(!App.articleDetails(id).isStarred)
+        menuItem(win, "Edit", "Select All").run()
+        compare(win.activeFocusItem.selectedText, "sj")
+        verify(copy.state().enabled)
+        win.activeFocusItem.echoMode = TextInput.Password
+        verify(!copy.state().enabled)
+        win.activeFocusItem.echoMode = TextInput.Normal
+        menuItem(win, "Edit", "Cut").run()
+        compare(win.parts.list.searchText, "")
+        verify(paste.state().enabled)
+        paste.run()
+        compare(win.parts.list.searchText, "sj")
+        verify(undo.state().enabled)
+        undo.run()
+        compare(win.parts.list.searchText, "")
+        win.parts.list.closeSearch()
+        win.focusPane(2)
+        tryVerify(() => star.state().enabled)
+
+        win.parts.list.openMenu(0)
+        tryCompare(win.parts.list.contextMenu, "opened", true)
+        verify(!help.state().enabled && !menuItem(win, "File", "Add Subscription…").state().enabled)
+        win.parts.list.contextMenu.close()
+        tryCompare(win.parts.list.contextMenu, "opened", false)
+        tryVerify(() => help.state().enabled)
+
+        help.run()
+        tryVerify(() => win.shortcutsDialog.open)
+        const close = menuItem(win, "File", "Close Window")
+        for (const item of [star, close, menuItem(win, "File", "Import OPML…"), menuItem(win, "View", "Ultra-compact List"), menuItem(win, "Help", "What's New")])
+            verify(!item.state().enabled, item.state().text)
+        close.run()
+        verify(win.visible && win.shortcutsDialog.open)
+        win.shortcutsDialog.close()
+    }
+    function test_menuBarCopiesFromTheArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        menuItem(win, "Article", "Next Article").run()
+        readers.waitForDocument(win.parts.view)
+        win.parts.view.scrollTarget().forceActiveFocus()        // as a click in the text does
+        const copy = menuItem(win, "Edit", "Copy")
+        verify(!copy.state().enabled)
+        tryVerify(() => menuItem(win, "Edit", "Select All").state().enabled)
+        menuItem(win, "Edit", "Select All").run()
+        tryVerify(() => copy.state().enabled)
+        for (const text of ["Cut", "Paste"]) verify(!menuItem(win, "Edit", text).state().enabled, text)
+        copy.run()
+        menuItem(win, "Edit", "Find").run()
+        tryVerify(() => win.typing)
+        tryVerify(() => {
+            win.parts.list.searchText = ""
+            menuItem(win, "Edit", "Paste").run()
+            return win.parts.list.searchText.includes(App.articleDetails(win.currentArticleId).title)
+        })
+        win.parts.list.closeSearch()
+    }
+    // ⌘Z in a field of a web page takes back the typing, so the menu does too. Elsewhere it takes back Mark All as Read.
+    function test_menuBarUndoesInAWebPage() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const id = TestSeed.addArticle("Form", "<p>Form</p>", TestSeed.servePage("<body><textarea></textarea></body>"))
+        try {
+            const undo = menuItem(win, "Edit", "Undo"), redo = menuItem(win, "Edit", "Redo")
+            keyClick(Qt.Key_A)
+            compare(App.unreadCountInView(3, 0), 0)
+            verify(TestSeed.openArticle(id))
+            readers.waitForDocument(win.parts.view)
+            win.parts.view.scrollTarget().forceActiveFocus()
+            verify(undo.state().enabled && !redo.state().enabled)
+            undo.run()
+            tryVerify(() => App.unreadCountInView(3, 0) > 0)
+            verify(!undo.state().enabled)
+
+            App.selectView(3, 0)          // opening the article went to its feed
+            menuItem(win, "Article", "Mark All as Read…").run()
+            compare(App.unreadCountInView(3, 0), 0)
+            win.parts.view.browserLoads = true
+            verify(win.openBrowser())
+            const page = win.parts.view.browser
+            tryVerify(() => page.loadProgress === 100 && !page.loading)
+            page.forceActiveFocus()
+            const js = code => { let r; page.runJavaScript("String(" + code + ")", v => r = v); tryVerify(() => r !== undefined); return r }
+            const shows = text => {
+                for (let i = 0; i < 100 && js("document.querySelector('textarea').value") !== text; ++i) wait(20)
+                compare(js("document.querySelector('textarea').value"), text)
+            }
+            page.runJavaScript("document.querySelector('textarea').focus()")
+            shows("")
+            js("document.execCommand('insertText', false, 'q')")          // as typing it does
+            shows("q")
+            undo.run()
+            shows("")
+            compare(App.unreadCountInView(3, 0), 0)
+            const paste = menuItem(win, "Edit", "Paste")
+            verify(paste.state().enabled && redo.state().enabled)
+            win.focusPane(2)
+            tryVerify(() => !paste.state().enabled && !redo.state().enabled)
+            page.forceActiveFocus()
+            tryVerify(() => paste.state().enabled)
+            redo.run()
+            shows("q")
+            page.runJavaScript("document.activeElement.blur()")
+            shows("q")
+            undo.run()
+            tryVerify(() => App.unreadCountInView(3, 0) > 0)
+            shows("q")
+
+            // The page's own alert has the keys, which no Shortcut says.
+            const next = menuItem(win, "Article", "Next Article"), close = menuItem(win, "File", "Close Window")
+            verify(next.state().enabled && close.state().enabled)
+            page.runJavaScript("alert('Hello')")
+            tryVerify(() => !next.state().enabled && !close.state().enabled && !win.settingsMenuEnabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => next.state().enabled && close.state().enabled && win.settingsMenuEnabled)
+
+            // The answer can find the page closed.
+            App.selectView(3, 0)
+            menuItem(win, "Article", "Mark All as Read…").run()
+            page.forceActiveFocus()
+            undo.run()
+            win.closeBrowser()
+            wait(300)
+        } finally {
+            TestSeed.removeArticle(id)
+        }
+    }
+    function test_menuBarClosesSettingsBeforeTheWindow() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const close = menuItem(win, "File", "Close Window")
+        menuItem(win, "File", "Export OPML…").run()
+        tryVerify(() => win.parts.settings.open)
+        tryVerify(() => win.activeFocusItem && win.activeFocusItem.Accessible.name.endsWith("subscriptions as OPML"))
+        compare(close.state().text, "Close Settings")
+        menuItem(win, "Edit", "Find").run()
+        tryVerify(() => win.typing)
+        close.run()
+        verify(!win.parts.settings.open && win.visible)
+        compare(close.state().text, "Close Window")
+        close.run()
+        tryVerify(() => !win.visible)
+    }
+    function test_menuBarFollowsTheView() {
+        const win = makeWin(1400, true)
+        activate(win)
+        const mode = App.viewMode, compact = App.settings.compactList
+        try {
+            for (const [text, value] of [["Starred", 2], ["Unread", 1], ["All", 0]]) {
+                menuItem(win, "View", text).run()
+                compare(App.viewMode, value)
+                for (const other of ["Starred", "Unread", "All"]) compare(menuItem(win, "View", other).state().on, other === text)
+            }
+            menuItem(win, "View", compact ? "Standard List" : "Ultra-compact List").run()
+            compare(App.settings.compactList, !compact)
+            menuItem(win, "View", "Hide Sidebar").run()
+            verify(win.sidebarCollapsed)
+            menuItem(win, "View", "Show Sidebar").run()
+            verify(!win.sidebarCollapsed)
+            App.selectView(3, 0)
+            verify(!menuItem(win, "Subscriptions", "Refresh Feed").state().enabled)
+            verify(!menuItem(win, "Subscriptions", "Remove Subscription…").state().enabled && !menuItem(win, "Subscriptions", "Reorder…").state().enabled)
+            const feed = App.articleDetails(App.articles.articleIdAt(0)).feedId
+            App.selectView(5, feed)
+            win.parts.sidebar.syncSelection()
+            verify(menuItem(win, "Subscriptions", "Refresh Feed").state().enabled)
+            verify(!menuItem(win, "Subscriptions", "Expand or Collapse Folder").state().enabled)
+            menuItem(win, "Subscriptions", "Reorder…").run()
+            tryVerify(() => win.parts.sidebar.reordering)
+            // The move has every key, so no command works meanwhile.
+            for (const menu of win.appMenu.menus.keys())
+                for (const i of win.appMenu.menus[menu].items.keys()) verify(!win.appMenu.state(menu, i).enabled)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.parts.sidebar.reordering)
+            // A move in a hidden sidebar would have no keys to end it with.
+            menuItem(win, "View", "Hide Sidebar").run()
+            menuItem(win, "Subscriptions", "Reorder…").run()
+            tryVerify(() => win.parts.sidebar.reordering && win.parts.sidebar.activeFocus)
+            verify(!win.sidebarCollapsed)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.parts.sidebar.reordering)
+            menuItem(win, "Subscriptions", "Edit Subscription…").run()
+            tryVerify(() => win.modal)
+            keyClick(Qt.Key_Escape)
+            tryVerify(() => !win.modal)
+            // The sidebar has no row for a feed in a collapsed folder.
+            const folder = TestSeed.putInFolder(feed, "Menu folder")
+            const edit = menuItem(win, "Subscriptions", "Edit Subscription…")
+            tryVerify(() => edit.state().enabled)
+            App.sidebar.toggleFolder(folder)
+            tryVerify(() => !edit.state().enabled)
+        } finally {
+            App.settings.compactList = compact
+            App.viewMode = mode
+            App.selectView(3, 0)
+            TestSeed.resetSubscriptions()
+        }
+    }
+
     function test_macToolbarCommands() {
         const motion = App.settings.reduceMotion
         const retention = App.settings.retentionDays

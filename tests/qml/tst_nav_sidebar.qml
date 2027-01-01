@@ -638,6 +638,7 @@ Item {
             return [{tag: "tap", tap: true}, {tag: "drag"}, {tag: "reset during drag", reset: true},
                     {tag: "picker", picker: true}, {tag: "reset in picker", picker: true, reset: true}]
         }
+        function pressReorder() { keyClick(Qt.Key_M, KeyMap.mac ? Qt.ControlModifier | Qt.ShiftModifier : Qt.ControlModifier) }
         function test_cancelUntilRelease(data) {
             const win = activeWindow({width: 1080, height: 620})
             const sidebar = win.parts.sidebar
@@ -663,7 +664,7 @@ Item {
             }
             const tmp = data.reset ? TestSeed.addFeedWithUnread(1) : 0
             if (!data.reset) keyClick(Qt.Key_Escape)
-            if (!data.tap) keyClick(Qt.Key_M, Qt.ControlModifier)
+            if (!data.tap) pressReorder()
             const cancelled = !sidebar.reordering
             if (data.picker) {
                 mouseMove(sidebar, pt.x, pt.y - 24)
@@ -683,7 +684,7 @@ Item {
                 tryCompare(win, "focusedPane", 2)
                 return
             }
-            keyClick(Qt.Key_M, Qt.ControlModifier)
+            pressReorder()
             tryCompare(sidebar, "picking", true)
             keyClick(Qt.Key_Escape)
         }
@@ -800,7 +801,7 @@ Item {
             const hover = Array.from(sidebar.data).find(c => c instanceof HoverHandler)
             mouseMove(tech, 70, tech.height / 2, 5, Qt.NoButton)
             tryVerify(() => hover.hovered) // Deliver hover before the picker opens.
-            keyClick(Qt.Key_M, Qt.ControlModifier)
+            pressReorder()
             tryCompare(sidebar, "picking", true)
             wait(100) // Allow synthetic hover on enabling the mouse area.
             compare(sidebar.targetRow, beta)
@@ -825,7 +826,7 @@ Item {
                 wait(100) // allow the initial article delegates to finish loading
                 App.selectView(5, feed)
                 tryCompare(sidebar, "currentRow", rowOf("feed", "Bulk"))
-                keyClick(Qt.Key_M, Qt.ControlModifier)
+                pressReorder()
                 tryCompare(sidebar, "reordering", true)
                 keyClick(Qt.Key_Up)
                 keyPress(Qt.Key_Escape)
@@ -837,7 +838,7 @@ Item {
                 verify(rowOf("feed", "Bulk") > rowOf("feed", "Beta"))
 
                 // Move before Beta, then into Tech, then out to the account root.
-                keyClick(Qt.Key_M, Qt.ControlModifier)
+                pressReorder()
                 keyClick(Qt.Key_Up)
                 keyPress(Qt.Key_Return)
                 TestSeed.repeatKey(Qt.Key_Return)
@@ -845,14 +846,14 @@ Item {
                 compare(win.focusedPane, 1)
                 tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") - 1)
                 compare(App.viewId, feed)
-                keyClick(Qt.Key_M, Qt.ControlModifier)
+                pressReorder()
                 keyClick(Qt.Key_Up)
                 keyClick(Qt.Key_Up)
                 keyClick(Qt.Key_Right)
                 keyClick(Qt.Key_Return)
                 compare(App.feedDetails(feed).folderId, role(rowOf("folder", "Tech"), 5))
                 compare(App.viewId, feed)
-                keyClick(Qt.Key_M, Qt.ControlModifier)
+                pressReorder()
                 keyClick(Qt.Key_Home)
                 keyClick(Qt.Key_Return)
                 tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") + 1)
@@ -864,13 +865,13 @@ Item {
                 // Moving Tech down skips its child Alpha. Move it back up by ID.
                 const tech = role(rowOf("folder", "Tech"), 5)
                 App.selectView(4, tech)
-                keyClick(Qt.Key_M, Qt.ControlModifier)
+                pressReorder()
                 keyClick(Qt.Key_Down)
                 keyClick(Qt.Key_Return)
                 tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") + 1)
                 compare(App.viewId, tech)
                 compare(rowOf("feed", "Alpha"), sidebar.currentRow + 1)
-                keyClick(Qt.Key_M, Qt.ControlModifier)
+                pressReorder()
                 keyClick(Qt.Key_Up)
                 keyClick(Qt.Key_Return)
                 tryCompare(sidebar, "currentRow", rowOf("feed", "Beta") - 2)

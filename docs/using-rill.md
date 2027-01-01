@@ -26,6 +26,9 @@ all read. Use the Undo button or `Ctrl+Z` to undo the last bulk read in this ses
 Later read changes are preserved. Press `?` for the full list, which is also in
 Settings (`Ctrl+,`) → Shortcuts.
 
+On macOS, the menu bar has these commands too, with the keys that work in every pane. One that does nothing at the
+moment is gray, as are most while you type in a text field. `⌘W` closes Settings if it is open, and otherwise the window.
+
 ## Settings
 
 Open Settings with `Ctrl+,`. Press `/` or `Ctrl+F` to search for a setting, then
@@ -91,7 +94,7 @@ and sends conditional request headers only to the address that supplied them.
 Drag a feed or folder to a row’s top or bottom edge, the center of a
 folder, or the Local heading to move it to the top level. Hover over a closed folder to
 expand it. You can also choose **Reorder…** from the context menu or press `Ctrl+M`
-in the sidebar. Use Up and Down to pick a row, Left and Right to choose before, inside
+(`⇧⌘M` on macOS, where `⌘M` minimizes the window) in the sidebar. Use Up and Down to pick a row, Left and Right to choose before, inside
 or after, and Home for the top level. Press Enter to move or Esc to cancel.
 
 ## Import and export OPML

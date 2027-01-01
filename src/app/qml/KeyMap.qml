@@ -10,6 +10,9 @@ QtObject {
         navigate: "J / K", read: "Enter", star: "S", toggleRead: "M", save: "L",
         search: "/", markAll: "A", help: "?", exact: "Ctrl+E", escape: "Escape"
     })
+    // ⌘M minimizes a window on macOS.
+    readonly property string reorder: mac ? "Ctrl+Shift+M" : "Ctrl+M"
+    readonly property bool mac: Qt.platform.os === "osx" || Style.desktop.macOS
     // In a wide window two groups in a row share a column (see ShortcutsDialog), so a long one sits with a
     // short one: everything has to fit at 1280 × 800.
     readonly property var groups: [
@@ -60,7 +63,7 @@ QtObject {
         { title: "General", keys: [
             ["Ctrl+N", "Add subscription"],
             ["Ctrl+Shift+N", "Create local folder"],
-            ["Ctrl+M", "Reorder the selected local feed or folder"],
+            [reorder, "Reorder the selected local feed or folder"],
             ["F2", "Edit the selected feed or folder, or rename or merge a tag"],
             ["Delete", "Remove the selected feed, folder or tag"],
             ["Shift+F10 or Menu", "Context menu of the selected article or sidebar row"],
@@ -71,7 +74,7 @@ QtObject {
     ]
     // Qt maps Ctrl to Command on macOS, so show the key the user actually presses there.
     function label(keys) {
-        if (Qt.platform.os !== "osx" && !Style.desktop.macOS) return keys
+        if (!mac) return keys
         return keys.replace(/Ctrl\+Shift\+/g, "⇧⌘").replace(/Ctrl\+/g, "⌘").replace(/Shift\+/g, "⇧")
     }
 }

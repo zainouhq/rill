@@ -21,11 +21,20 @@ Dialog {
     title: removing ? (feed ? "Remove subscription?" : remote ? "Remove category?" : "Remove folder?")
                     : feed ? "Edit subscription" : remote ? "Edit category" : itemId ? "Edit folder" : "New local folder"
 
-    function begin(kind, id, remove, parentId) {
+    function detailsOf(kind, id) {
         const remoteFolder = kind === 4 && id ? App.remoteFolderDetails(id) : ({})
-        const details = kind === 5 ? App.feedDetails(id) : remoteFolder.id ? remoteFolder : id ? App.folderDetails(id) : { parentId: parentId }
-        remote = (kind === 5 && !details.editable) || remoteFolder.id ? details : null
-        if (remote && !(remove ? details.canUnsubscribe || details.canRemove : details.canRename || details.canMove)) return
+        const details = kind === 5 ? App.feedDetails(id) : remoteFolder.id ? remoteFolder : App.folderDetails(id)
+        return { details: details, remote: (kind === 5 && !details.editable) || remoteFolder.id ? details : null }
+    }
+    function allows(found, remove) {
+        const remote = found.remote
+        return !remote || !!(remove ? remote.canUnsubscribe || remote.canRemove : remote.canRename || remote.canMove)
+    }
+    function begin(kind, id, remove, parentId) {
+        const found = id ? detailsOf(kind, id) : { details: { parentId: parentId }, remote: null }
+        const details = found.details
+        remote = found.remote
+        if (!allows(found, remove)) return
         if (kind !== 5 && id && !details.id) return
         category.text = details.category || ""
         committed = false
