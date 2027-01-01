@@ -5330,6 +5330,7 @@ private slots:
         feed.accountId = AccountFixture::insert(e.store, account); feed.url = "https://news.example/feed"; feed.remoteId = "1";
         const auto remote = e.store.upsertFeed(feed);
         QVERIFY(feed.accountId && remote);
+        QCOMPARE(thumbnail(remote, "https://news.example/a.png").value("ownServer"), QVariant(true));
         for (const char* image : {"https://flux.lan/app/proxy/digest/address", "https://flux.lan/app/proxy/a-_9=/b-_9==", "https://flux.lan/app/proxy/a%3D/b%3D%3D"})
             QVERIFY2(thumbnail(remote, image).value("ownServer").toBool(), image);
         for (const char* image : {"https://flux.lan/proxy/a/b", "https://flux.lan/app/proxy/../logout", "https://flux.lan/router/reboot", "https://nas.lan/app/proxy/a/b",
@@ -5341,7 +5342,8 @@ private slots:
         feed.accountId = AccountFixture::insert(e.store, account); feed.remoteId = "2";
         const auto fresh = e.store.upsertFeed(feed);
         QVERIFY(feed.accountId && fresh);
-        QCOMPARE(thumbnail(fresh, "https://fresh.lan/proxy/a/b").value("ownServer"), QVariant(false));
+        // FreshRSS can take its feed's address from the feed.
+        for (const char* image : {"https://fresh.lan/proxy/a/b", "https://news.example/a.png"}) QCOMPARE(thumbnail(fresh, image).value("ownServer"), QVariant(false));
         // A rule or another computer may have saved the page.
         const auto saved = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
         QCOMPARE(thumbnail(saved, "/a.png", "http://wiki.lan/page").value("ownServer"), QVariant(false));
