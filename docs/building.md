@@ -237,8 +237,9 @@ Before that it runs the tests with the same Qt, except the QML tests, which open
 It starts only the app for this Mac's own processor. For the other one it checks the signature, the notarization, and
 the processor, the oldest macOS and the libraries of every program in it. So a build on Apple silicon does not show
 that the Intel app starts. Rosetta could start it, but macOS then warns the person at the Mac that Rill will not open
-in macOS 28. To try it anyway, for example after a Qt update, install Rosetta and open the app from the Intel DMG. A
-copy that updates itself keeps its version if the new one doesn't start.
+in macOS 28. To try it anyway, for example after a Qt update, install Rosetta and open the app from the Intel DMG.
+An installed copy updates itself only to a version that can print its version number on that Mac. That does not show that
+the window or the browser engine works.
 
 Apart from Xcode, CMake and Ninja the script needs two items in your keychain:
 

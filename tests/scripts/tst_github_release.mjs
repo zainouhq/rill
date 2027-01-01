@@ -144,6 +144,18 @@ test('does not publish a draft that someone changed meanwhile', async () => {
   }
   await refuses(/differs\. Wrong: none\. Missing: SHA256SUMS$/m)
 })
+test('corrects the notes of a release from when there was a universal DMG', async () => {
+  const name = 'Rill-1.2.3-macos-universal.dmg', data = Buffer.from('both')
+  forgejo.files.set(name, data)
+  forgejo.files.set('SHA256SUMS', Buffer.concat([forgejo.files.get('SHA256SUMS'), Buffer.from(`${sha256(data)}  ${name}\n`)]))
+  forgejo.files.set('SHA256SUMS.sig', sign(null, forgejo.files.get('SHA256SUMS'), privateKey))
+  assert.equal((await run()).status, 0)
+  assert.ok(github.releases[0].assets.some(asset => asset.name === name))
+  forgejo.release.body = '- **Corrected.**'
+  const { status, output } = await run()
+  assert.equal(status, 0, output)
+  assert.equal(github.releases[0].body, '- **Corrected.**')
+})
 test('needs every installer but the one for Windows', async () => {
   const without = name => {
     forgejo.files.delete(name)

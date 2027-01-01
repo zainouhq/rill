@@ -104,8 +104,8 @@ names `rill.exe` and `QtWebEngineProcess.exe` in that `bin`, `uninstaller` besid
 `rill --version` prints, the bundle identifier and the team that signs the Mac app.
 
 Up to 0.1.9 a release also had a `universal` DMG for both processors. An installed universal Rill turns into the one
-for its Mac's processor at its next update. Only 0.1.0 can't: it knows no other DMG and says that the new version has no
-file for this system. People who still have it download Rill once from the website.
+for its Mac's processor at its next update. Only 0.1.0 can't: it knows no other DMG, says that the new version could not
+be installed and offers the download page.
 
 ## What the mirror pushes
 

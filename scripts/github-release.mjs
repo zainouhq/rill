@@ -39,7 +39,8 @@ const json = (method, body) => ({ method, headers, body: JSON.stringify(body) })
 async function publish(tag) {
   const version = tag.slice(1).replaceAll('.', '\\.')
   // What people download themselves. The patches and the repository for Arch are read from downloads.zainou.com.
-  const offered = new RegExp(`^(Rill-${version}-(x86_64\\.AppImage|macos-(arm64|x86_64)\\.dmg|windows-x64\\.exe)|LICENSE-[\\w-]+\\.txt|SHA256SUMS(\\.sig)?)$`)
+  // Up to 0.1.9 a release also had a universal DMG, and running this again corrects their notes.
+  const offered = new RegExp(`^(Rill-${version}-(x86_64\\.AppImage|macos-(arm64|x86_64|universal)\\.dmg|windows-x64\\.exe)|LICENSE-[\\w-]+\\.txt|SHA256SUMS(\\.sig)?)$`)
 
   const source = await (await request(`${tag} on Forgejo`, `${forgejo}/releases/tags/${tag}`)).json()
   if (source.tag_name !== tag || source.draft || source.prerelease) fail(`${tag} is not a public, stable release on Forgejo`)
