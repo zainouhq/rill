@@ -1918,8 +1918,11 @@ QVariantMap AppController::storyThumbnail(const QVariant& id) const {
     const auto feed = m_store.feed(article->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const auto holds = [&](const QString& address) { return AddressGuard::sameOrigin(QUrl(address), urls.first()); };
-    // A page in the local network has its text, and so an image, only after a person saved or opened it.
-    const bool own = account && (account->kind == "readlater" ? holds(article->url) : holds(feed->url) || holds(account->endpoint));
+    // Miniflux can pass on the images of every feed, from this path. Other services may share its address.
+    // Not for a saved page: a rule or another computer may have chosen it.
+    const bool proxied = account && account->kind == "miniflux" && holds(account->endpoint)
+        && urls.first().path().startsWith(QUrl(account->endpoint).path() + "/proxy/");
+    const bool own = account && account->kind != "readlater" && (proxied || holds(feed->url));
     return {{"url", urls.first()}, {"ownServer", own}};
 }
 

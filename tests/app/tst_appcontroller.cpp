@@ -5325,17 +5325,22 @@ private slots:
         // Not another port or scheme, nor the server of the story's own link, which the feed chooses.
         for (const char* image : {"http://nas.lan:8080/a.png", "https://nas.lan/a.png", "http://elsewhere.lan/a.png", "b.png"})
             QCOMPARE(thumbnail(home, image).value("ownServer"), QVariant(false));
-        // Miniflux can serve the images of every feed itself.
+        // Miniflux can pass on the images of every feed. Other services on its address get no request.
         AccountRecord account; account.kind = "miniflux"; account.name = "Mine"; account.endpoint = "https://flux.lan/app"; account.username = "1";
         feed.accountId = AccountFixture::insert(e.store, account); feed.url = "https://news.example/feed"; feed.remoteId = "1";
         const auto remote = e.store.upsertFeed(feed);
         QVERIFY(feed.accountId && remote);
-        QCOMPARE(thumbnail(remote, "https://flux.lan/proxy/a.png").value("ownServer"), QVariant(true));
-        QCOMPARE(thumbnail(remote, "https://nas.lan/a.png").value("ownServer"), QVariant(false));
-        // A saved page has images only once a person opened it, so its own server is one.
+        QCOMPARE(thumbnail(remote, "https://flux.lan/app/proxy/digest/address").value("ownServer"), QVariant(true));
+        for (const char* image : {"https://flux.lan/proxy/a/b", "https://flux.lan/app/proxy/../logout", "https://flux.lan/router/reboot", "https://nas.lan/app/proxy/a/b"})
+            QCOMPARE(thumbnail(remote, image).value("ownServer"), QVariant(false));
+        account.kind = "freshrss"; account.name = "Fresh"; account.endpoint = "https://fresh.lan";
+        feed.accountId = AccountFixture::insert(e.store, account); feed.remoteId = "2";
+        const auto fresh = e.store.upsertFeed(feed);
+        QVERIFY(feed.accountId && fresh);
+        QCOMPARE(thumbnail(fresh, "https://fresh.lan/proxy/a/b").value("ownServer"), QVariant(false));
+        // A rule or another computer may have saved the page.
         const auto saved = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
-        QCOMPARE(thumbnail(saved, "/a.png", "http://wiki.lan/page").value("ownServer"), QVariant(true));
-        QCOMPARE(thumbnail(saved, "http://nas.lan/a.png", "http://wiki.lan/page").value("ownServer"), QVariant(false));
+        QCOMPARE(thumbnail(saved, "/a.png", "http://wiki.lan/page").value("ownServer"), QVariant(false));
     }
     void addReadLaterInsertsArticle() {
         FakeEnv e;

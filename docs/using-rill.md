@@ -285,6 +285,6 @@ maximum. Smaller windows narrow the column automatically. Use Fluid to fill wide
 On macOS you can enable Settings → Images & storage → **Story thumbnails** to request preview images from publishers
 as you browse the standard list, even before you open a story. They are off by default
 and require **Load remote images**. Compact and narrow lists omit them. Images at an address in your local network are
-skipped, unless they are on the same address and port as the feed, its FreshRSS or Miniflux server, or the saved page
-itself. Where only a proxy can look names up, no others are shown.
+skipped, unless they are on the same address and port as the feed, or your Miniflux server passes them on. Where only a
+proxy can look names up, no others are shown.
 Changes keep your place in the open article. **Reset** restores the reading defaults.
