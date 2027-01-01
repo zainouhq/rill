@@ -961,15 +961,48 @@ Item {
                 keyClick(Qt.Key_Space)
                 verify(!App.settings.notifications)
                 verify(row.hint.startsWith("Paused."), row.hint)
-                TestSeed.setNotificationService(false)
+                TestSeed.setNotifications("unavailable")
                 verify(row.hint.startsWith("Notifications are unavailable"), row.hint)
                 keyClick(Qt.Key_Space)
                 verify(App.settings.notifications && toggle.activeFocus)
-                TestSeed.setNotificationService(true)
+                TestSeed.setNotifications("available")
                 verify(row.hint.startsWith("Rules with Notify announce"), row.hint)
             } finally {
-                TestSeed.setNotificationService(true)
+                TestSeed.setNotifications("available")
                 App.settings.notifications = true
+            }
+        }
+        // macOS wants a permission first. Settings says what is missing and has the button for it.
+        function test_notificationsNeedAPermissionOnMacOS() {
+            selectCategory("Rules")
+            const row = find(page, c => c.label === "Show notifications" && c.hint !== undefined)
+            const allow = findChild(page, "allowNotifications")
+            const toggle = findChild(page, "showNotifications")
+            const before = TestSeed.notificationRequests()
+            try {
+                verify(row.visible && !allow.visible)
+                TestSeed.setNotifications("unasked")
+                verify(row.hint.startsWith("macOS has to allow them first."), row.hint)
+                verify(allow.visible)
+                compare(allow.Accessible.name, "Allow notifications")
+                tryVerify(() => toggle.x >= allow.x + allow.width)          // beside the switch
+                mouseClick(allow)
+                compare(TestSeed.notificationRequests().asked, before.asked + 1)
+                TestSeed.setNotifications("refused")
+                verify(row.hint.startsWith("macOS blocks Rill's notifications."), row.hint)
+                compare(allow.Accessible.name, "Open System Settings")
+                allow.forceActiveFocus(Qt.TabFocusReason)
+                keyClick(Qt.Key_Space)
+                compare(TestSeed.notificationRequests().opened, before.opened + 1)
+                compare(TestSeed.notificationRequests().asked, before.asked + 1)
+                // The person comes back from there: the button goes, and the keyboard stays in Settings.
+                TestSeed.setNotifications("available")
+                verify(!allow.visible)
+                verify(row.hint.startsWith("Rules with Notify announce"), row.hint)
+                keyClick(Qt.Key_Tab)
+                verify(page.activeFocus || find(page, c => c.activeFocus === true))
+            } finally {
+                TestSeed.setNotifications("available")
             }
         }
         function test_rulePlaceFollowsAMove() {

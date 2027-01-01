@@ -2408,12 +2408,28 @@ void AppController::requestHideRulePreview(const QVariantMap& map) {
     });
 }
 
-QString AppController::saveHideRule(const QVariantMap& rule) {
-    return m_store.saveFilterRule(ruleFrom(rule, m_store)).error;
+QString AppController::saveHideRule(const QVariantMap& map) {
+    const auto rule = ruleFrom(map, m_store);
+    const auto error = m_store.saveFilterRule(rule).error;
+    if (error.isEmpty()) askToNotify(rule);
+    return error;
 }
 
 QString AppController::setHideRuleEnabled(const QVariant& id, bool enabled) {
-    return m_store.setFilterRuleEnabled(id.toLongLong(), enabled);
+    const auto error = m_store.setFilterRuleEnabled(id.toLongLong(), enabled);
+    if (error.isEmpty()) for (const auto& rule : m_store.filterRules()) if (rule.id == id.toLongLong()) askToNotify(rule);
+    return error;
+}
+
+// Once a rule needs the permission, not before.
+void AppController::askToNotify(const FilterRule& rule) {
+    if (m_announcements && rule.enabled && rule.kind == FilterRule::Kind::Act && rule.notify) m_announcements->notifier().askPermission();
+}
+
+void AppController::allowNotifications() {
+    if (!m_announcements) return;
+    auto& notifier = m_announcements->notifier();
+    if (notifier.state() == Notifier::State::Refused) notifier.openSettings(); else notifier.askPermission();
 }
 
 bool AppController::removeHideRule(const QVariant& id) {
@@ -2423,7 +2439,7 @@ bool AppController::removeHideRule(const QVariant& id) {
 void AppController::setNotifier(std::unique_ptr<Notifier> notifier, std::function<bool()> windowActive) {
     m_announcements = std::make_unique<Announcements>(m_store, m_settings, std::move(notifier), std::move(windowActive));
     connect(&m_engine, &SyncEngine::articlesMatched, m_announcements.get(), &Announcements::announce);
-    connect(m_announcements.get(), &Announcements::availableChanged, this, &AppController::notificationsChanged);
+    connect(&m_announcements->notifier(), &Notifier::stateChanged, this, &AppController::notificationsChanged);
     connect(m_announcements.get(), &Announcements::summaryChosen, this, &AppController::raiseRequested);
     // An article deleted since leaves the window.
     connect(m_announcements.get(), &Announcements::articleChosen, this, [this](qint64 id) { if (!openArticle(id).ok) emit raiseRequested(); });
@@ -2431,7 +2447,14 @@ void AppController::setNotifier(std::unique_ptr<Notifier> notifier, std::functio
 }
 
 QString AppController::notifications() const {
-    return !m_announcements ? QString() : m_announcements->available() ? QStringLiteral("available") : QStringLiteral("unavailable");
+    if (!m_announcements) return {};
+    switch (m_announcements->notifier().state()) {
+    case Notifier::State::Available: return QStringLiteral("available");
+    case Notifier::State::NotAsked: return QStringLiteral("unasked");
+    case Notifier::State::Refused: return QStringLiteral("refused");
+    case Notifier::State::Unavailable: break;
+    }
+    return QStringLiteral("unavailable");
 }
 
 namespace {
@@ -2456,13 +2479,13 @@ QString AppController::setAnnounces(const QString& scope, bool on) {
             rule.notify = true;
             if (rule.enabled && announcesAll(rule, scope) && (!found || (rule.markRead && !found->markRead))) found = rule;
         }
-        if (found) return m_store.saveFilterRule(*found).error;
+        if (found) return saveHideRule(ruleMap(*found));
     }
     for (auto rule : m_store.filterRules()) {
         if (!announcesAll(rule, scope)) continue;
         if (on) {
             // Switching on a rule that does more would do more than was asked for.
-            if (only(rule)) return m_store.setFilterRuleEnabled(rule.id, true);
+            if (only(rule)) return setHideRuleEnabled(rule.id, true);
             continue;
         }
         if (!rule.enabled) continue;

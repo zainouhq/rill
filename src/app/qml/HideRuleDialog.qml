@@ -199,7 +199,9 @@ Dialog {
             visible: dlg.acts && (App.notifications !== "" || dlg.notify)
             name: "ruleNotify"
             label: "Notify"
-            hint: App.notifications !== "available" ? "Notifications are unavailable on this desktop."
+            hint: App.notifications === "refused" ? "macOS blocks Rill's notifications. Settings shows how to allow them."
+                  : App.notifications === "unasked" ? "macOS asks for permission when you save."
+                  : App.notifications !== "available" ? "Notifications are unavailable on this desktop."
                   : App.settings.notifications ? "Announces articles while the window is not active." : "Notifications are paused in Settings."
             checked: dlg.notify
             onToggled: function(on) { dlg.notify = on }

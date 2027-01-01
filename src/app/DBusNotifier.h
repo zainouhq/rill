@@ -12,7 +12,7 @@ class DBusNotifier final : public Notifier {
     Q_OBJECT
 public:
     explicit DBusNotifier(const QDBusConnection& bus, QObject* parent = nullptr);
-    bool available() const override { return m_available; }
+    State state() const override { return m_available ? State::Available : State::Unavailable; }
     void show(const QString& title, const QString& text, qint64 target) override;
 
 private slots:

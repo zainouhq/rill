@@ -633,7 +633,8 @@ Rectangle {
                 const on = !feedMenu.announced
                 const error = App.setAnnounces(feedMenu.scope, on)
                 if (error) App.toast(error)
-                else if (on && App.notifications !== "available") App.toast("Notifications are unavailable on this desktop.")
+                else if (on && App.notifications === "refused") App.toast("macOS blocks Rill's notifications. Settings, Rules shows how to allow them.")
+                else if (on && App.notifications === "unavailable") App.toast("Notifications are unavailable on this desktop.")
                 else if (on && !App.settings.notifications) App.toast("Notifications are paused in Settings, Rules.")
             }
         }

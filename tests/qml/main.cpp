@@ -416,7 +416,11 @@ public:
     // As a command-line "rill open" request does in the window.
     void setController(TestController* controller) { m_controller = controller; }
     void setNotifier(RecordingNotifier* notifier) { m_notifier = notifier; }
-    Q_INVOKABLE void setNotificationService(bool running) { m_notifier->setUp(running); }
+    // As App.notifications says it.
+    Q_INVOKABLE void setNotifications(const QString& state) {
+        m_notifier->set(Notifier::State(QStringList{"available", "unavailable", "unasked", "refused"}.indexOf(state)));
+    }
+    Q_INVOKABLE QVariantMap notificationRequests() const { return {{"asked", m_notifier->asked}, {"opened", m_notifier->opened}}; }
     // App.whatsNew as in the first start after an update from `version`.
     Q_INVOKABLE void updateFrom(const QString& version) {
         m_controller->settings()->setLastVersion(version);

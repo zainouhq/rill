@@ -56,7 +56,6 @@ QString nameOrHost(const QString& name, const QStringList& own) {
 Announcements::Announcements(const Store& store, const Settings& settings, std::unique_ptr<Notifier> notifier,
                              std::function<bool()> windowActive, QObject* parent)
     : QObject(parent), m_store(store), m_settings(settings), m_notifier(std::move(notifier)), m_windowActive(std::move(windowActive)) {
-    connect(m_notifier.get(), &Notifier::availableChanged, this, &Announcements::availableChanged);
     connect(m_notifier.get(), &Notifier::chosen, this, [this](qint64 id) {
         if (id) emit articleChosen(id); else emit summaryChosen();
     });
@@ -79,7 +78,8 @@ QString Announcements::plainLine(const QString& text) {
 }
 
 void Announcements::announce(const QList<RuleNotice>& notices) {
-    if (!m_settings.notifications() || !m_notifier->available() || m_windowActive()) return;
+    // A permission can have come since Rill heard of it, so only the system turns one down for the lack of it.
+    if (!m_settings.notifications() || m_notifier->state() == Notifier::State::Unavailable || m_windowActive()) return;
     struct News { qint64 id, feedId; QString title, url; };
     QList<News> news;
     struct Feed { QString name; QStringList addresses; };
