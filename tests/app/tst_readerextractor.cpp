@@ -335,6 +335,8 @@ private slots:
         // A login that the page itself shows is its text.
         for (const QString& text : {"https://x:TOKEN@" + host + "/r.git", QString("me@example.com")}) QVERIFY2(clean.contains(text), qPrintable(clean));
         QCOMPARE(withoutLoginOf(QUrl("https://example.com/"), result->contentHtml), result->contentHtml);
+        // Half a character, as a broken UTF-16 page can have.
+        QVERIFY(!withoutLoginOf(page, result->contentHtml + QChar(0xD83D)).contains("SEC"));
     }
     void stripsScriptsBeforeParsing() {
         FakeHttpServer srv;

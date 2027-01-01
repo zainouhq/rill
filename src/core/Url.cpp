@@ -37,14 +37,16 @@ QUrl readLaterUrl(const QString& input) {
     return url;
 }
 
-QString withoutLoginOf(const QUrl& address, const QString& html) {
+QString withoutLoginOf(const QUrl& address, const QString& text) {
     // The browser writes some characters of a login in another way than QUrl, and no ":" before an empty password.
     const auto plain = [](const QString& login) {
         const QString text = QUrl::fromPercentEncoding(login.toUtf8());
         return text.endsWith(':') ? text.chopped(1) : text;
     };
     const QString login = plain(address.userInfo(QUrl::FullyEncoded));
-    if (login.isEmpty()) return html;
+    if (login.isEmpty()) return text;
+    // A pattern finds nothing in a text with half a character, which a broken UTF-16 page can have.
+    const QString html = text.isValidUtf16() ? text : QString::fromUtf8(text.toUtf8());
     static const QRegularExpression logins("https?://([^/?#@\"<>\\s]+@)", QRegularExpression::CaseInsensitiveOption);
     QString out;
     qsizetype from = 0;
