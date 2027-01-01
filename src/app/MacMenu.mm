@@ -74,9 +74,16 @@ bool matches(NSMenuItem* item, NSEvent* event) {
     return NSApp.keyWindow && NSApp.keyWindow != nativeWindow(window);
 }
 
+// Chosen with its key and not with the pointer.
+- (NSEvent*)keyPress {
+    NSEvent* const event = NSApp.currentEvent;
+    return event.type == NSEventTypeKeyDown && matches(self, event) ? event : nil;
+}
+
 - (BOOL)validateMenuItem:(NSMenuItem*)item {
     if ([self isForAnotherWindow] && system) return [NSApp targetForAction:system to:nil from:self] != nil;
-    if (!commands) return NO;
+    // While the window is in the Dock or another one is in front, its keys do nothing.
+    if (!commands || ([self keyPress] && NSApp.keyWindow != nativeWindow(window))) return NO;
     QVariant answer;
     QMetaObject::invokeMethod(commands.data(), "state", Q_RETURN_ARG(QVariant, answer), Q_ARG(QVariant, menuIndex), Q_ARG(QVariant, itemIndex));
     const auto state = plain(answer).toMap();
@@ -90,7 +97,8 @@ bool matches(NSMenuItem* item, NSEvent* event) {
         [NSApp sendAction:system to:nil from:self];
         return;
     }
-    if (!commands) return;
+    // Holding ⌘W closes Settings and not the window after it.
+    if (![self validateMenuItem:self] || [self keyPress].isARepeat) return;
     if (!menuOnly && window) WindowReturn::bringForward(window);
     QMetaObject::invokeMethod(commands.data(), "run", Q_ARG(QVariant, menuIndex), Q_ARG(QVariant, itemIndex));
 }

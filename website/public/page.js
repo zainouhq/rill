@@ -328,7 +328,7 @@ const shortcuts = [
 ]
 // Rill shows Mac key names on a Mac, and so does this page.
 if (/^(Mac|iP)/.test(navigator.platform)) {
-  for (const group of shortcuts) for (const row of group[1]) row[0] = row[0].replaceAll('Ctrl+Shift+', '⇧⌘').replaceAll('Ctrl+', '⌘').replaceAll('Shift+', '⇧')
+  for (const group of shortcuts) for (const row of group[1]) row[0] = row[0].replace('Ctrl+M', 'Ctrl+Shift+M').replaceAll('Ctrl+Shift+', '⇧⌘').replaceAll('Ctrl+', '⌘').replaceAll('Shift+', '⇧')
   for (const key of page.querySelectorAll('[data-mac]')) key.textContent = key.dataset.mac
   $('.install h2').after($('[data-system=mac]'))
 }

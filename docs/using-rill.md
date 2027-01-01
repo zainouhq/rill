@@ -26,8 +26,8 @@ all read. Use the Undo button or `Ctrl+Z` to undo the last bulk read in this ses
 Later read changes are preserved. Press `?` for the full list, which is also in
 Settings (`Ctrl+,`) → Shortcuts.
 
-On macOS, the menu bar has these commands too, each with its key. One that does nothing at the moment is gray, as are
-most while you type in a text field. `⌘W` closes Settings if it is open, and otherwise the window.
+On macOS, the menu bar has these commands too, with the keys that work in every pane. One that does nothing at the
+moment is gray, as are most while you type in a text field. `⌘W` closes Settings if it is open, and otherwise the window.
 
 ## Settings
 

@@ -933,7 +933,7 @@ ApplicationWindow {
     property alias appMenu: appMenu
     property int undoable: 0                                   // articles that Undo would mark unread again
     readonly property bool commandsEnabled: !modal && !menuOpen && !watching
-    readonly property bool listsFeeds: App.viewKind === 4 || App.viewKind === 5
+    readonly property bool canManage: readerEnabled && sidebar.currentRow >= 0 && (App.viewKind === 4 || App.viewKind === 5 || App.viewKind === 7)
     function reorder() { sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
     function refreshView() { if (App.viewKind === 4) App.refreshFolder(App.viewId); else App.openFeedMenuAction(App.viewId, "refresh") }
     // Settings first, as what covers the window. The red button always closes the window.
@@ -952,8 +952,16 @@ ApplicationWindow {
         }
     }
     function edit(command) { if (typing) activeFocusItem[command](); else articleView.edit(command) }
+    // In an article, which has nothing to type in, Undo is for Mark All as Read, and so it is beside a web page's fields.
+    function canTakeBack(command) { return (typing || browserOpen) && canEdit(command) }
+    function undo() {
+        if (typing) edit("undo")
+        else if (browserOpen) articleView.whenTyping(inPage => { if (inPage) articleView.edit("undo"); else App.undoMarkRead() })
+        else App.undoMarkRead()
+    }
     AppMenu {
         id: appMenu
+        blocked: sidebar.reordering
         readonly property var info: articleView.info
         readonly property bool hasLink: !!info.url
         menus: [
@@ -968,16 +976,16 @@ ApplicationWindow {
                 { text: () => settingsPage.open ? "Close Settings" : "Close Window", keys: "Ctrl+W", menuOnly: true, system: "performClose:",
                   when: () => !dialogs.dialogOpen && !win.menuOpen, run: () => win.closeFront() } ] },
             { title: "Edit", items: [
-                { text: "Undo", keys: "Ctrl+Z", system: "undo:", when: () => win.typing ? win.canEdit("undo") : win.keysEnabled && win.undoable > 0,
-                  run: () => { if (win.typing) win.edit("undo"); else App.undoMarkRead() } },
-                { text: "Redo", keys: "Ctrl+Shift+Z", system: "redo:", when: () => win.typing && win.canEdit("redo"), run: () => win.edit("redo") },
+                { text: "Undo", keys: "Ctrl+Z", system: "undo:", when: () => win.canTakeBack("undo") || (win.keysEnabled && win.undoable > 0), run: () => win.undo() },
+                { text: "Redo", keys: "Ctrl+Shift+Z", system: "redo:", when: () => win.canTakeBack("redo"), run: () => win.edit("redo") },
                 {},
                 { text: "Cut", keys: "Ctrl+X", system: "cut:", when: () => win.canEdit("cut"), run: () => win.edit("cut") },
                 { text: "Copy", keys: "Ctrl+C", system: "copy:", when: () => win.canEdit("copy"), run: () => win.edit("copy") },
                 { text: "Paste", keys: "Ctrl+V", system: "paste:", when: () => win.canEdit("paste"), run: () => win.edit("paste") },
                 { text: "Select All", keys: "Ctrl+A", system: "selectAll:", when: () => win.canEdit("selectAll"), run: () => win.edit("selectAll") },
                 {},
-                { text: "Find", key: findKey } ] },
+                { text: "Find", keys: "Ctrl+F", when: () => findKey.enabled || (settingsPage.open && settingsPage.enabled),
+                  run: () => { if (settingsPage.open) settingsPage.startSearch(); else win.openSearch() } } ] },
             { title: "View", items: [
                 { text: "Starred", key: starredKey, on: () => App.viewMode === 2 },
                 { text: "Unread", key: unreadKey, on: () => App.viewMode === 1 },
@@ -1001,11 +1009,12 @@ ApplicationWindow {
                 { text: "Expand or Collapse Folder", key: folderKey, when: () => App.viewKind === 4 },
                 {},
                 { text: "Reorder…", when: () => win.readerEnabled && App.sidebar.canDrag(App.sidebar.rowForView(App.viewKind, App.viewId)),
-                  run: () => { win.ensureFocusVisible(1); win.reorder() } },
+                  run: () => { if (win.visiblePanes().includes(1)) win.focusPane(1); else win.toggleSidebar()
+                               win.reorder() } },
                 { text: () => App.viewKind === 7 ? "Edit Tag…" : App.viewKind === 4 ? "Edit Folder…" : "Edit Subscription…",
-                  when: () => win.readerEnabled && (win.listsFeeds || App.viewKind === 7), run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(false) } },
+                  when: () => win.canManage, run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(false) } },
                 { text: () => App.viewKind === 7 ? "Remove Tag…" : App.viewKind === 4 ? "Remove Folder…" : "Remove Subscription…",
-                  when: () => win.readerEnabled && (win.listsFeeds || App.viewKind === 7), run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(true) } } ] },
+                  when: () => win.canManage, run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(true) } } ] },
             { title: "Article", items: [
                 { text: "Previous Article", key: previousKey, run: () => articleList.previous() },
                 { text: "Next Article", key: nextKey, run: () => articleList.next() },

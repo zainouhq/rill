@@ -30,6 +30,14 @@ class tst_macmenu : public QObject {
                               characters:characters charactersIgnoringModifiers:plain isARepeat:NO keyCode:1];
     }
 
+    // A key that AppKit has just taken from the queue, offered to the menus as AppKit does.
+    bool press(NSEvent* event) {
+        [NSApp postEvent:event atStart:YES];
+        NSEvent* const taken = [NSApp nextEventMatchingMask:NSEventMaskKeyDown untilDate:[NSDate dateWithTimeIntervalSinceNow:2]
+                                                     inMode:NSDefaultRunLoopMode dequeue:YES];
+        return [NSApp.mainMenu performKeyEquivalent:taken];
+    }
+
 private slots:
     void initTestCase() {
         QQmlComponent component(&m_engine);
@@ -119,6 +127,44 @@ private slots:
         QVERIFY([NSApp.mainMenu performKeyEquivalent:key(@"w", @"w", NSEventModifierFlagCommand)]);
         QCOMPARE(ran(), QStringList("0:4"));
         QCOMPARE(m_keys.seen.size(), 4);
+    }
+
+    // With the window in the Dock or behind the About panel, AppKit would match the items itself.
+    void keysDoNothingWithoutTheWindow() {
+        NSWindow* const native = reinterpret_cast<NSView*>(m_window->winId()).window;
+        NSPanel* const panel = [[[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100) styleMask:NSWindowStyleMaskTitled
+                                                              backing:NSBackingStoreBuffered defer:NO] autorelease];
+        panel.releasedWhenClosed = NO;
+        [panel makeKeyAndOrderFront:nil];
+        QVERIFY(NSApp.keyWindow != native);
+        const auto elsewhere = [&](NSString* plain, NSEventModifierFlags flags) {
+            return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
+                                windowNumber:panel.windowNumber context:nil characters:plain charactersIgnoringModifiers:plain isARepeat:NO keyCode:1];
+        };
+        QVERIFY(!press(elsewhere(@"s", 0)));
+        press(elsewhere(@"w", NSEventModifierFlagCommand));
+        QVERIFY2(ran().isEmpty(), qPrintable(ran().join(' ')));
+        QVERIFY(m_keys.seen.isEmpty());
+        [panel orderOut:nil];
+        // The pointer still chooses a command.
+        [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+                                        windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:YES];
+        [NSApp nextEventMatchingMask:NSEventMaskApplicationDefined untilDate:[NSDate dateWithTimeIntervalSinceNow:2] inMode:NSDefaultRunLoopMode dequeue:YES];
+        [menu(@"File") performActionForItemAtIndex:0];
+        QCOMPARE(ran(), QStringList("0:0"));
+    }
+    void holdingCloseClosesOnce() {
+        m_window->requestActivate();
+        if (!QTest::qWaitForWindowActive(m_window)) QSKIP("macOS does not let this test have the keys");
+        const auto close = [&](BOOL held) {
+            return [NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+                                windowNumber:reinterpret_cast<NSView*>(m_window->winId()).window.windowNumber context:nil
+                                  characters:@"w" charactersIgnoringModifiers:@"w" isARepeat:held keyCode:13];
+        };
+        press(close(NO));
+        press(close(YES));
+        press(close(YES));
+        QCOMPARE(ran(), QStringList("0:4"));
     }
 
     // The menus can outlive the window.

@@ -163,6 +163,13 @@ Rectangle {
     }
     function canEdit(command) { return webAction(command)?.enabled ?? false }
     function edit(command) { webAction(command)?.trigger() }
+    // Calls back with whether a field of the web page has the keys. Qt offers Undo on any page, typed in or not.
+    function whenTyping(done) {
+        const view = scrollTarget()
+        if (!view || !view.activeFocus) { done(false); return }
+        view.runJavaScript("(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;"
+            + "return !!e && (e.isContentEditable || /^(INPUT|TEXTAREA|IFRAME)$/.test(e.tagName)) })()", WebEngineScript.ApplicationWorld, typing => done(typing === true))
+    }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
     // Any open article: the editor tells a feed article's reader to save it to Read Later first.
