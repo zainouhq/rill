@@ -42,7 +42,7 @@ void setKey(NSMenuItem* item, const QString& keys) {
     if (key.keyboardModifiers() & Qt::ControlModifier) flags |= NSEventModifierFlagCommand;
     if (key.keyboardModifiers() & Qt::MetaModifier) flags |= NSEventModifierFlagControl;
     if (key.keyboardModifiers() & Qt::ShiftModifier) flags |= NSEventModifierFlagShift;
-    item.keyEquivalent = QString(QChar(key.key())).toLower().toNSString();
+    item.keyEquivalent = QString(QChar(char16_t(key.key()))).toLower().toNSString();
     item.keyEquivalentModifierMask = flags;
 }
 
