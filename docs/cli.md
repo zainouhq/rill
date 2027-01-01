@@ -173,7 +173,9 @@ Write commands never create a library: open Rill once, or create one with
   alone and a link's text highlight (`#:~:text=…`) are dropped. A link saved
   with its section by an earlier version stays as it is: saving that same
   address finds it, while the page's other addresses share an article of
-  their own.
+  their own. A `user:password@` in the address is used to fetch the page and
+  is not stored. An earlier version stored it. Saving the page again finds
+  that article and leaves its link as it is.
 - `save --stdin` reads that one address, in UTF-8, from standard input up to
   its end; `--timeout` counts from there. Other users can read a command's
   arguments in the process list, but not its input.

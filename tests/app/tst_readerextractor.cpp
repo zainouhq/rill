@@ -12,6 +12,7 @@
 #include "reader/ReaderExtractor.h"
 #include "reader/WebEngineStart.h"
 #include "theme/ThemeProvider.h"
+#include "Url.h"
 #include "../core/FakeHttpServer.h"
 
 using namespace rill;
@@ -289,6 +290,53 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
         QVERIFY2(result->ok, qPrintable(result->error));
         QVERIFY2(result->contentHtml.contains("https://example.com/blog/next/page"), qPrintable(result->contentHtml));
+    }
+    // A login in the address opens the page. Its images keep it: Chromium loads them with it in an article whose
+    // address has the same one.
+    void fetchesWithALogin() {
+        FakeHttpServer srv;
+        srv.route("/blog/post", [](const FakeHttpServer::Request& request) {
+            if (request.headers.value("authorization") != "Basic " + QByteArray("me:SECRET").toBase64())
+                return FakeHttpServer::Response{401, "no", {{"WWW-Authenticate", "Basic realm=\"private\""}}};
+            return FakeHttpServer::Response{200, "<html><body><article>" + prose() + "<p><a href=\"next/page\">next</a> <img src=\"/a.png\"></p></article></body></html>",
+                                            {{"Content-Type", "text/html"}}};
+        });
+        ReaderExtractor ex(&nam);
+        const auto result = run(ex, QUrl(QString(srv.baseUrl()).replace("http://", "http://me:SECRET@") + "/blog/post"));
+        QVERIFY(result);
+        QVERIFY2(result->ok, qPrintable(result->error));
+        QVERIFY2(result->contentHtml.contains("me:SECRET@127.0.0.1"), qPrintable(result->contentHtml));
+    }
+    // The browser writes the login into the links. Saving takes it out again, however it is written there.
+    void aFetchedLoginCanBeTakenOut_data() {
+        QTest::addColumn<QString>("login");
+        QTest::addColumn<QString>("host");
+        for (const char* login : {"me:SECRET", "SECRET", "SECRET:", ":SECRET", "m&e:O'SECRET", "me:SEC%40%2F%3F%23%22%3C%3E%27%25RET", "me:SECRET[]^{}|!$()*+,;=", "m\u00e9:SECRET\u00e9", "me:SECRET:"})
+            QTest::addRow("%s", login) << QString::fromUtf8(login) << "example.com";
+        QTest::newRow("IPv6") << "me:SECRET" << "[::1]:8080";
+        QTest::newRow("international") << "me:SECRET" << "b\u00fccher.example";
+    }
+    void aFetchedLoginCanBeTakenOut() {
+        QFETCH(QString, login);
+        QFETCH(QString, host);
+        const QUrl page("https://" + login + "@" + host + "/blog/post");
+        QVERIFY(page.isValid());
+        ReaderExtractor ex(&nam);
+        std::optional<ExtractResult> result;
+        ex.extractFromHtml("<html><body><article>" + QString::fromUtf8(prose()) + "<p><a href=\"next\">next</a> <img src=\"/a.png\" srcset=\"/b.png 1x, /c.png 2x\"> "
+                           "<code>https://x:TOKEN@" + host + "/r.git</code> me@example.com</p></article></body></html>", page, [&](ExtractResult r) { result = r; });
+        QTRY_VERIFY_WITH_TIMEOUT(result.has_value(), 30000);
+        QVERIFY2(result->ok, qPrintable(result->error));
+        QVERIFY2(result->contentHtml.contains("SEC"), qPrintable(result->contentHtml));
+        const QString clean = withoutLoginOf(page, result->contentHtml);
+        QVERIFY2(!clean.contains("SEC"), qPrintable(clean));
+        const QString site = "https://" + QString::fromLatin1(QUrl::toAce(host).isEmpty() ? host.toLatin1() : QUrl::toAce(host));
+        for (const QString& link : {"\"" + site + "/blog/next\"", "\"" + site + "/a.png\"", site + "/b.png 1x", site + "/c.png 2x"}) QVERIFY2(clean.contains(link), qPrintable(clean));
+        // A login that the page itself shows is its text.
+        for (const QString& text : {"https://x:TOKEN@" + host + "/r.git", QString("me@example.com")}) QVERIFY2(clean.contains(text), qPrintable(clean));
+        QCOMPARE(withoutLoginOf(QUrl("https://example.com/"), result->contentHtml), result->contentHtml);
+        // Half a character, as a broken UTF-16 page can have.
+        QVERIFY(!withoutLoginOf(page, result->contentHtml + QChar(0xD83D)).contains("SEC"));
     }
     void stripsScriptsBeforeParsing() {
         FakeHttpServer srv;

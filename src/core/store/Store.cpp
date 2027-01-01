@@ -2305,29 +2305,46 @@ std::optional<UndoReadResult> Store::undoMarkRead(qint64 accountId, const QList<
     return result;
 }
 
+// The address as given, unless a login is in it.
+static QString withoutLogin(const QString& address) {
+    const QUrl url(address);
+    return url.userInfo().isEmpty() ? address : url.toString(QUrl::RemoveUserInfo);
+}
+
 qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const QString& exact) {
+    const QString link = withoutLogin(url);
     // The row and its saved item commit together, so a save never leaves an article without its uid.
     // Each of these writes reads first: take the writer up front, so another connection's commit in
     // between cannot fail the write. The same holds for the tag changes below.
     if (!beginBulk(true)) return 0;
     qint64 id = 0;
     QSqlQuery find(m_db);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?) ORDER BY guid = ? DESC LIMIT 1");
-    find.addBindValue(feedId); find.addBindValue(url); find.addBindValue(exact); find.addBindValue(exact);
+    const QString section = withoutLogin(exact);
+    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?, ?) ORDER BY guid = ? DESC, guid = ? DESC, guid = ? DESC LIMIT 1");
+    find.addBindValue(feedId);
+    for (const auto& address : {exact, url, section, link, exact, url, section}) find.addBindValue(address);
     if (!exec(find, "saveReadLater/find")) return endBulk(false), 0;
-    if (find.next()) {
-        id = find.value(0).toLongLong();
+    if (find.next()) id = find.value(0).toLongLong();
+    find.finish();
+    if (!id && !exact.isEmpty()) {
+        // An earlier version stored a page with the login it was saved with. Only the index is read, and only links with an @ are compared.
+        find.prepare("SELECT id, guid FROM articles WHERE feed_id = ? AND guid LIKE '%://%@%' ORDER BY id DESC");
+        find.addBindValue(feedId);
+        if (!exec(find, "saveReadLater/login")) return endBulk(false), 0;
+        while (!id && find.next())
+            if (const QString stored = withoutLogin(find.value(1).toString()); stored == link || stored == section) id = find.value(0).toLongLong();
         find.finish();
+    }
+    if (id) {
         QSqlQuery q(m_db);
         q.prepare("UPDATE articles SET is_read = 0, published_at = ?, fetched_at = ? WHERE id = ?");
         q.addBindValue(now); q.addBindValue(now); q.addBindValue(id);
         if (!exec(q, "saveReadLater/revive")) return endBulk(false), 0;
         signalArticlesChanged(id);
     } else {
-        find.finish();
         ArticleRecord a;
-        a.feedId = feedId; a.guid = url; a.url = url; a.title = url;
-        a.contentHtml = QStringLiteral("<p><a href=\"%1\">%1</a></p>").arg(url.toHtmlEscaped());
+        a.feedId = feedId; a.guid = link; a.url = link; a.title = link;
+        a.contentHtml = QStringLiteral("<p><a href=\"%1\">%1</a></p>").arg(link.toHtmlEscaped());
         a.publishedAt = now; a.fetchedAt = now;
         id = insertRemoteArticle(a);
     }
@@ -2351,7 +2368,7 @@ bool Store::saveForRule(const ArticleRecord& article, int& saved) {
     const auto feed = readLaterFeed();
     if (!feed) return false;
     QSqlQuery find(m_db);
-    find.prepare("SELECT 1 FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?)");   // a person's has its login
+    find.prepare("SELECT 1 FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?)");   // a person's may have its login, from an earlier version
     find.addBindValue(*feed); find.addBindValue(url); find.addBindValue(readLaterUrl(article.url).toString());
     find.addBindValue(normalizeWebUrl(article.url).toString());
     if (!exec(find, "saveForRule/find")) return false;

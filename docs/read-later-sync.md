@@ -15,6 +15,8 @@ gets the text from the page's website itself, one page at a time. It tries a pag
 hour, a day and a week, and whenever you open the page. A page whose address is in your own network stays a
 link until you open it, because anyone with access to the folder could have put the link there. If you
 [keep saved images offline](using-rill.md#saved-pages-offline), its images are stored when you open the page.
+The user name and password in an address you save don't sync. To get such a page's text on another computer, save
+it there with them too.
 
 **Rill does not encrypt the files in the folder.** Whoever can read the folder, such as the server's
 administrator, can read them.
@@ -84,5 +86,9 @@ To take everything with you, use Settings → Import & export → **Export Read 
   on a computer whose changes don't arrive.
 - **A very large first sync** can hold up an edit for a few seconds. With many thousands of links Rill may
   ask you to try the edit again.
+- **A link with a password in it**, such as `https://name:password@example.org/page`, was saved as it was by Rill 0.1.8
+  and older. It stays that way, and syncs, also when you turn on sync later. To get rid of it, delete the page and save
+  it again. Its tags, highlights and notes go with it. The folder can keep the deleted link for months, so change the
+  password if someone else can read the folder.
 - Links longer than 8,192 characters and links that are not web addresses stay on this computer.
 - A library opened with `--db :memory:` cannot sync.

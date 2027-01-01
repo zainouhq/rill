@@ -2101,8 +2101,12 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
     m_savingLink = false;
     if (id <= 0) { done(Result<SavedLink>::failure("Could not save the link")); return false; }
     if (!m_extractor) { done(Result<SavedLink>::success({id, false, false, "reader unavailable"})); return true; }
-    m_extractor->extract(target, [this, id, done](ExtractResult r) {
-        auto save = [this, id, done, r = std::move(r)] {
+    // An earlier version may have stored the login that the page needs.
+    const auto earlier = target.userInfo().isEmpty() ? m_store.article(id) : std::nullopt;
+    const QUrl stored = earlier ? QUrl(earlier->url) : QUrl();
+    const QUrl fetched = stored.userInfo().isEmpty() ? target : stored;
+    m_extractor->extract(fetched, [this, id, done, fetched](ExtractResult r) {
+        auto save = [this, id, done, fetched, r = std::move(r)] {
             const auto saved = m_store.article(id);
             if (!saved) return done(Result<SavedLink>::failure("The article was deleted before its page arrived"));
             if (!r.ok) {
@@ -2110,7 +2114,9 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
                 return done(Result<SavedLink>::success({id, false, !saved->readerHtml.isEmpty(), r.error}));
             }
             const auto before = savedPageImages(id);
-            m_store.setReadLaterContent(id, r.title, r.byline, r.contentHtml);
+            // A link stored with this login keeps it in the text too: the images need it.
+            const bool known = QUrl(saved->url).userInfo() == fetched.userInfo();
+            m_store.setReadLaterContent(id, r.title, r.byline, known ? r.contentHtml : withoutLoginOf(fetched, r.contentHtml));
             savedPageChanged(id, before);
             done(Result<SavedLink>::success({id, true, false, {}}));
         };
