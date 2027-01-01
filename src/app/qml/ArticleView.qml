@@ -155,6 +155,14 @@ Rectangle {
     // Down/Up: `dir` lines down (> 0) or up, stopping at either end (no next article, unlike Space).
     function scrollLines(dir) { const v = scrollTarget(); if (v) v.runJavaScript(scrollScript(dir, lineStep), WebEngineScript.ApplicationWorld); linesScrolled(dir) }
     function openInBrowser(background) { if (info.url) App.openInBrowser(info.url, background) }
+    // The selected text of the article or web page, and the web page's own fields.
+    function webAction(command) {
+        const view = scrollTarget(), actions = { undo: WebEngineView.Undo, redo: WebEngineView.Redo, cut: WebEngineView.Cut,
+                                                 copy: WebEngineView.Copy, paste: WebEngineView.Paste, selectAll: WebEngineView.SelectAll }
+        return view ? view.action(actions[command]) : null
+    }
+    function canEdit(command) { return webAction(command)?.enabled ?? false }
+    function edit(command) { webAction(command)?.trigger() }
     function copyLink() { if (info.url) App.copyLink(info.url) }
     function addToReadLater() { if (info.url) App.addReadLater(info.url) }
     // Any open article: the editor tells a feed article's reader to save it to Read Later first.

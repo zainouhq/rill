@@ -18,6 +18,10 @@ elseif(APPLE)
     add_test(NAME tst_macnotifier COMMAND tst_macnotifier)
     # It says itself when Rill becomes active, so it must not be brought forward.
     set_tests_properties(tst_macnotifier PROPERTIES ENVIRONMENT "QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM=1")
+    qt_add_executable(tst_macmenu tst_macmenu.mm ${CMAKE_SOURCE_DIR}/src/app/MacMenu.mm)
+    target_include_directories(tst_macmenu PRIVATE ${CMAKE_SOURCE_DIR}/src/app)
+    target_link_libraries(tst_macmenu PRIVATE Qt6::Quick Qt6::Test "-framework AppKit")
+    add_test(NAME tst_macmenu COMMAND tst_macmenu)
 endif()
 
 foreach(t tst_settings tst_whatsnew tst_singleinstance tst_launchargument tst_browserfocus)

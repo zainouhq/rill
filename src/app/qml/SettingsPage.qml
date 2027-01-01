@@ -54,6 +54,11 @@ FocusScope {
         if (!open) show()
         jumpTo(syncSection, (notes ? syncSettings.firstNoteControl() : null) ?? syncSettings.firstControl)
     }
+    function showExports() {
+        show()
+        jumpTo(files, null, exportSubscriptions)
+    }
+    function showChanges() { changesRequested([...(updates ? updates.notes : []), ...App.whatsNew.all]) }
     function checkForUpdates() {
         if (!updates) return
         if (!open) show()
@@ -550,7 +555,7 @@ FocusScope {
                                 label: glyph
                                 onClicked: {
                                     forceActiveFocus()
-                                    page.changesRequested([...(page.updates ? page.updates.notes : []), ...App.whatsNew.all])
+                                    page.showChanges()
                                 }
                             }
                         }

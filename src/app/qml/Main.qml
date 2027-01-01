@@ -800,6 +800,7 @@ ApplicationWindow {
         target: App
         function onMarkReadUndoFailed() { toast.showUndo("Couldn’t undo mark all read. Try again.") }
         function onMarkReadUndoChanged(count) {
+            win.undoable = count
             if (count > 0) toast.showUndo("Marked " + count + (count === 1 ? " article" : " articles") + " as read")
             else toast.dismissUndo()
         }
@@ -863,57 +864,57 @@ ApplicationWindow {
     // A key held down pauses at a stop until it is pressed again, or it would open and read articles unseen.
     Shortcut { sequences: ["Down"]; autoRepeat: !articleView.atStop; enabled: win.arrowsEnabled; onActivated: win.arrowStep(1) }
     Shortcut { sequences: ["Up"]; autoRepeat: !articleView.atStop; enabled: win.arrowsEnabled; onActivated: win.arrowStep(-1) }
-    Shortcut { sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }
-    Shortcut { sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleSidebar) }
-    Shortcut { sequences: ["J"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(1) }
-    Shortcut { sequences: ["K"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(-1) }
+    Shortcut { id: accountsKey; sequences: ["U"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleAccounts) }
+    Shortcut { id: sidebarKey; sequences: ["Ctrl+\\"]; enabled: win.keysEnabled; onActivated: win.moveByKey(win.toggleSidebar) }
+    Shortcut { id: nextKey; sequences: ["J"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(1) }
+    Shortcut { id: previousKey; sequences: ["K"]; autoRepeat: !articleView.atStop; enabled: win.keysEnabled; onActivated: win.step(-1) }
     // Overlay/stack modes: Enter opens what J/K selected (accounts → sidebar → the selected view's list).
     // From the list (any mode) it goes to the rendered article, as Right would without the web page.
     Shortcut { autoRepeat: false; sequences: ["Return", "Enter"]
                enabled: win.keysEnabled && ((win.mode !== 3 && win.focusedPane <= 1) || (win.focusedPane === 2 && articleView.articleId > 0))
                onActivated: win.moveByKey(() => win.ensureFocusVisible(win.focusedPane + 1)) }
-    Shortcut { sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
-    Shortcut { sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
-    Shortcut { sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
+    Shortcut { id: nextViewKey; sequences: ["N"]; enabled: win.keysEnabled; onActivated: sidebar.next() }
+    Shortcut { id: previousViewKey; sequences: ["P"]; enabled: win.keysEnabled; onActivated: sidebar.previous() }
+    Shortcut { id: folderKey; sequences: ["X"]; enabled: win.keysEnabled; onActivated: sidebar.toggleFolder() }
     // The open article, not the list's selection: a view switch clears the latter while the article stays shown.
-    Shortcut { sequences: ["M"]; enabled: win.keysEnabled && articleView.info.canMarkRead === true; onActivated: articleView.toggleRead() }
-    Shortcut { sequences: ["S"]; enabled: win.keysEnabled && articleView.info.canStar === true; onActivated: articleView.toggleStar() }
-    Shortcut { sequences: ["R"]; enabled: win.keysEnabled; onActivated: App.refresh() }
-    Shortcut { sequences: ["V"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(false) }
-    Shortcut { sequences: ["B"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(true) }
-    Shortcut { sequences: ["Shift+C"]; enabled: win.keysEnabled; onActivated: articleView.copyLink() }
-    Shortcut { sequences: ["T"]; enabled: win.keysEnabled; onActivated: articleView.toggleReader() }
-    Shortcut { sequences: ["Shift+B"]; enabled: win.keysEnabled; onActivated: articleView.toggleBionic() }
-    Shortcut { sequences: ["L"]; enabled: win.keysEnabled; onActivated: articleView.addToReadLater() }
-    Shortcut { sequences: ["G"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: articleView.editTags() }
+    Shortcut { id: readKey; sequences: ["M"]; enabled: win.keysEnabled && articleView.info.canMarkRead === true; onActivated: articleView.toggleRead() }
+    Shortcut { id: starKey; sequences: ["S"]; enabled: win.keysEnabled && articleView.info.canStar === true; onActivated: articleView.toggleStar() }
+    Shortcut { id: refreshKey; sequences: ["R"]; enabled: win.keysEnabled; onActivated: App.refresh() }
+    Shortcut { id: openKey; sequences: ["V"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(false) }
+    Shortcut { id: backgroundKey; sequences: ["B"]; enabled: win.keysEnabled; onActivated: articleView.openInBrowser(true) }
+    Shortcut { id: copyLinkKey; sequences: ["Shift+C"]; enabled: win.keysEnabled; onActivated: articleView.copyLink() }
+    Shortcut { id: readerKey; sequences: ["T"]; enabled: win.keysEnabled; onActivated: articleView.toggleReader() }
+    Shortcut { id: bionicKey; sequences: ["Shift+B"]; enabled: win.keysEnabled; onActivated: articleView.toggleBionic() }
+    Shortcut { id: saveKey; sequences: ["L"]; enabled: win.keysEnabled; onActivated: articleView.addToReadLater() }
+    Shortcut { id: tagsKey; sequences: ["G"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: articleView.editTags() }
     Shortcut { sequences: ["H"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: articleView.highlightSelection(false) }
     Shortcut { sequences: ["Shift+H"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: articleView.showHighlights() }
     Shortcut { sequences: ["Space"]; enabled: win.keysEnabled; onActivated: articleView.pageDown() }
     Shortcut { sequences: ["Shift+Space"]; enabled: win.keysEnabled; onActivated: articleView.pageUp() }
-    Shortcut { sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
+    Shortcut { id: clearKey; sequences: ["C"]; enabled: win.keysEnabled; onActivated: articleList.clearRead() }
     Shortcut { sequence: "Ctrl+Z"; autoRepeat: false; enabled: win.keysEnabled; onActivated: App.undoMarkRead() }
-    Shortcut { sequences: ["A"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: win.markAllRead() }
+    Shortcut { id: markAllKey; sequences: ["A"]; autoRepeat: false; enabled: win.keysEnabled; onActivated: win.markAllRead() }
     Shortcut { sequences: ["/"]; enabled: win.keysEnabled; onActivated: win.openSearch() }
-    Shortcut { sequences: ["Ctrl+F"]; enabled: win.readerEnabled; onActivated: win.openSearch() }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }
-    Shortcut { sequence: "Ctrl+M"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
+    Shortcut { id: findKey; sequences: ["Ctrl+F"]; enabled: win.readerEnabled; onActivated: win.openSearch() }
+    Shortcut { id: addFolderKey; sequence: "Ctrl+Shift+N"; enabled: win.keysEnabled; onActivated: editor.begin(4, 0, false, 0) }
+    Shortcut { sequence: KeyMap.reorder; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: win.reorder() }
     Shortcut { sequence: "F2"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(false) }
     Shortcut { sequence: "Delete"; enabled: win.arrowsEnabled && win.focusedPane === 1; onActivated: sidebar.manageCurrent(true) }
     // The open article, as S and M. The web page keeps its own Delete.
     Shortcut { sequence: "Delete"; autoRepeat: false
                enabled: win.arrowsEnabled && win.focusedPane >= 2 && !win.browserOpen && articleView.info.saved === true
                onActivated: win.requestDeleteSaved(win.currentArticleId) }
-    Shortcut { sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
+    Shortcut { id: addFeedKey; sequences: ["Ctrl+N", "Meta+N"]; enabled: !win.modal; onActivated: addFeed.show() }
     // The view-mode switch, left to right: Starred, Unread, All.
-    Shortcut { sequences: ["Ctrl+1"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(2) }
-    Shortcut { sequences: ["Ctrl+2"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(1) }
-    Shortcut { sequences: ["Ctrl+3"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(0) }
-    Shortcut { sequences: ["Ctrl+L"]; enabled: !win.modal && !win.menuOpen; onActivated: addUrl.show() }
+    Shortcut { id: starredKey; sequences: ["Ctrl+1"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(2) }
+    Shortcut { id: unreadKey; sequences: ["Ctrl+2"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(1) }
+    Shortcut { id: allKey; sequences: ["Ctrl+3"]; enabled: win.readerEnabled; onActivated: articleList.viewSwitch.selectMode(0) }
+    Shortcut { id: addUrlKey; sequences: ["Ctrl+L"]; enabled: !win.modal && !win.menuOpen; onActivated: addUrl.show() }
     // Also above Settings; the popup itself is a dialog, so this is what closes it again. "?" is
     // Shift+/ on most layouts and platforms differ in whether the event keeps the Shift, so both
     // are bound (and a platform that matches both reports the press as ambiguous).
     function toggleShortcuts() { if (shortcutsDlg.open) shortcutsDlg.close(); else shortcutsDlg.show() }
-    Shortcut { autoRepeat: false; sequences: ["?", "Shift+?"]; enabled: !win.typing && !win.watching && (!dialogs.dialogOpen || shortcutsDlg.open)
+    Shortcut { id: helpKey; autoRepeat: false; sequences: ["?", "Shift+?"]; enabled: !win.typing && !win.watching && (!dialogs.dialogOpen || shortcutsDlg.open)
                onActivated: win.toggleShortcuts(); onActivatedAmbiguously: win.toggleShortcuts() }
     // Dialogs first: one opened from Settings sits above it and must close before Settings does.
     Shortcut { autoRepeat: false; sequences: ["Ctrl+,"]; enabled: !dialogs.dialogOpen; onActivated: win.toggleSettings() }
@@ -927,6 +928,114 @@ ApplicationWindow {
         else win.popStack() } }
 
     Shortcut { autoRepeat: false; sequences: ["Escape"]; enabled: win.watching; onActivated: articleView.leaveFullScreen() }
+
+    // ---- menu bar ---------------------------------------------------------------
+    property alias appMenu: appMenu
+    property int undoable: 0                                   // articles that Undo would mark unread again
+    readonly property bool commandsEnabled: !modal && !menuOpen && !watching
+    readonly property bool listsFeeds: App.viewKind === 4 || App.viewKind === 5
+    function reorder() { sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
+    function refreshView() { if (App.viewKind === 4) App.refreshFolder(App.viewId); else App.openFeedMenuAction(App.viewId, "refresh") }
+    // Settings first, as what covers the window. The red button always closes the window.
+    function closeFront() { if (settingsPage.open) settingsPage.close(); else close() }
+    // An editing command belongs to the text field with the focus, or to what is selected in the article or web page.
+    function canEdit(command) {
+        const field = typing ? activeFocusItem : null
+        if (!field) return !modal && articleView.canEdit(command)
+        switch (command) {
+        case "undo": return field.canUndo
+        case "redo": return field.canRedo
+        case "paste": return field.canPaste
+        case "selectAll": return field.length > 0
+        default: return field.selectedText.length > 0 && (command === "copy" || !field.readOnly)
+        }
+    }
+    function edit(command) { if (typing) activeFocusItem[command](); else articleView.edit(command) }
+    AppMenu {
+        id: appMenu
+        readonly property var info: articleView.info
+        readonly property bool hasLink: !!info.url
+        menus: [
+            { title: "File", items: [
+                { text: "Add Subscription…", key: addFeedKey },
+                { text: "New Folder…", key: addFolderKey },
+                { text: "Save Link to Read Later…", key: addUrlKey },
+                {},
+                { text: "Import OPML…", when: () => win.commandsEnabled, run: () => settingsPage.chooseImport() },
+                { text: "Export OPML…", when: () => win.commandsEnabled, run: () => settingsPage.showExports() },
+                {},
+                { text: () => settingsPage.open ? "Close Settings" : "Close Window", keys: "Ctrl+W", menuOnly: true, system: "performClose:",
+                  when: () => !dialogs.dialogOpen && !win.menuOpen, run: () => win.closeFront() } ] },
+            { title: "Edit", items: [
+                { text: "Undo", keys: "Ctrl+Z", system: "undo:", when: () => win.typing ? win.canEdit("undo") : win.keysEnabled && win.undoable > 0,
+                  run: () => { if (win.typing) win.edit("undo"); else App.undoMarkRead() } },
+                { text: "Redo", keys: "Ctrl+Shift+Z", system: "redo:", when: () => win.typing && win.canEdit("redo"), run: () => win.edit("redo") },
+                {},
+                { text: "Cut", keys: "Ctrl+X", system: "cut:", when: () => win.canEdit("cut"), run: () => win.edit("cut") },
+                { text: "Copy", keys: "Ctrl+C", system: "copy:", when: () => win.canEdit("copy"), run: () => win.edit("copy") },
+                { text: "Paste", keys: "Ctrl+V", system: "paste:", when: () => win.canEdit("paste"), run: () => win.edit("paste") },
+                { text: "Select All", keys: "Ctrl+A", system: "selectAll:", when: () => win.canEdit("selectAll"), run: () => win.edit("selectAll") },
+                {},
+                { text: "Find", key: findKey } ] },
+            { title: "View", items: [
+                { text: "Starred", key: starredKey, on: () => App.viewMode === 2 },
+                { text: "Unread", key: unreadKey, on: () => App.viewMode === 1 },
+                { text: "All", key: allKey, on: () => App.viewMode === 0 },
+                {},
+                { text: () => win.visiblePanes().includes(1) ? "Hide Sidebar" : "Show Sidebar", key: sidebarKey },
+                { text: () => win.accountsVisible ? "Hide Accounts" : "Show Accounts", key: accountsKey },
+                {},
+                { text: "Standard List", when: () => win.commandsEnabled, on: () => !App.settings.compactList, run: () => App.settings.compactList = false },
+                { text: "Ultra-compact List", when: () => win.commandsEnabled, on: () => App.settings.compactList, run: () => App.settings.compactList = true },
+                {},
+                { text: "Enter Full Screen", keys: "Ctrl+Meta+F", system: "toggleFullScreen:" } ] },
+            { title: "Subscriptions", items: [
+                { text: "Refresh All", key: refreshKey },
+                { text: () => App.viewKind === 4 ? "Refresh Folder" : "Refresh Feed",
+                  when: () => win.readerEnabled && (App.viewKind === 5 || (App.viewKind === 4 && App.canRefreshFolder(App.viewId))), run: () => win.refreshView() },
+                {},
+                { text: "Previous Subscription", key: previousViewKey },
+                { text: "Next Subscription", key: nextViewKey },
+                {},
+                { text: "Expand or Collapse Folder", key: folderKey, when: () => App.viewKind === 4 },
+                {},
+                { text: "Reorder…", when: () => win.readerEnabled && App.sidebar.canDrag(App.sidebar.rowForView(App.viewKind, App.viewId)),
+                  run: () => { win.ensureFocusVisible(1); win.reorder() } },
+                { text: () => App.viewKind === 7 ? "Edit Tag…" : App.viewKind === 4 ? "Edit Folder…" : "Edit Subscription…",
+                  when: () => win.readerEnabled && (win.listsFeeds || App.viewKind === 7), run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(false) } },
+                { text: () => App.viewKind === 7 ? "Remove Tag…" : App.viewKind === 4 ? "Remove Folder…" : "Remove Subscription…",
+                  when: () => win.readerEnabled && (win.listsFeeds || App.viewKind === 7), run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(true) } } ] },
+            { title: "Article", items: [
+                { text: "Previous Article", key: previousKey, run: () => articleList.previous() },
+                { text: "Next Article", key: nextKey, run: () => articleList.next() },
+                {},
+                { text: "Reader View", key: readerKey, when: () => !!appMenu.info.id, on: () => articleView.readerView && !win.browserOpen },
+                { text: "Bionic Reading", key: bionicKey, on: () => App.settings.bionic },
+                {},
+                { text: "Open in Browser", key: openKey, when: () => appMenu.hasLink },
+                { text: "Open in Background", key: backgroundKey, when: () => appMenu.hasLink },
+                { text: "Copy Link", key: copyLinkKey, when: () => appMenu.hasLink },
+                {},
+                { text: () => appMenu.info.isStarred ? "Unstar" : "Star", key: starKey },
+                { text: () => appMenu.info.isRead ? "Mark as Unread" : "Mark as Read", key: readKey },
+                { text: "Save to Read Later", key: saveKey, when: () => appMenu.hasLink },
+                { text: "Tags…", key: tagsKey, when: () => appMenu.info.saved === true },
+                {},
+                { text: "Mark All as Read…", key: markAllKey },
+                { text: "Clear Read Articles", key: clearKey } ] },
+            { title: "Window", items: [
+                { text: "Minimize", keys: "Ctrl+M", system: "performMiniaturize:" },
+                { text: "Zoom", system: "performZoom:" },
+                {},
+                { text: "Bring All to Front", system: "arrangeInFront:" } ] },
+            { title: "Help", items: [
+                { text: "Keyboard Shortcuts", key: helpKey },
+                { text: "What's New", when: () => win.commandsEnabled, run: () => settingsPage.showChanges() },
+                {},
+                { text: "Rill Website", run: () => Qt.openUrlExternally("https://rill.zainou.com") },
+                { text: "Report a Problem", run: () => Qt.openUrlExternally("https://github.com/zainouhq/rill/issues") } ] }
+        ]
+    }
 
     Component.onCompleted: {
         // App starts on the top row of the remembered mode, its sidebar already built in that mode;
