@@ -5336,7 +5336,7 @@ private slots:
         for (const char* image : {"https://flux.lan/proxy/a/b", "https://flux.lan/app/proxy/../logout", "https://flux.lan/router/reboot", "https://nas.lan/app/proxy/a/b",
                                   "https://flux.lan/app/proxy/..%2f..%2frouter/reboot", "https://flux.lan/app/proxy/%2e%2e%2f%2e%2e%2frouter/reboot",
                                   "https://flux.lan/app/proxy/..%5c..%5crouter/reboot", "https://flux.lan/app/proxy/..%252f..%252frouter/reboot",
-                                  "https://flux.lan/app/proxy/a/b/c", "https://flux.lan/app/proxy/a/b%0A", "https://flux.lan/app/proxy/a", "https://flux.lan/apps/proxy/a/b"})
+                                  "https://flux.lan/app/proxy/a/b/c", "https://flux.lan/app/proxy/a/b%0A", "https://flux.lan/app/proxy/a", "https://flux.lan/apps/proxy/a/b", "https://flux.lan/api/proxy/a/b"})
             QCOMPARE(thumbnail(remote, image).value("ownServer"), QVariant(false));
         account.kind = "freshrss"; account.name = "Fresh"; account.endpoint = "https://fresh.lan";
         feed.accountId = AccountFixture::insert(e.store, account); feed.remoteId = "2";
