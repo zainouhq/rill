@@ -725,7 +725,6 @@ Item {
                 ids.push(parent)
                 for (let i = 10; i < 30; ++i) ids.push(App.saveFolder(0, "Item " + i, parent))
                 const ix = App.sidebar.rowForView(4, ids[20])
-                tryVerify(() => sb._savedY < 0)
                 lv.positionViewAtEnd()
                 tryVerify(() => lv.contentY > 200 && !!lv.itemAtIndex(ix))
                 const from = lv.itemAtIndex(ix), to = lv.itemAtIndex(ix - 2)
@@ -891,7 +890,6 @@ Item {
                 root.height = data.drag ? 312 : 370
                 for (let i = 0; i < 10; ++i) ids.push(App.saveFolder(0, "Item " + i, 0))
                 const row = rowOf("folder", "Item 4")
-                tryVerify(() => sb._savedY < 0)
                 lv.positionViewAtIndex(row - 2, ListView.Beginning)
                 tryVerify(() => !!lv.itemAtIndex(row + 2))
                 const item = lv.itemAtIndex(row + 2), folder = lv.itemAtIndex(row)
@@ -1210,15 +1208,146 @@ Item {
                 TestSeed.resetArticles(); App.viewMode = 0
             }
         }
+        // RILL-138: one frame at another scroll position is enough to see, so look at every frame.
+        function test_rowsNeverJumpWhenOthersLeaveOrArrive_data() {
+            // top: where the feed `at` is before the change, unless the list is scrolled to its end.
+            return [{tag: "middle", at: 2, top: 90, leave: 2, open: 3}, {tag: "middle, reduced motion", at: 2, top: 90, leave: 2, open: 3, reduced: true},
+                    {tag: "open one above", at: 3, top: 90, leave: 3, open: 2}, {tag: "end", leave: 9, open: 8},
+                    {tag: "end, reduced motion", leave: 9, open: 8, reduced: true},
+                    {tag: "end, open one out of view", leave: 9, open: 3, reveals: true},
+                    {tag: "end, fold a folder", fold: "Culture"}, {tag: "another mode", at: 7, top: 90, leave: 0, mode: 0}, {tag: "another mode, end", leave: 9, mode: 0},
+                    {tag: "another order", at: 7, top: 90, order: true}, {tag: "another order, end", order: true},
+                    {tag: "last of its folder", at: 1, top: 90, leave: 1, open: 3, folder: true},
+                    {tag: "off screen above", at: 7, top: 90, leave: 0, open: 7},
+                    {tag: "new feed above", at: 7, top: 90, sync: true}, {tag: "new feed above, end", sync: true},
+                    {tag: "new feed above, reduced motion", at: 7, top: 90, sync: true, reduced: true}]
+        }
+        function test_rowsNeverJumpWhenOthersLeaveOrArrive(data) {
+            const motion = Style.reduceMotion, fallbackDark = Theme.dark, account = TestSeed.addDesktopLibrary(), lv = listView()
+            const win = lv.Window.window, frames = []
+            const places = () => {
+                const at = {}
+                Array.from(lv.contentItem.children).forEach(c => {
+                    if (c instanceof SidebarRow && c.visible && c.index >= 0 && c.y + c.height > lv.contentY && c.y < lv.contentY + lv.height)
+                        at[c.model.kind + " " + c.model.title] = c.y - lv.contentY
+                })
+                return at
+            }
+            const look = () => frames.push(places())
+            const read = id => { App.selectView(5, id); App.setRead(App.articles.articleIdAt(0), true) }
+            try {
+                verify(account > 0)
+                root.height = 300
+                App.viewMode = 1
+                const feeds = []
+                for (let i = 0; i < App.sidebar.rowCount(); ++i)
+                    if (role(i, 1) === "feed" && role(i, 10) === account) feeds.push(role(i, 5))
+                compare(feeds.length, 12)
+                if (data.folder) { read(feeds[0]); read(feeds[2]) }   // leaves one in the first folder
+                if (data.leave !== undefined) read(feeds[data.leave])
+                wait(300)
+                Style.reduceMotion = !!data.reduced
+                lv.positionViewAtEnd()
+                if (data.top) {
+                    lv.positionViewAtIndex(App.sidebar.rowForView(5, feeds[data.at]), ListView.Beginning)
+                    lv.contentY -= data.top
+                }
+                wait(50)
+                const before = App.sidebar.rowCount(), first = places()
+                const still = data.reduced || data.mode !== undefined
+                const moved = data.order ? "feed " + role(App.sidebar.rowForView(5, feeds[8]), 2) : ""
+                win.afterAnimating.connect(look)
+                if (data.sync) TestSeed.addFeedWithUnread(1)
+                else if (data.mode !== undefined) App.viewMode = data.mode
+                else if (data.fold) App.sidebar.toggleFolder(role(rowOf("folder", data.fold), 5))
+                else if (data.order) verify(App.sidebar.reorder(App.sidebar.rowForView(5, feeds[8]), App.sidebar.rowForView(5, feeds[6]), "before"))
+                else sb.selectRow(App.sidebar.rowForView(5, feeds[data.open]))
+                if (data.mode === undefined) compare(App.sidebar.rowCount(), before + (data.sync ? 1 : data.order ? 0 : data.fold ? -3 : data.folder ? -2 : -1))
+                win.update()
+                wait(400)
+                win.afterAnimating.disconnect(look)
+                verify(frames.length > (still ? 0 : 1), frames.length + " frames")
+                const last = places()
+                let followed = 0
+                for (const row in first) {
+                    if (!(row in last) || row === moved) continue
+                    ++followed
+                    const low = Math.min(first[row], last[row]) - 1, high = Math.max(first[row], last[row]) + 1
+                    frames.forEach((at, i) => verify(row in at && (still ? at[row] === last[row] : at[row] >= low && at[row] <= high),
+                                                     row + " at " + at[row] + " in frame " + i + ", from " + first[row] + " to " + last[row]))
+                }
+                verify(followed > 3, followed + " rows")
+                // Settled: no gap, overlap or half faded row.
+                let y = undefined
+                for (let i = 0; i < lv.count; ++i) {
+                    const item = lv.itemAtIndex(i)
+                    if (!item) { y = undefined; continue }
+                    if (y !== undefined) compare(item.y, y)
+                    compare(item.opacity, 1)
+                    y = item.y + item.height
+                }
+                verify(lv.contentY >= lv.originY - 1 && lv.contentY <= lv.originY + lv.contentHeight - lv.height + 1)
+                compare(sb.currentRow, App.sidebar.rowForView(App.viewKind, App.viewId))
+            } finally {
+                win.afterAnimating.disconnect(look)
+                App.viewMode = 0
+                App.selectView(3, 0)
+                TestSeed.clearDesktopLibrary(account, fallbackDark)
+                Style.reduceMotion = motion
+                root.height = 400
+            }
+        }
+        function test_quickChangesSettle() {
+            const lv = listView(), added = []
+            App.viewMode = 1
+            try {
+                added.push(TestSeed.addFeedWithUnread(1)); wait(50)
+                verify(lv.itemAtIndex(rowOf("feed", "Bulk")).opacity < 1)
+                added.push(TestSeed.addFeedAround(1, 1, 1)); wait(50)
+                TestSeed.removeFeed(added[1]); wait(50)
+                added.push(TestSeed.addFeedAround(1, 1, 1))
+                sb.selectRow(rowOf("feed", "Bulk")); wait(500)
+                let y = lv.itemAtIndex(0).y
+                for (let i = 0; i < lv.count; ++i) {
+                    const item = lv.itemAtIndex(i)
+                    compare(item.opacity, 1); compare(item.y, y)
+                    y += item.height
+                }
+                compare(sb.currentRow, rowOf("feed", "Bulk"))
+            } finally { added.forEach(id => TestSeed.removeFeed(id)); App.viewMode = 0 }
+        }
+        // Rows still fading in below the view when others leave must not stay invisible.
+        function test_rowsOutOfViewAppear() {
+            const lv = listView(), fallbackDark = Theme.dark
+            root.height = 300
+            App.viewMode = 1
+            const account = TestSeed.addDesktopLibrary()
+            try {
+                const feeds = []
+                for (let i = 0; i < App.sidebar.rowCount(); ++i) if (role(i, 1) === "feed" && role(i, 10) === account) feeds.push(role(i, 5))
+                lv.forceLayout()
+                feeds.slice(0, 4).forEach(id => { App.selectView(5, id); App.setRead(App.articles.articleIdAt(0), true); lv.forceLayout() })
+                App.selectView(3, 0)
+                wait(500)
+                let seen = 0
+                Array.from(lv.contentItem.children).forEach(c => { if (c instanceof SidebarRow && c.index >= 0) { ++seen; compare(c.opacity, 1, c.model.title) } })
+                verify(seen > 10, seen + " rows")
+            } finally {
+                App.viewMode = 0
+                TestSeed.clearDesktopLibrary(account, fallbackDark)
+                root.height = 400
+            }
+        }
         function test_scrollSurvivesRebuild() {
             root.height = 188; wait(50)                               // short enough for the seeded rows to scroll
             const lv = listView()
             verify(lv.contentHeight > lv.height + 60)
-            lv.contentY = 60; wait(50)
+            lv.contentY = lv.originY + 60; wait(50)
+            const row = lv.itemAt(10, lv.contentY), y = row.y - lv.contentY
             const id = TestSeed.addFeedWithUnread(1)                 // structural change: the model rebuilds (store-level, no sync run)
-            wait(50); fuzzyCompare(lv.contentY, 60, 1)
+            wait(50); fuzzyCompare(row.y - lv.contentY, y, 1)
             TestSeed.removeFeed(id)
-            wait(50); fuzzyCompare(lv.contentY, 60, 1)
+            wait(50); fuzzyCompare(row.y - lv.contentY, y, 1)
             compare(sb.currentRow, rowOf("smart", "All Articles"))
             root.height = 400
         }

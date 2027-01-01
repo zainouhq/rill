@@ -83,8 +83,15 @@ signals:
     void accountFilterChanged();
     void heldTitleChanged();
     void heldCountChanged();
+    // Rows are about to come, go or move, other than by folding or unfolding a folder. otherList:
+    // another mode or account is shown, rather than the same list with some rows changed.
+    void structureAboutToChange(bool otherList);
+    // Rows came, went or moved, and every view of the model knows.
+    void structureChanged();
 
 private:
+    void applyRows(const QList<Row>& rows);
+    void rebuildOther();                        // for another mode or account
     void setHeldTitle(const QString& title);
     void updateHeldCount();
     std::optional<SubscriptionMove> dropMove(int source, int target, const QString& placement) const;
@@ -102,6 +109,7 @@ private:
     Store& m_store;
     bool m_hasSubscriptions = false;
     bool m_includeHidden = false;
+    bool m_otherList = false;                   // during rebuildOther()
     DayInterval m_today;
     QList<Row> m_rows;
     QSet<qint64> m_collapsed, m_localAccounts;

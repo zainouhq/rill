@@ -18,7 +18,7 @@ Rectangle {
     signal tagManageRequested(var tagId, bool removing)
 
     // Keep the source identity across hover expansion and delegate recycling.
-    // A structural reset cancels the gesture rather than reusing a stale target.
+    // A structural change cancels the gesture rather than reusing a stale target.
     property int sourceKind: -1
     property var sourceId: 0
     property int targetRow: -1
@@ -41,7 +41,7 @@ Rectangle {
         targetRow = row
         reorderStarted()
         forceActiveFocus()
-        if (picking) list.positionViewAtIndex(row, ListView.Contain)
+        if (picking) show(row)
     }
     function cancelMove() {
         // Escape and model resets cancel the whole press, including a pending tap.
@@ -69,7 +69,7 @@ Rectangle {
         Qt.callLater(function() {
             pane.syncSelection()
             const moved = App.sidebar.rowForView(kind, id)
-            if (moved >= 0) list.positionViewAtIndex(moved, ListView.Contain)
+            if (moved >= 0) show(moved)
         })
     }
     function aim(row, where, pointer) {
@@ -108,7 +108,7 @@ Rectangle {
         row = App.sidebar.nextDropRow(sourceRow(), row, key === Qt.Key_Home ? 0 : key === Qt.Key_Up ? -1 : 1)
         if (row < 0) return
         aim(row, roleAt(row, Qt.UserRole + 1) === "account" ? "root" : key === Qt.Key_Down ? "after" : "before", false)
-        list.positionViewAtIndex(row, ListView.Contain)
+        show(row)
     }
     Shortcut { autoRepeat: false; sequence: "Escape"; enabled: pane.pendingDrag; onActivated: pane.cancelMove() }
     Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
@@ -145,9 +145,10 @@ Rectangle {
         syncSelection()
         const hidden = hiddenParentRow()
         if (hidden >= 0) App.selectView(4, roleAt(hidden, Qt.UserRole + 5))
-        if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+        if (list.currentIndex >= 0) show(list.currentIndex)
     }
 
+    function show(row) { glide.complete(); list.positionViewAtIndex(row, ListView.Contain) }
     function roleAt(row, role) { return App.sidebar.data(App.sidebar.index(row, 0), role) }
     function selectRow(row) {
         if (row < 0 || row >= list.count) return
@@ -167,22 +168,25 @@ Rectangle {
     function toggleFolder() { if (roleAt(list.currentIndex, Qt.UserRole + 1) === "folder") App.sidebar.toggleFolder(roleAt(list.currentIndex, Qt.UserRole + 5)) }
     // Assigning always (not only when it differs) makes ListView apply its pending row changes first.
     function syncSelection() { list.currentIndex = App.sidebar.rowForView(App.viewKind, App.viewId) }   // -1 when hidden in a collapsed folder
-    // A reset (every sync rebuilds the sidebar) would otherwise scroll it back to the top.
-    property real _savedY: -1                   // >= 0 while a restore is pending, so back-to-back resets keep the first position
-    function afterReset() {
-        syncSelection(); list.forceLayout()
-        if (_savedY < 0) return
-        list.contentY = Math.max(list.originY, Math.min(_savedY, list.originY + list.contentHeight - list.height)); _savedY = -1
+    property bool still: false                  // another mode or account replaces the list: nothing slides
+    // At once: deferred, one frame could show the list at another position or the wrong row selected.
+    function settle() {
+        glide.stop()
+        const y = list.contentY
+        syncSelection()
+        list.forceLayout()
+        const end = Math.max(list.originY, list.originY + list.contentHeight - list.height)
+        // Rows gone from a list scrolled to its end: move with the rows closing the gap, not ahead of them.
+        if (y > end && !still && !Style.reduceMotion) { glide.from = y; glide.to = end; glide.start() }
+        still = false
     }
+    NumberAnimation { id: glide; target: list; property: "contentY"; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
 
     Connections { target: App; function onViewChanged() { pane.syncSelection() } }
-    // Model change handlers are connected before ListView's own, so defer: syncing now would be shifted again by the view.
     Connections {
         target: App.sidebar
-        function onModelAboutToBeReset() { pane.cancelMove(); if (pane._savedY < 0) pane._savedY = list.contentY }
-        function onModelReset() { Qt.callLater(pane.afterReset) }
-        function onRowsRemoved() { Qt.callLater(pane.syncSelection) }     // folder collapse can remove the currently-selected feed's row
-        function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
+        function onStructureAboutToChange(otherList) { pane.cancelMove(); pane.still = otherList }
+        function onStructureChanged() { pane.settle() }
     }
 
     FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
@@ -271,6 +275,7 @@ Rectangle {
             bottom: pane.picking ? hint.top : settings.top
         }
         acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
+        onMovementStarted: glide.stop()
         onContentYChanged: {
             if (drag.active && pane.reordering)
                 pane.pointAt(drag.centroid.position.x, drag.centroid.position.y - list.y)
@@ -285,25 +290,26 @@ Rectangle {
         highlight: Rectangle { color: "transparent" }
         // A zero-duration ListView transition can leave a removed feed covering the next folder.
         // Skip new transitions in reduced motion and let any in flight finish normally.
-        add: Transition {
-            enabled: !Style.reduceMotion
-            NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
-        }
         remove: Transition {
-            enabled: !Style.reduceMotion
+            enabled: !Style.reduceMotion && !pane.still
             NumberAnimation { properties: "opacity"; to: 0; duration: Style.fade }
         }
         displaced: Transition {
-            enabled: !Style.reduceMotion
+            enabled: !Style.reduceMotion && !pane.still
             NumberAnimation { properties: "y"; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
         }
         delegate: SidebarRow {
             width: ListView.view.width
+            enabled: index >= 0                  // a removed row still fading out must not take the click of the row under it
             selected: ListView.isCurrentItem
             paneFocused: pane.paneFocused && pane.activeFocus
             moving: pane.reordering && pane.sourceKind === model.viewKind && pane.sourceId === model.itemId
             invalidTarget: pane.picking && !pane.validDrop && pane.placement !== "" && index === pane.targetRow
             dropPosition: pane.validDrop && index === pane.targetRow ? pane.placement : ""
+            // Not an add transition: the view stops one when more rows change, and a row out of view would stay invisible.
+            NumberAnimation on opacity { id: appear; running: false; from: 0; to: 1; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
+            ListView.onAdd: if (!Style.reduceMotion && !pane.still) appear.start()
+            ListView.onRemove: appear.stop()
             onActivated: if (!drag.cancelled) pane.selectRow(index)
             onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) { pane.openMenu(index, false) }
@@ -331,7 +337,7 @@ Rectangle {
             feedMenu.announced = App.announces(feedMenu.scope)
         }
         if (!fromKeyboard) { feedMenu.popup(); return true }
-        list.positionViewAtIndex(row, ListView.Contain)
+        show(row)
         const item = list.itemAtIndex(row)
         const at = item ? item.mapToItem(pane, 24, item.height) : Qt.point(24, 0)
         feedMenu.popup(pane, at.x, at.y)
