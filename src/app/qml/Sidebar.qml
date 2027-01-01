@@ -194,7 +194,10 @@ Rectangle {
         list.spacing = 1; list.spacing = 0
         list.forceLayout()
         const moved = anchorRow?.index >= 0 ? anchorRow.y - anchorY : 0, y = was + moved, aim = aimed + moved
-        rows().forEach(row => row.settle(Style.reduceMotion || still ? row.y : places.has(row) ? places.get(row) + moved : undefined))
+        // Changes can come faster than rows slide, as when J reads feeds down. Starting slowly each time, the rows
+        // would fall behind, so only the first slide of a run starts so.
+        const all = rows(), curve = glide.running || all.some(row => row.sliding) ? Style.easeOutQuint : Style.easeInOutCubic
+        all.forEach(row => row.settle(Style.reduceMotion || still ? row.y : places.has(row) ? places.get(row) + moved : undefined, curve))
         places.clear()
         anchorRow = null
         syncSelection()
@@ -202,7 +205,7 @@ Rectangle {
         const end = list.originY + list.contentHeight - list.height
         const to = Math.max(list.originY, Math.min(aim, end))
         // Rows gone from a list scrolled to its end: move with the rows closing the gap, not ahead of them.
-        if (to !== aim) slide(y, to, still ? 0 : Style.folder, Style.easeInOutCubic)
+        if (to !== aim) slide(y, to, still ? 0 : Style.folder, curve)
         else if (moved && glide.running) slide(y, aim, Style.selectionMove, Style.easeOutQuint)
         else if (moved) list.contentY = y
         still = false
@@ -234,7 +237,7 @@ Rectangle {
         if (to === aim) { following = glide.running; return }
         // Too far to slide past every row: the view would guess on the way.
         if (Style.reduceMotion || !(Math.abs(to - y) <= 3 * list.height)) { glide.stop(); show(currentRow); return }
-        // A held key turns the slide to the next row before it ends. Starting slowly each time, it would fall behind.
+        // A held key turns the slide to the next row before it ends.
         slide(y, to, Style.selectionMove, glide.running && following ? Style.easeOutQuint : Style.easeInOutCubic)
         following = true
     }
@@ -360,6 +363,7 @@ Rectangle {
         }
         model: App.sidebar
         clip: true
+        cacheBuffer: 1500                            // rows that an unfolding folder pushes out of view slide there
         currentIndex: -1
         // A zero-duration ListView transition can leave a removed feed covering the next folder.
         // Skip new transitions in reduced motion and let any in flight finish normally.
@@ -382,14 +386,19 @@ Rectangle {
             // one leaves rows invisible or in the wrong place. So y is right at once, the row is only drawn off it.
             property real lag: 0
             transform: Translate { y: lag }
-            NumberAnimation on lag { id: catchUp; running: false; to: 0; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
+            property bool added: false
+            readonly property bool sliding: catchUp.running
+            NumberAnimation on lag { id: catchUp; running: false; to: 0; duration: Style.folder; easing.type: Easing.BezierSpline }
             NumberAnimation on opacity { id: appear; running: false; from: 0; to: 1; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
+            ListView.onAdd: added = true
             ListView.onRemove: appear.stop()
-            function settle(from) {                  // where it was drawn, undefined: nowhere
+            function settle(from, curve) {           // where it was drawn, undefined: nowhere, out of view or new
                 catchUp.stop()
+                catchUp.easing.bezierCurve = curve
                 lag = (from ?? y) - y
                 if (lag) catchUp.start()
-                if (from === undefined) appear.start()
+                if (from === undefined && added) appear.start()
+                added = false
             }
             onActivated: if (!drag.cancelled) pane.selectRow(index)
             onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)

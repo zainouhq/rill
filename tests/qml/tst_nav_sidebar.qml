@@ -1244,8 +1244,10 @@ Item {
                 return at
             }
             const blinked = new Set()
+            let still = false, left = 0
             const look = () => {
                 frames.push(places())
+                if (still) left += Array.from(lv.contentItem.children).filter(c => c instanceof SidebarRow && c.index < 0 && c.visible && c.opacity > 0).length
                 sb.rows().forEach(c => { if (c.opacity < 1) blinked.add(c.model.kind + " " + c.model.title) })
             }
             const read = id => { App.selectView(5, id); App.setRead(App.articles.articleIdAt(0), true) }
@@ -1271,7 +1273,7 @@ Item {
                 }
                 wait(50)
                 const before = App.sidebar.rowCount(), first = places()
-                const still = data.reduced || data.mode !== undefined
+                still = !!data.reduced || data.mode !== undefined
                 const moved = data.order ? "feed " + role(App.sidebar.rowForView(5, feeds[data.from ?? 8]), 2) : ""
                 win.afterAnimating.connect(look)
                 if (data.sync) TestSeed.addFeedWithUnread(1)
@@ -1285,6 +1287,7 @@ Item {
                 win.update()
                 wait(400)
                 win.afterAnimating.disconnect(look)
+                if (data.mode !== undefined) compare(left, 0, "rows that left are still drawn")
                 if (data.removed || data.start !== undefined) compare(App.viewKind, 3)
                 verify(frames.length > (still || data.leave === undefined || data.removed ? 0 : 1), frames.length + " frames")
                 const last = places()
@@ -1348,16 +1351,12 @@ Item {
                 root.height = 400
             }
         }
-        // 60 feeds n0-0 to n9-5 in folders F0 to F9: the view has only some of their rows and guesses the others.
-        function longLibrary() {
-            let opml = '<opml version="2.0"><body>'
-            for (let f = 0; f < 10; ++f) {
-                opml += `<outline text="F${f}">`
-                for (let i = 0; i < 6; ++i) opml += `<outline type="rss" text="n${f}-${i}" xmlUrl="http://127.0.0.1:9/${f}/${i}"/>`
-                opml += "</outline>"
-            }
-            App.importOpml(TestSeed.writeTempFile("long.opml", opml + "</body></opml>"))
-            tryVerify(() => !App.syncing && rowOf("feed", "n9-5") > 0, 20000)
+        // Feeds n0-0 to n9-5 in folders F0 to F9: the view has only some of their rows and guesses the others.
+        function longLibrary(sizes = Array(10).fill(6)) {
+            const feed = (f, i) => `<outline type="rss" text="n${f}-${i}" xmlUrl="http://127.0.0.1:9/${f}/${i}"/>`
+            const folders = sizes.map((n, f) => `<outline text="F${f}">${Array.from({length: n}, (_, i) => feed(f, i)).join("")}</outline>`)
+            App.importOpml(TestSeed.writeTempFile("long.opml", `<opml version="2.0"><body>${folders.join("")}</body></opml>`))
+            tryVerify(() => !App.syncing && rowOf("feed", `n${sizes.length - 1}-0`) > 0, 20000)
             wait(300)
         }
         function inView(list, row) {
@@ -1366,7 +1365,7 @@ Item {
         }
         function test_openedFeedComesIntoView_data() {
             return [{tag: "near, down", from: "n0-0", to: "n2-3", slides: true}, {tag: "near, up", from: "n9-5", to: "n7-3", slides: true},
-                    {tag: "far, down", from: "n0-0", to: "n9-5"}, {tag: "far, up", from: "n9-5", to: "n0-3"},
+                    {tag: "far, down", from: "n0-0", to: "n9-5", atOnce: true}, {tag: "far, up", from: "n9-5", to: "n0-3", atOnce: true},
                     {tag: "near, reduced motion", from: "n0-0", to: "n2-3", reduced: true}, {tag: "far, reduced motion", from: "n9-5", to: "n0-3", reduced: true},
                     {tag: "N after scrolling away", from: "n0-1", to: "n0-2", away: true}, {tag: "All, by its row", from: "n9-5", all: true}]
         }
@@ -1392,6 +1391,7 @@ Item {
                 else if (data.all) sb.selectRow(0)
                 else App.selectView(5, role(rowOf("feed", data.to), 5))
                 if (data.slides) compare(list.contentY, y)
+                if (data.atOnce) verify(inView(list, sb.currentRow))
                 win.update()
                 wait(400)
                 win.afterAnimating.disconnect(look)
@@ -1557,6 +1557,74 @@ Item {
                 App.accountFilter = 0; App.viewMode = 0
                 TestSeed.clearDesktopLibrary(account, fallbackDark)
             }
+        }
+        // The list slides to its new end when rows above those it has unfold.
+        function test_guessDuringASlide() {
+            const list = listView(), win = list.Window.window, seen = []
+            longLibrary()
+            const folder = role(rowOf("folder", "F8"), 5), leaves = role(rowOf("feed", "n9-5"), 5)
+            root.height = 330
+            App.sidebar.toggleFolder(folder); wait(300)
+            list.positionViewAtBeginning(); list.positionViewAtEnd()
+            verify(!list.itemAtIndex(rowOf("folder", "F9") - 1))
+            const row = list.itemAtIndex(rowOf("feed", "n9-2")), look = () => seen.push(row.mapToItem(list, 0, 0).y)
+            look()
+            TestSeed.removeFeed(leaves); look()
+            App.sidebar.toggleFolder(folder); look()
+            win.afterAnimating.connect(look)
+            wait(400)
+            win.afterAnimating.disconnect(look)
+            verify(seen.length > 5)
+            fuzzyCompare(seen[2], seen[0], 1)
+            fuzzyCompare(seen[seen.length - 1], seen[0] + 30, 1)
+            seen.forEach((y, i) => verify(!i || y >= seen[i - 1] - 1, "went back: " + seen))
+        }
+        // J reads feeds down faster than rows slide. They must keep up, as the list does.
+        function test_rowsKeepUpWithQuickChanges() {
+            const list = listView()
+            longLibrary([25])
+            let worst = 0
+            for (let i = 0; i < 15; ++i) {
+                TestSeed.removeFeed(role(rowOf("folder", "F0") + 1, 5)); wait(33)
+                worst = Math.max(worst, list.itemAtIndex(rowOf("folder", "F0") + 1).lag)
+            }
+            verify(worst < 60, "a row was drawn " + worst + " below its place")
+            tryVerify(() => sb.rows().every(row => row.lag === 0))
+        }
+        function test_unfoldingSlidesTheRowsBelowOut() {
+            const list = listView()
+            longLibrary([18, 8])
+            App.sidebar.toggleFolder(role(rowOf("folder", "F0"), 5)); wait(300)
+            list.positionViewAtIndex(rowOf("folder", "F0"), ListView.Beginning); wait(300)
+            const rows = [0, 1, 2, 3].map(i => list.itemAtIndex(rowOf("feed", "n1-" + i))), y = rows.map(row => row.mapToItem(list, 0, 0).y)
+            App.sidebar.toggleFolder(role(rowOf("folder", "F0"), 5))
+            rows.forEach((row, i) => { verify(row.visible && row.opacity === 1); fuzzyCompare(row.mapToItem(list, 0, 0).y, y[i], 1) })
+            wait(300)
+            verify(rows[0].mapToItem(list, 0, 0).y > list.height)
+        }
+        function test_foldingAnEmptyFolderMovesNothing() {
+            const list = listView(), folder = App.saveFolder(0, "Empty", 0)
+            try {
+                wait(300)
+                for (let i = 0; i < 2; ++i) {
+                    App.sidebar.toggleFolder(folder)
+                    sb.rows().forEach(row => { compare(row.opacity, 1); compare(row.lag, 0) })
+                }
+            } finally { TestSeed.removeFolder(folder) }
+        }
+        function test_articleOfAFarFoldedFeedShowsItsRow() {
+            const list = listView()
+            longLibrary()
+            const id = TestSeed.addFeedWithUnread(1)
+            TestSeed.putInFolder(id, "Zed"); wait(300)
+            App.sidebar.toggleFolder(role(rowOf("folder", "Zed"), 5)); wait(300)
+            App.selectView(5, id)
+            const article = App.articles.articleIdAt(0)
+            App.selectView(3, 0); list.positionViewAtBeginning(); wait(300)
+            verify(TestSeed.openArticle(article)); wait(500)
+            compare(App.viewId, id)
+            verify(sb.currentRow > 0 && inView(list, sb.currentRow))
+            TestSeed.removeFeed(id)
         }
         function test_wheelEndsTheSlideToAFeed() {
             const list = listView()

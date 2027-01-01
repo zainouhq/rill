@@ -480,6 +480,7 @@ void SidebarModel::onFeedStateChanged(qint64 feedId) {
 void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
     const auto folderId = folderIdValue.toLongLong();
     int folderRow = -1;
+    bool changed = false;
     for (int i = 0; i < m_rows.size(); ++i)
         if (m_rows[i].kind == "folder" && m_rows[i].itemId == folderId) { folderRow = i; break; }
     if (folderRow < 0) return;
@@ -487,7 +488,8 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
     if (folder.expanded) {
         int last = folderRow;
         while (last + 1 < m_rows.size() && m_rows[last + 1].depth > folder.depth) ++last;
-        if (last > folderRow) {
+        changed = last > folderRow;
+        if (changed) {
             emit structureAboutToChange(false, true);
             beginRemoveRows({}, folderRow + 1, last);
             m_rows.remove(folderRow + 1, last - folderRow);
@@ -504,7 +506,7 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
         return;
     }
     emit dataChanged(index(folderRow), index(folderRow), {ExpandedRole});
-    emit structureChanged();
+    if (changed) emit structureChanged();
 }
 
 void SidebarModel::setToday(DayInterval day) {
