@@ -1792,13 +1792,16 @@ Item {
                 win.afterAnimating.disconnect(sample)
             }
         }
-        // A pane that happens to be as wide as the new column's web view: only the document's limit changes, not
-        // the width. A long article keeps the page busy, so several probes are under way at once.
-        // On a Mac a page just opened drops the wheel for a moment, over its text as well.
-        function untilThePageScrolls() {
-            tryVerify(() => { mouseWheel(view, view.width / 2, view.height - 20, 0, -120); wait(50); return appJs("scrollY") > 0 })
+        // Chromium keeps the target of a scroll until the wheel has rested for half a second. A scroll that begins
+        // before a page just opened can move, over its text as well, moves nothing until then.
+        function restWheel() { wait(600) }
+        function scrolledTo() {
             let last = -1
             tryVerify(() => { const at = appJs("scrollY"), same = at === last; last = at; wait(80); return same })
+            return last
+        }
+        function untilThePageScrolls() {
+            tryVerify(() => { mouseWheel(view, view.width / 2, view.height - 20, 0, -120); restWheel(); return appJs("scrollY") > 0 }, 10000)
             appJs("scrollTo(0, 0); 1")
             tryVerify(() => appJs("scrollY") === 0)
         }
@@ -1828,12 +1831,11 @@ Item {
                 appJs("scrollTo(0, 0); document.querySelector('pre').scrollLeft = 0; 1")
                 tryVerify(() => appJs("scrollY") === 0)
                 const [x, y] = places[place]
+                restWheel()
                 mouseWheel(view, x, y, 0, -240)
                 tryVerify(() => appJs("scrollY") > 0, 2000, place)
-                let last = -1
-                tryVerify(() => { const at = appJs("scrollY"), still = at === last; last = at; wait(80); return still })
-                moved[place] = last
-                compare(last, moved.title, place + " scrolls as far")
+                moved[place] = scrolledTo()
+                compare(moved[place], moved.title, place + " scrolls as far")
                 mouseWheel(view, x, y, 0, 240)
                 tryVerify(() => appJs("scrollY") === 0, 2000, place + " and back")
             }
@@ -1857,18 +1859,17 @@ Item {
             untilThePageScrolls()
             const y = view.height * 0.7
             const scroll = (x, dy, phase) => { TestSeed.trackpad(view, x, y, 0, dy, phase); wait(16) }
-            const still = () => { let last = -1; tryVerify(() => { const at = appJs("scrollY"), same = at === last; last = at; wait(80); return same }); return last }
             scroll(data.from, 0, Qt.ScrollBegin)
             for (let i = 0; i < 5; ++i) scroll(data.from, -20, Qt.ScrollUpdate)
-            const half = still()
+            const half = scrolledTo()
             verify(half > 0)
             for (let i = 0; i < 5; ++i) scroll(data.to, -20, Qt.ScrollUpdate)
             scroll(data.to, 0, Qt.ScrollEnd)
-            const whole = still()
+            const whole = scrolledTo()
             verify(whole > half)
             for (let i = 0; i < 3; ++i) scroll(data.to, -20, Qt.ScrollMomentum)
             scroll(data.to, 0, Qt.ScrollEnd)
-            verify(still() > whole)
+            verify(scrolledTo() > whole)
         }
         function test_swipeOverTheTitleGoesBack() {
             view.paneFocused = true                                 // as it is in one column, or the article is put away
@@ -1893,6 +1894,8 @@ Item {
                 compare(popSpy.count, 0)
             } finally { view.stackMode = false; view.paneFocused = false }
         }
+        // A pane that happens to be as wide as the new column's web view: only the document's limit changes, not
+        // the width. A long article keeps the page busy, so several probes are under way at once.
         function test_macColumnInPaneOfItsWidthKeepsPosition() {
             Style.reduceMotion = true
             root.macReader = true
