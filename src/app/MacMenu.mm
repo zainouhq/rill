@@ -182,8 +182,10 @@ static void addMenus(QQuickWindow* window, QObject* commands) {
                 if (NSWindow* const native = nativeWindow(window)) [NSApp changeWindowsItem:native title:@"Rill" filename:NO];
             };
             list();
-            // Later, as Qt also gives AppKit the empty title when the window's flags change with it.
+            // Qt also gives AppKit the empty title when the window's flags change: with the title, so this waits for
+            // both, and for full screen.
             QObject::connect(window, &QWindow::windowTitleChanged, window, list, Qt::QueuedConnection);
+            QObject::connect(window, &QWindow::windowStateChanged, window, list, Qt::QueuedConnection);
         }
         if ([title isEqualToString:@"Help"]) NSApp.helpMenu = menu;
     }

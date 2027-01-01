@@ -956,8 +956,8 @@ ApplicationWindow {
         }
     }
     function edit(command) { if (typing) activeFocusItem[command](); else articleView.edit(command) }
-    // In an article, which has nothing to type in, Undo is for Mark All as Read, and so it is beside a web page's fields.
-    function canTakeBack(command) { return (typing || browserOpen) && canEdit(command) }
+    // An article has nothing to type in, which Qt does not tell. Undo is for Mark All as Read there, and beside a web page's fields.
+    function canType(command) { return (typing || browserOpen) && canEdit(command) }
     function undo() {
         if (typing) edit("undo")
         else if (browserOpen) articleView.whenTyping(inPage => { if (inPage) articleView.edit("undo"); else App.undoMarkRead() })
@@ -980,12 +980,12 @@ ApplicationWindow {
                 { text: () => settingsPage.open ? "Close Settings" : "Close Window", keys: "Ctrl+W", menuOnly: true, system: "performClose:",
                   when: () => !dialogs.dialogOpen && !win.menuOpen, run: () => win.closeFront() } ] },
             { title: "Edit", items: [
-                { text: "Undo", keys: "Ctrl+Z", system: "undo:", when: () => win.canTakeBack("undo") || (win.keysEnabled && win.undoable > 0), run: () => win.undo() },
-                { text: "Redo", keys: "Ctrl+Shift+Z", system: "redo:", when: () => win.canTakeBack("redo"), run: () => win.edit("redo") },
+                { text: "Undo", keys: "Ctrl+Z", system: "undo:", when: () => win.canType("undo") || (win.keysEnabled && win.undoable > 0), run: () => win.undo() },
+                { text: "Redo", keys: "Ctrl+Shift+Z", system: "redo:", when: () => win.canType("redo"), run: () => win.edit("redo") },
                 {},
-                { text: "Cut", keys: "Ctrl+X", system: "cut:", when: () => win.canEdit("cut"), run: () => win.edit("cut") },
+                { text: "Cut", keys: "Ctrl+X", system: "cut:", when: () => win.canType("cut"), run: () => win.edit("cut") },
                 { text: "Copy", keys: "Ctrl+C", system: "copy:", when: () => win.canEdit("copy"), run: () => win.edit("copy") },
-                { text: "Paste", keys: "Ctrl+V", system: "paste:", when: () => win.canEdit("paste"), run: () => win.edit("paste") },
+                { text: "Paste", keys: "Ctrl+V", system: "paste:", when: () => win.canType("paste"), run: () => win.edit("paste") },
                 { text: "Select All", keys: "Ctrl+A", system: "selectAll:", when: () => win.canEdit("selectAll"), run: () => win.edit("selectAll") },
                 {},
                 { text: "Find", keys: "Ctrl+F", when: () => findKey.enabled || (settingsPage.open && settingsPage.enabled),

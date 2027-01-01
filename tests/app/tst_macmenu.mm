@@ -197,6 +197,15 @@ private slots:
         QCOMPARE(ran(), QStringList("0:4"));
     }
 
+    // The S key of a Russian keyboard types a letter of its own. The menus leave it alone, or the window would miss it.
+    void anotherAlphabetReachesTheWindow() {
+        const bool taken = press([NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+                                              windowNumber:reinterpret_cast<NSView*>(m_window->winId()).window.windowNumber context:nil
+                                                characters:@"ы" charactersIgnoringModifiers:@"ы" isARepeat:NO keyCode:1]);
+        QVERIFY(!taken);
+        QVERIFY(ran().isEmpty());
+    }
+
     // The menus can outlive the window.
     void theWindowIsGone() {
         m_root.reset();
