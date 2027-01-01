@@ -51,8 +51,10 @@ public:
     ExtractResult result;
     int calls = 0;
     int delayMs = 0;
-    void extract(const QUrl&, std::function<void(ExtractResult)> done) override {
+    QUrl asked;
+    void extract(const QUrl& url, std::function<void(ExtractResult)> done) override {
         ++calls;
+        asked = url;
         QTimer::singleShot(delayMs, [done, r = result] { done(r); });
     }
 };
@@ -5609,6 +5611,41 @@ private slots:
         for (const auto* page : {"https://example.test/page#/one", "https://example.test/page#/two"}) QVERIFY(e.c.addReadLater(page));
         QTRY_COMPARE(toast.count(), 4);
         QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 3);
+    }
+    // The page is asked for with the login in its address. The library keeps the address without it.
+    void everySavePathLeavesTheLoginOut() {
+        FakeEnv e;
+        ScriptService service(e.c, e.store, e.engine, nullptr);
+        QSignalSpy toast(&e.c, &AppController::toast);
+        QVERIFY(e.c.addReadLater("https://me:SECRET@example.test/app"));
+        QCOMPARE(e.extractor.asked, QUrl("https://me:SECRET@example.test/app"));
+        QTRY_COMPARE(toast.count(), 1);
+        QCOMPARE(script(service, {{"command", "save"}, {"url", "https://me:SECRET@example.test/cli"}}).exit, 0);
+        QCOMPARE(e.extractor.asked, QUrl("https://me:SECRET@example.test/cli"));
+        e.c.handleInstanceMessage("add https://me:SECRET@example.test/launch");
+        QTRY_COMPARE(toast.count(), 2);
+        // An article whose relative link inherited the login of its feed's address.
+        const auto feed = e.addFeedWithArticles("https://me:SECRET@example.test/feed", 1);
+        QVERIFY(e.c.addReadLater(e.c.articleDetails(e.store.articles({ViewKind::Feed, feed}).first().id).value("url").toString()));
+        QTRY_COMPARE(toast.count(), 3);
+        QStringList links;
+        for (const auto& a : e.store.articles({ViewKind::ReadLater})) {
+            links << a.url;
+            QVERIFY2(!(a.guid + a.url + a.title + e.store.article(a.id)->contentHtml).contains("SECRET"), qPrintable(a.url));
+        }
+        links.sort();
+        QCOMPARE(links, QStringList({"https://example.test/app", "https://example.test/cli", "https://example.test/feed/0", "https://example.test/launch"}));
+        for (const auto& t : toast) QVERIFY(!t[0].toString().contains("SECRET"));
+        // One that an earlier version stored with its login is found without it, and its page asked for with it.
+        QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(q.exec("UPDATE articles SET guid = 'https://me:SECRET@example.test/app' WHERE url = 'https://example.test/app'"));
+        QVERIFY(q.exec("UPDATE articles SET url = guid WHERE guid = 'https://me:SECRET@example.test/app'"));
+        QVERIFY(e.c.addReadLater("https://example.test/app"));
+        QCOMPARE(e.extractor.asked, QUrl("https://me:SECRET@example.test/app"));
+        QVERIFY(e.c.addReadLater("https://new:pw@example.test/app"));
+        QCOMPARE(e.extractor.asked, QUrl("https://new:pw@example.test/app"));
+        QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 4);
+        QTRY_COMPARE(toast.count(), 5);
     }
     // A link saved with its section by an earlier version keeps it: it may be tagged, or synced by that link.
     void savingLeavesEarlierLinksAlone() {

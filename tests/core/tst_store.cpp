@@ -3786,14 +3786,66 @@ private slots:
         for (const auto& a : s.articles({ViewKind::Feed, f.readLaterFeed})) links << a.url;
         QVERIFY2(links.contains("https://feed.example/foo?page=5") && links.filter("secret").isEmpty(), qPrintable(links.join(' ')));
         QCOMPARE(done->saved, 1);
-        // The rule finds what a person saved with a login.
-        const auto second = s.saveReadLater(f.readLaterFeed, "https://me:pw@x/two", 34, "https://me:pw@x/two#part");
+        // The rule finds what a person saved with a login, when an earlier version still stored that.
+        const auto second = s.saveReadLater(f.readLaterFeed, "https://x/two", 34);
+        QSqlQuery login(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+        QVERIFY(login.exec("UPDATE articles SET guid = 'https://me:pw@x/two', url = 'https://me:pw@x/two' WHERE url = 'https://x/two'"));
         auto two = item("6", "Rust 6", 6);
         two.url = "https://me:pw@x/two#part";
         const auto count = s.articles({ViewKind::Feed, f.readLaterFeed}).size();
         QVERIFY(second && s.upsertArticles(f.feedA, {two}, 40).ok);
         QCOMPARE(s.runArrivalRules(f.acc)->saved, 0);
         QCOMPARE(s.articles({ViewKind::Feed, f.readLaterFeed}).size(), count);
+    }
+    // A page saved by hand is stored without the login in its address, which would sync. Saved again in any
+    // spelling, it is the same article, also one that an earlier version stored with its login.
+    void savesLinksWithoutTheirLogin() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const auto f = makeFixture(&s);
+        const auto save = [&](const QString& given, qint64 when) {
+            return s.saveReadLater(f.readLaterFeed, readLaterUrl(given).toString(), when, normalizeWebUrl(given).toString());
+        };
+        const auto all = [&] { return s.articles({ViewKind::Feed, f.readLaterFeed}).size(); };
+        for (const QString& login : {"me:SECRET@", "me:SEC%2FRET%40%23@", "SECRET@", ":SECRET@"}) {
+            const QString host = QString("https://%1x/").arg(login), page = QString::number(all());
+            const auto id = save(host + page + "%7Cb?q=a@b#part", 10);
+            QVERIFY(id);
+            const auto a = *s.article(id);
+            QCOMPARE(a.url, "https://x/" + page + "%7Cb?q=a@b");
+            QCOMPARE(a.guid, a.url);
+            QCOMPARE(a.title, a.url);
+            QVERIFY2(!a.contentHtml.contains("SEC"), qPrintable(a.contentHtml));
+            const auto count = all();
+            QCOMPARE(save(host + page + "%7Cb?q=a@b", 11), id);
+            QCOMPARE(save("https://x/" + page + "%7Cb?q=a@b#other", 12), id);
+            QCOMPARE(save("https://other:pw@x/" + page + "%7Cb?q=a@b", 13), id);
+            QCOMPARE(all(), count);
+        }
+        // Stored by an earlier version: it keeps its link, by which it may be synced, and all that hangs on it.
+        const auto earlier = save("https://x/earlier", 20), section = save("https://x/section", 20);
+        const auto restore = [&](qint64 id, const QString& url) {
+            QSqlQuery q(QSqlDatabase::database(QSqlDatabase::connectionNames().filter("rill_").first()));
+            q.prepare("UPDATE articles SET guid = ?, url = ? WHERE id = ?");
+            for (const QVariant& v : {QVariant(url), QVariant(url), QVariant(id)}) q.addBindValue(v);
+            return q.exec();
+        };
+        const QString stored = "https://me:SECRET@x/earlier", part = "https://me:SECRET@x/section#part";
+        QVERIFY(restore(earlier, stored) && restore(section, part));
+        s.setReadLaterContent(earlier, "Title", {}, "<p>Text</p>");
+        const auto count = all();
+        for (const QString& given : {"https://x/earlier", "https://x/earlier#part", "https://me:SECRET@x/earlier", "https://you:pw@x/earlier#part"}) {
+            s.setRead(earlier, true);
+            QCOMPARE(save(given, 30), earlier);
+            const auto a = *s.article(earlier);
+            QCOMPARE(a.url, stored);
+            QCOMPARE(a.title, "Title");
+            QVERIFY(!a.isRead && a.readerHtml.contains("Text"));
+        }
+        for (const QString& given : {part, QString("https://x/section#part")}) QCOMPARE(save(given, 31), section);
+        QCOMPARE(all(), count);
+        // Another page, and an address with an @ elsewhere, are not that one.
+        for (const QString& given : {"https://x/earlier/2", "https://x/@earlier", "http://x/earlier", "https://y/earlier"}) QVERIFY(save(given, 40) != earlier);
+        QCOMPARE(all(), count + 4);
     }
     // Nor does an address that stands for a title bring its login along. The page gives the link a title.
     void aRuleSavesNoAddressAsTitle() {

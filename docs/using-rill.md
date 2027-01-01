@@ -224,7 +224,8 @@ On other Linux desktops and on Windows `B` does the same as `V`.
 
 Press `L` on an article to save it, or `Ctrl+L` to save a page by its address. Rill fetches the page's
 text and keeps it in the library on this computer, under Read Later in the sidebar. If it cannot get the text, it saves
-the link and says so; save it again to retry. You can also save from
+the link and says so; save it again to retry. A user name and password in the address are used to fetch the page
+and are not saved, so they don't sync either. Give them again when you save the page again. You can also save from
 the [command line](settings-and-data.md#options) and, on Linux, from [the browser](browser.md). Read Later
 is never sent to FreshRSS or Miniflux. It stays on this computer unless you
 [sync it with your other computers](read-later-sync.md) through a WebDAV folder.

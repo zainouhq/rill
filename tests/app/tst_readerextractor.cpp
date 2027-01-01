@@ -290,6 +290,22 @@ private slots:
         QVERIFY2(result->ok, qPrintable(result->error));
         QVERIFY2(result->contentHtml.contains("https://example.com/blog/next/page"), qPrintable(result->contentHtml));
     }
+    // A login in the address opens the page, and its links do not repeat it.
+    void fetchesWithALoginThatTheTextDoesNotKeep() {
+        FakeHttpServer srv;
+        srv.route("/blog/post", [](const FakeHttpServer::Request& request) {
+            if (request.headers.value("authorization") != "Basic " + QByteArray("me:SECRET").toBase64())
+                return FakeHttpServer::Response{401, "no", {{"WWW-Authenticate", "Basic realm=\"private\""}}};
+            return FakeHttpServer::Response{200, "<html><body><article>" + prose() + "<p><a href=\"next/page\">next</a> <img src=\"/a.png\"></p></article></body></html>",
+                                            {{"Content-Type", "text/html"}}};
+        });
+        ReaderExtractor ex(&nam);
+        const auto result = run(ex, QUrl(QString(srv.baseUrl()).replace("http://", "http://me:SECRET@") + "/blog/post"));
+        QVERIFY(result);
+        QVERIFY2(result->ok, qPrintable(result->error));
+        QVERIFY2(!result->contentHtml.contains("SECRET"), qPrintable(result->contentHtml));
+        for (const char* link : {"/blog/next/page", "/a.png"}) QVERIFY2(result->contentHtml.contains(srv.baseUrl() + link), qPrintable(result->contentHtml));
+    }
     void stripsScriptsBeforeParsing() {
         FakeHttpServer srv;
         // Same prose as articlePage(), with a trailing script that would rewrite the body if it

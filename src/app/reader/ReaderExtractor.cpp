@@ -273,7 +273,7 @@ void ReaderExtractor::fetch(const JobPtr& job) {
         if (const QString why = unsuitable(reply); !why.isEmpty()) return finish(job, failure(why));
         job->html = HtmlText::decode(reply->readAll(), contentType(reply).second);
         if (youtubeVideo(job->url)) return finish(job, videoResult(job->html));
-        job->baseUrl = reply->url();
+        job->baseUrl = reply->url().adjusted(QUrl::RemoveUserInfo);     // or every relative link in the text repeats the login
         job->deadline->start(m_deadlineMs);
         parse(job);
     });
