@@ -10,6 +10,7 @@ Rectangle {
     property bool covering: false            // open and focused, so what is under it can go without taking the focus along
     property int count: 0
     property bool inTitleBar: false
+    property bool typing: false              // asked while the search field had the keys, where A is a letter
     readonly property color surface: inTitleBar ? Theme.background : color
     readonly property string action: "Mark " + count + " as read"
     signal answered(bool yes)
@@ -24,8 +25,9 @@ Rectangle {
     Accessible.description: "Enter confirms, Escape cancels"
     Accessible.focusable: true
 
-    function ask(n) {
+    function ask(n, whileTyping = false) {
         count = n
+        typing = whileTyping
         open = true
         settling.restart()
         forceActiveFocus()
@@ -46,9 +48,11 @@ Rectangle {
     function screen(event) {
         // Only the key that asked can still be held, whatever letter it types in this keyboard layout.
         if (event.isAutoRepeat) { event.accepted = true; return }
-        if ([Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_CapsLock].includes(event.key)) return
+        if ([Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr, Qt.Key_Meta, Qt.Key_CapsLock, Qt.Key_NumLock, Qt.Key_ScrollLock,
+             Qt.Key_VolumeDown, Qt.Key_VolumeMute, Qt.Key_VolumeUp].includes(event.key)) return
         const modifiers = event.modifiers & ~Qt.KeypadModifier
-        const own = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_A, Qt.Key_Left, Qt.Key_Right]
+        const own = [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape, Qt.Key_Left, Qt.Key_Right]
+        if (!typing) own.push(Qt.Key_A)
         if ([Qt.Key_Tab, Qt.Key_Backtab].includes(event.key) ? !(modifiers & ~Qt.ShiftModifier) : !modifiers && own.includes(event.key))
             event.accepted = true
         else if (!event.accepted) answered(false)
@@ -84,6 +88,7 @@ Rectangle {
     Choice {
         id: cancel
         objectName: "cancelMarkAll"
+        z: 1                                 // over the area below that takes early clicks
         readonly property bool small: question.cancelSize + question.confirmSize > question.room
         x: question.edge
         width: small ? 32 : Math.max(question.cancelSize, Math.min(question.room * 0.37, question.room - question.confirmSize - question.iconSize))
@@ -114,11 +119,12 @@ Rectangle {
         textColor: Style.contrast(Theme.background, Theme.accent) >= Style.contrast(Theme.brightForeground, Theme.accent) ? Theme.background : Theme.brightForeground
         onClicked: question.answered(true)
     }
-    // The second click of a double click on the icon lands here. It must not confirm.
+    // The button that confirms is where the icon was. A second click there, until there was time to see the question,
+    // must not confirm.
     MouseArea {
         anchors.fill: parent
         visible: settling.running
         acceptedButtons: Qt.AllButtons
-        Timer { id: settling; interval: Application.styleHints.mouseDoubleClickInterval }
+        Timer { id: settling; interval: Math.max(1000, Application.styleHints.mouseDoubleClickInterval) }
     }
 }

@@ -687,7 +687,7 @@ ApplicationWindow {
                 App.toast("None of the unread articles in this view can be marked as read.")
             return
         }
-        if (panes.exposed.includes(2)) { question.ask(n); return }
+        if (panes.exposed.includes(2)) { question.ask(n, typing); return }
         confirmAction = "markAllRead"
         confirm.message = (n === 1 ? "Mark the unread article in this view as read?" : "Mark all " + n + " unread articles in this view as read?")
                           + (skipped ? " Articles in read-only accounts will stay unread." : "")
