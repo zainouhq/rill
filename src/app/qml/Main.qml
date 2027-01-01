@@ -232,7 +232,7 @@ ApplicationWindow {
         ensureFocusVisible(!shown ? 1 : focusedPane <= 1 ? 2 : focusedPane)
     }
     function openSearch() { ensureFocusVisible(2); articleList.focusSearch() }
-    readonly property bool settingsMenuEnabled: !dialogs.dialogOpen && !menuOpen && !sidebar.reordering
+    readonly property bool settingsMenuEnabled: !dialogs.dialogOpen && !menuOpen && !sidebar.reordering && !popupHasKeys()
     function checkForUpdates() { if (settingsMenuEnabled) settingsPage.checkForUpdates() }
     function toggleSettings() { if (settingsPage.open) settingsPage.close(); else settingsPage.show() }
     // J/K: the next / previous account, sidebar row or article, by focused pane.
@@ -957,7 +957,7 @@ ApplicationWindow {
     }
     function edit(command) { if (typing) activeFocusItem[command](); else articleView.edit(command) }
     // An article has nothing to type in, which Qt does not tell. Undo is for Mark All as Read there, and beside a web page's fields.
-    function canType(command) { return (typing || browserOpen) && canEdit(command) }
+    function canType(command) { return (typing || (browserOpen && articleView.webFocused)) && canEdit(command) }
     function undo() { if (typing) edit("undo"); else articleView.undo() }
     // An open menu of Qt, or a web page's own alert, takes the keys from every Shortcut without disabling it.
     function popupHasKeys() {
