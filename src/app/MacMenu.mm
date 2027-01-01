@@ -163,6 +163,9 @@ static void addMenus(QQuickWindow* window, QObject* commands) {
         [NSApp.mainMenu addItem:holder];
         // macOS adds its own commands to these two.
         if ([title isEqualToString:@"Window"]) {
+            // AppKit keeps to the first such menu in the bar, and Qt has put a hidden one there.
+            const NSInteger hidden = [NSApp.mainMenu indexOfItemWithSubmenu:NSApp.windowsMenu];
+            if (hidden >= 0) [NSApp.mainMenu removeItemAtIndex:hidden];
             NSApp.windowsMenu = menu;
             // AppKit leaves out a window without a title, which Rill's is while its toolbar is in the title bar.
             const auto list = [window] {
