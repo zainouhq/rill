@@ -1,6 +1,7 @@
 #import <AppKit/AppKit.h>
 #include <QPointer>
 #include <QQuickWindow>
+#include "qml/WindowReturn.h"
 
 // The application menu can outlive the QML window.
 @interface RillSettingsItem : NSMenuItem <NSMenuItemValidation> {
@@ -17,10 +18,7 @@
 
 - (void)openSettings:(id)sender {
     if (![self validateMenuItem:self]) return;
-    if (window->windowStates().testFlag(Qt::WindowMinimized))
-        window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
-    window->raise();
-    window->requestActivate();
+    WindowReturn::bringForward(window);
     QMetaObject::invokeMethod(window.data(), method);
 }
 @end

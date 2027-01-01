@@ -25,5 +25,4 @@ private:
     QString m_library;
     State m_state = State::NotAsked;
     int m_look = 0;                                     // the latest question; earlier answers do not count
-    bool m_failed = false;                              // macOS would not even ask
 };

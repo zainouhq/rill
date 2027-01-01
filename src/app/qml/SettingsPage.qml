@@ -764,7 +764,7 @@ FocusScope {
                             hint: App.notifications === "unavailable" ? "Notifications are unavailable: no notification service is running on this desktop. Rules still do everything else."
                                   : App.notifications === "refused" ? "macOS blocks Rill's notifications. Turn on Allow notifications for Rill in System Settings → Notifications. Rules still do everything else."
                                   : !App.settings.notifications ? "Paused. Rules still do everything else."
-                                  : App.notifications === "unasked" ? "macOS has to allow them first. It asks when you save a rule with Notify."
+                                  : App.notifications === "unasked" ? "macOS has to allow them first. Choose Allow, or save a rule with Notify."
                                   : "Rules with Notify announce new articles while Rill is open and its window is not active."
                             SettingAction {
                                 objectName: "allowNotifications"

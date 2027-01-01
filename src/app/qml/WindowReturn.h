@@ -7,7 +7,7 @@
 
 // Says when a window is on screen again after it was not: hidden, minimized or on another workspace. QML's own
 // `visible` and `visibility` stay the same on another workspace, and `active` says nothing if another window gets the
-// focus.
+// focus. Also brings one forward.
 class WindowReturn : public QObject {
     Q_OBJECT
     QML_ELEMENT
@@ -22,6 +22,14 @@ public:
         if (window) window->installEventFilter(this);
         emit windowChanged();
     }
+
+    // Wherever it is. On its own, raising leaves a minimized window where it is on macOS.
+    static void bringForward(QWindow* window) {
+        if (window->windowStates().testFlag(Qt::WindowMinimized)) window->setWindowStates(window->windowStates() & ~Qt::WindowMinimized);
+        window->raise();
+        window->requestActivate();
+    }
+    Q_INVOKABLE void bringForward() { if (m_window) bringForward(m_window); }
 
 signals:
     void windowChanged();

@@ -70,8 +70,7 @@ void MacNotifier::look() {
         onMain(self, [self, asked, status] {
             if (asked != self->m_look) return;
             const auto state = status == UNAuthorizationStatusDenied ? State::Refused
-                             : status != UNAuthorizationStatusNotDetermined ? State::Available
-                             : self->m_failed ? State::Unavailable : State::NotAsked;
+                             : status == UNAuthorizationStatusNotDetermined ? State::NotAsked : State::Available;
             if (state == self->m_state) return;
             self->m_state = state;
             emit self->stateChanged();
@@ -85,9 +84,7 @@ void MacNotifier::askPermission() {
     [m_center requestAuthorizationWithOptions:UNAuthorizationOptionAlert completionHandler:^(BOOL granted, NSError* error) {
         const QString why = !granted && error ? QString::fromNSString(error.localizedDescription) : QString();
         onMain(self, [self, why] {
-            // Also when the person refused, which look() tells apart.
-            self->m_failed = !why.isEmpty();
-            if (self->m_failed) qCWarning(rillReader) << "no permission to notify:" << why;
+            if (!why.isEmpty()) qCWarning(rillReader) << "no permission to notify:" << why;
             self->look();
         });
     }];

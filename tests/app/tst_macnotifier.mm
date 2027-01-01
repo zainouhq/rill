@@ -17,6 +17,7 @@
     UNAuthorizationStatus answer;       // what the person chooses when asked
     BOOL cannotAsk;
     int asked;
+    NSMutableArray<dispatch_block_t>* held;     // answers that wait, if set
     NSMutableArray<UNNotificationRequest*>* shown;
 }
 @property (assign) id<UNUserNotificationCenterDelegate> delegate;
@@ -32,10 +33,14 @@
 }
 - (void)dealloc {
     [shown release];
+    [held release];
     [super dealloc];
 }
 - (NSError*)refusal { return [NSError errorWithDomain:UNErrorDomain code:UNErrorCodeNotificationsNotAllowed userInfo:nil]; }
-- (void)later:(dispatch_block_t)work { dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), work); }
+- (void)later:(dispatch_block_t)work {
+    if (held) [held addObject:[[work copy] autorelease]];
+    else dispatch_async(dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), work);
+}
 - (void)getNotificationSettingsWithCompletionHandler:(void (^)(UNNotificationSettings*))done {
     FakeSettings* settings = [[[FakeSettings alloc] init] autorelease];
     settings.authorizationStatus = status;
@@ -119,12 +124,35 @@ private slots:
         MacNotifier notifier(center(), "library");
         notifier.askPermission();
         QTRY_COMPARE(notifier.state(), Notifier::State::Refused);
-        // macOS did not ask at all, such as for an app that is not signed.
+        // macOS did not ask at all, such as for an app that is not signed. The person can try again.
         FakeCenter* other = [[[FakeCenter alloc] init] autorelease];
         other->cannotAsk = YES;
         MacNotifier unsignedApp((UNUserNotificationCenter*)other, "library");
         unsignedApp.askPermission();
-        QTRY_COMPARE(unsignedApp.state(), Notifier::State::Unavailable);
+        settle();
+        QCOMPARE(other->asked, 1);
+        QCOMPARE(unsignedApp.state(), Notifier::State::NotAsked);
+        other->cannotAsk = NO;
+        unsignedApp.askPermission();
+        QTRY_COMPARE(unsignedApp.state(), Notifier::State::Available);
+    }
+
+    void anOlderAnswerDoesNotCount() {
+        m_center->status = UNAuthorizationStatusDenied;
+        m_center->held = [[NSMutableArray alloc] init];
+        auto notifier = std::make_unique<MacNotifier>(center(), "library");
+        m_center->status = UNAuthorizationStatusAuthorized;
+        emit qGuiApp->applicationStateChanged(Qt::ApplicationActive);
+        QCOMPARE(int(m_center->held.count), 2);
+        m_center->held[1]();
+        QTRY_COMPARE(notifier->state(), Notifier::State::Available);
+        m_center->held[0]();
+        settle();
+        QCOMPARE(notifier->state(), Notifier::State::Available);
+        // Nor one that comes after the notifier is gone.
+        notifier.reset();
+        m_center->held[1]();
+        settle();
     }
 
     // In System Settings, at any time.

@@ -983,6 +983,8 @@ Item {
                 verify(row.visible && !allow.visible)
                 TestSeed.setNotifications("unasked")
                 verify(row.hint.startsWith("macOS has to allow them first."), row.hint)
+                const notify = find(ruleDialog, c => c.name === "ruleNotify" && c.hint !== undefined)
+                verify(notify.hint.startsWith("macOS asks for permission"), notify.hint)
                 verify(allow.visible)
                 compare(allow.Accessible.name, "Allow notifications")
                 tryVerify(() => toggle.x >= allow.x + allow.width)          // beside the switch
@@ -991,6 +993,7 @@ Item {
                 TestSeed.setNotifications("refused")
                 verify(row.hint.startsWith("macOS blocks Rill's notifications."), row.hint)
                 compare(allow.Accessible.name, "Open System Settings")
+                verify(notify.hint.startsWith("macOS blocks Rill's notifications."), notify.hint)
                 allow.forceActiveFocus(Qt.TabFocusReason)
                 keyClick(Qt.Key_Space)
                 compare(TestSeed.notificationRequests().opened, before.opened + 1)
@@ -999,6 +1002,7 @@ Item {
                 TestSeed.setNotifications("available")
                 verify(!allow.visible)
                 verify(row.hint.startsWith("Rules with Notify announce"), row.hint)
+                verify(notify.hint.startsWith("Announces articles"), notify.hint)
                 keyClick(Qt.Key_Tab)
                 verify(page.activeFocus || find(page, c => c.activeFocus === true))
             } finally {
