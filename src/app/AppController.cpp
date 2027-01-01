@@ -1918,11 +1918,15 @@ QVariantMap AppController::storyThumbnail(const QVariant& id) const {
     const auto feed = m_store.feed(article->feedId);
     const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
     const auto holds = [&](const QString& address) { return AddressGuard::sameOrigin(QUrl(address), urls.first()); };
-    // Miniflux can pass on the images of every feed, from this path. Other services may share its address.
+    // Miniflux can pass on the images of every feed, from <endpoint>/proxy/<digest>/<address>, both in base64url.
+    // Other services may share its address, so the path has to be exactly that.
     // Not for a saved page: a rule or another computer may have chosen it.
-    const bool proxied = account && account->kind == "miniflux" && holds(account->endpoint)
-        && urls.first().path().startsWith(QUrl(account->endpoint).path() + "/proxy/");
-    const bool own = account && account->kind != "readlater" && (proxied || holds(feed->url));
+    const auto proxied = [&] {
+        static const QRegularExpression names("\\A/proxy/[A-Za-z0-9_-]+(=|%3D)*/[A-Za-z0-9_-]+(=|%3D)*\\z");
+        const QString path = urls.first().path(QUrl::FullyEncoded), base = QUrl(account->endpoint).path(QUrl::FullyEncoded);
+        return account->kind == "miniflux" && holds(account->endpoint) && path.startsWith(base) && names.match(path.mid(base.size())).hasMatch();
+    };
+    const bool own = account && account->kind != "readlater" && (proxied() || holds(feed->url));
     return {{"url", urls.first()}, {"ownServer", own}};
 }
 
