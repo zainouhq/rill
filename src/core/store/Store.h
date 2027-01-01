@@ -441,6 +441,8 @@ public:
     // Pass ok to distinguish a failed lookup from a successful empty result.
     int unreadCount(const ViewSelector& view, const SearchQuery& query = {},
                     const QSet<qint64>& excludedAccounts = {}, bool* ok = nullptr) const;
+    // Whether unreadCount() is more than zero, without counting. False on failure too.
+    bool hasUnread(const ViewSelector& view, const SearchQuery& query = {}, const QSet<qint64>& excludedAccounts = {}) const;
     QList<qint64> unreadAccountIds(const ViewSelector& view, const SearchQuery& query = {}, bool* ok = nullptr) const;
     QList<ArticleRecord> search(const ViewSelector& view, const SearchQuery& query, int limit = 200, Fields fields = Fields::Full,
                                 int offset = 0, const QSet<qint64>& hidden = {}, bool* ok = nullptr) const;

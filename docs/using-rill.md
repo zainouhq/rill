@@ -21,10 +21,14 @@ or folder and then to its last article.
 choose a button, `Enter` presses it and `Escape` returns to the pane. After the article
 pane, `Tab` goes through the links of the article.
 
-`Space` pages down and moves on to the next unread article at the end. Press `A` to mark
-all read. Use the Undo button or `Ctrl+Z` to undo the last bulk read in this session.
-Later read changes are preserved. Press `?` for the full list, which is also in
-Settings (`Ctrl+,`) → Shortcuts.
+`Space` pages down and moves on to the next unread article at the end. Press `?` for the
+full list of keys, which is also in Settings (`Ctrl+,`) → Shortcuts.
+
+To mark everything in the open feed, folder or search as read, press `A` or the check mark
+beside Search. Rill first asks at the top of the list and says how many articles it will mark.
+`Enter` confirms and `Escape` cancels. Any other key cancels too and then does what it usually
+does. Articles that arrive while Rill asks stay unread. Use the Undo button or `Ctrl+Z` to
+undo the last bulk read in this session. Later read changes are preserved.
 
 On macOS, the menu bar has these commands too, with the keys that work in every pane. One that does nothing at the
 moment is gray, as are most while you type in a text field. `⌘W` closes Settings if it is open, and otherwise the window.

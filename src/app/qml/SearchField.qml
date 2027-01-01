@@ -10,6 +10,10 @@ Rectangle {
     property bool open: false
     property bool inTitleBar: false
     signal dismissed()
+    // Room left of Close for a button of the list, as long as the query keeps enough of it.
+    property bool withAction: false
+    readonly property int actionSpace: withAction && actionFits ? 32 : 0
+    readonly property bool actionFits: input.x + 6 + 60 + exact.width + 6 + 32 + closeButton.width + 8 <= width
     enabled: open
     visible: open || opacity > 0
     opacity: open ? 1 : 0
@@ -42,7 +46,7 @@ Rectangle {
     ToolButton {
         id: exact
         objectName: "exactSearch"
-        anchors { right: closeButton.left; rightMargin: 6; verticalCenter: parent.verticalCenter }
+        anchors { right: closeButton.left; rightMargin: 6 + field.actionSpace; verticalCenter: parent.verticalCenter }
         width: Math.ceil(caption.implicitWidth) + 16
         height: Math.max(28, Math.ceil(caption.implicitHeight) + 4)
         enabled: field.open

@@ -2916,6 +2916,17 @@ int Store::unreadCount(const ViewSelector& view, const SearchQuery& query,
     return q.value(0).toInt();
 }
 
+bool Store::hasUnread(const ViewSelector& view, const SearchQuery& query, const QSet<qint64>& excludedAccounts) const {
+    QVariantList binds;
+    QSqlQuery snapshot(m_db);
+    const auto where = unreadWhere(snapshot, view, binds, query, excludedAccounts);
+    if (!where) return false;
+    QSqlQuery q(m_db);
+    q.prepare(QStringLiteral("SELECT 1 FROM articles a WHERE a.is_read = 0 AND %1 LIMIT 1").arg(*where));
+    for (const auto& b : binds) q.addBindValue(b);
+    return exec(q, "hasUnread") && q.next();
+}
+
 QList<qint64> Store::unreadAccountIds(const ViewSelector& view, const SearchQuery& query, bool* ok) const {
     if (ok) *ok = false;
     QList<qint64> out;

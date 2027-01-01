@@ -135,6 +135,19 @@ AppController::AppController(Store& store, SyncEngine& engine, Settings& setting
     connect(&m_store, &Store::feedsChanged, this, &AppController::updateFirstSync);
     connect(this, &AppController::accountFilterChanged, this, &AppController::updateFirstSync);
     updateFirstSync();
+    // One change can come with several of these signals, and a sync with many changes. Look once after them.
+    m_markableTimer.setSingleShot(true);
+    m_markableTimer.setInterval(0);
+    connect(&m_markableTimer, &QTimer::timeout, this, &AppController::updateCanMarkAllRead);
+    const auto checkLater = [this] { if (!m_markableTimer.isActive()) m_markableTimer.start(); };
+    connect(&m_store, &Store::articlesChanged, &m_markableTimer, checkLater);
+    connect(&m_store, &Store::feedsChanged, &m_markableTimer, checkLater);
+    connect(&m_store, &Store::accountsChanged, &m_markableTimer, checkLater);
+    connect(&m_store, &Store::tagsChanged, &m_markableTimer, checkLater);
+    // Another view, search or day, and edits waiting for an import.
+    connect(&m_articles, &QAbstractItemModel::modelReset, &m_markableTimer, checkLater);
+    connect(&m_articles, &QAbstractItemModel::dataChanged, &m_markableTimer, checkLater);
+    checkLater();
     applySettings();
     updatePendingCount();
 }
@@ -470,6 +483,16 @@ int AppController::unreadCountInView(int viewKind, const QVariant& idValue) {
         return int(m_store.unreadSnapshot(v, QDateTime::currentSecsSinceEpoch(), searchFor(v),
                                           readOnlyAccounts(), m_articles.previews()).size());
     return m_store.unreadCount(v, searchFor(v), readOnlyAccounts());
+}
+
+void AppController::updateCanMarkAllRead() {
+    const auto search = searchFor(m_view);
+    const bool can = m_store.publishingImport()
+        ? !m_store.unreadSnapshot(m_view, QDateTime::currentSecsSinceEpoch(), search, readOnlyAccounts(), m_articles.previews()).isEmpty()
+        : m_store.hasUnread(m_view, search, readOnlyAccounts());
+    if (can == m_canMarkAllRead) return;
+    m_canMarkAllRead = can;
+    emit canMarkAllReadChanged();
 }
 
 // A stream scope uses one server call per account. Explicit IDs remain individually

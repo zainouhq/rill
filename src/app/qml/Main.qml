@@ -91,6 +91,10 @@ ApplicationWindow {
     onActiveFocusItemChanged: {
         // Tab can leave the player, for something behind it.
         if (watching) { Qt.callLater(focusPlayer); return }
+        if (articleList.markAllQuestion.open) {
+            if (!activeFocusItem || articleList.markAllQuestion.holds(activeFocusItem)) return
+            dropMarkAll()                                     // the focus went elsewhere and stays there
+        }
         if (modal || !activeFocusItem) return
         if (activeFocusItem === sidebar || activeFocusItem === articleList || activeFocusItem === articleView || activeFocusItem === accountsPane)
             paneControl = null
@@ -191,8 +195,7 @@ ApplicationWindow {
         const pane = [accountsPane, sidebar, articleList, articleView].indexOf(next[0])
         if (pane >= 0) { focusPane(pane); return }
         if (next[0] === articleView.scrollTarget()) { focusedPane = 3; paneControl = null }
-        const modes = articleList.viewSwitch
-        focusControl(next.includes(modes.current) ? modes.current : next[0], step)
+        focusControl(articleList.leads.find(item => next.includes(item)) ?? next[0], step)
     }
     // Also while a website is open, the next keys belong to the pane of this control.
     function focusControl(item, step) {
@@ -375,6 +378,7 @@ ApplicationWindow {
         ArticleList {
             id: articleList
             onDeleteRequested: id => win.requestDeleteSaved(id)
+            onMarkAllRequested: win.markAllRead()
             headerHost: Style.desktop.macOS ? macToolbar.listHost : null
             openArticleId: win.currentArticleId
             enabled: panes.exposed.includes(2)
@@ -547,6 +551,8 @@ ApplicationWindow {
             height: parent.height
             clip: true
             readonly property bool searching: win.typing && win.focusedPane === 2 && articleList.searchOpen
+            readonly property bool asking: articleList.markAllQuestion.open
+            readonly property bool reading: win.keysEnabled && !asking
             visible: Style.compactList && !syncMessage.refreshing && !syncMessage.failed && !pending.text
                      && !banner.shown && !toast.shown && !App.articles.loadFailed && !win.modal && !win.menuOpen
                      && (win.keysEnabled || searching)
@@ -554,24 +560,26 @@ ApplicationWindow {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.max(0, help.visible ? help.x - spacing : parent.width)
                 spacing: 20
-                Hint { key: KeyMap.primary.navigate; action: "Navigate"; visible: win.keysEnabled }
+                Hint { key: KeyMap.primary.navigate; action: "Navigate"; visible: hints.reading }
                 Hint { key: KeyMap.primary.read; action: "Read"; visible: articleList.activeFocus && articleView.articleId > 0 }
                 Hint {
                     key: KeyMap.primary.star
                     action: articleView.info.isStarred ? "Unstar" : "Star"
-                    visible: win.keysEnabled && articleView.info.canStar === true
+                    visible: hints.reading && articleView.info.canStar === true
                 }
-                Hint { key: KeyMap.primary.toggleRead; action: "Toggle read"; visible: win.keysEnabled && articleView.info.canMarkRead === true }
-                Hint { key: KeyMap.primary.save; action: "Save"; visible: win.keysEnabled && articleView.info.hasWebLink === true && !articleView.info.saved }
-                Hint { key: KeyMap.primary.search; action: "Search"; visible: win.keysEnabled }
-                Hint { key: KeyMap.primary.markAll; action: "Mark all read"; visible: win.keysEnabled && App.articles.count > 0 }
+                Hint { key: KeyMap.primary.toggleRead; action: "Toggle read"; visible: hints.reading && articleView.info.canMarkRead === true }
+                Hint { key: KeyMap.primary.save; action: "Save"; visible: hints.reading && articleView.info.hasWebLink === true && !articleView.info.saved }
+                Hint { key: KeyMap.primary.search; action: "Search"; visible: hints.reading }
+                Hint { key: KeyMap.primary.markAll; action: "Mark all read"; visible: hints.reading && App.articles.count > 0 }
                 Hint { key: KeyMap.primary.exact; action: "Exact words"; visible: hints.searching }
                 Hint { key: KeyMap.primary.escape; action: "Close search"; visible: hints.searching }
+                Hint { key: "Enter"; action: "Mark as read"; visible: hints.asking }
+                Hint { key: KeyMap.primary.escape; action: "Cancel"; visible: hints.asking }
             }
             Hint {
                 id: help
                 anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                visible: win.keysEnabled && width <= parent.width
+                visible: hints.reading && width <= parent.width
                 key: KeyMap.primary.help
                 action: "Shortcuts"
             }
@@ -660,10 +668,12 @@ ApplicationWindow {
         HighlightsDialog { id: highlightsDlg; onClosed: win.restoreFocus(); onJumpRequested: function(id) { articleView.jumpToHighlight(id) } }
         SettingsPage { id: settingsPage; enabled: open && !dialogs.dialogOpen }
     }
+    // A slip must not mark anything, so this always asks: in the header of the list, or in a dialog while that is
+    // not on screen. Only the articles counted here are marked.
     function markAllRead() {
-        // The confirmation threshold and action must use the same search snapshot.
-        const searching = App.articles.searchQuery.trim().length > 0
-        const n = searching ? App.prepareMarkAllRead() : App.unreadCountInView(App.viewKind, App.viewId)
+        const question = articleList.markAllQuestion
+        if (question.open) return
+        const n = App.prepareMarkAllRead()
         if (n < 0) return                                       // Today moved to a new day; a toast says so
         const skipped = App.hasReadOnlyUnread()
         if (n === 0) {
@@ -671,18 +681,34 @@ ApplicationWindow {
                 App.toast("None of the unread articles in this view can be marked as read.")
             return
         }
-        if (n > 50) {
-            const count = searching ? n : App.prepareMarkAllRead()
-            if (count <= 0) return
-            confirmAction = "markAllRead"
-            confirm.message = "Mark all " + count + " unread articles in this view as read?"
-                              + (skipped ? " Articles in read-only accounts will stay unread." : "")
-            confirm.show()
-            return
-        }
-        const changed = searching ? App.confirmMarkAllRead() : App.markAllRead(App.viewKind, App.viewId)
-        if (changed > 0 && skipped) App.toast("Articles in read-only accounts stayed unread.")
+        if (panes.exposed.includes(2)) { question.ask(n); return }
+        confirmAction = "markAllRead"
+        confirm.message = (n === 1 ? "Mark the unread article in this view as read?" : "Mark all " + n + " unread articles in this view as read?")
+                          + (skipped ? " Articles in read-only accounts will stay unread." : "")
+        confirm.show()
     }
+    function dropMarkAll() { articleList.markAllQuestion.close(); App.cancelMarkAllRead() }
+    function answerMarkAll(yes) {
+        if (!articleList.markAllQuestion.open) return
+        articleList.markAllQuestion.close()
+        if (!yes) App.cancelMarkAllRead()
+        else if (App.confirmMarkAllRead() > 0 && App.hasReadOnlyUnread()) App.toast("Articles in read-only accounts stayed unread.")
+        restoreFocus()
+    }
+    Connections { target: articleList.markAllQuestion; function onAnswered(yes) { win.answerMarkAll(yes) } }
+    // The question is about the view and search it counted, in a header that is on screen.
+    Connections {
+        target: App
+        function onViewChanged() { win.answerMarkAll(false) }
+        function onViewModeChanged() { win.answerMarkAll(false) }
+        function onAccountFilterChanged() { win.answerMarkAll(false) }
+    }
+    Connections {
+        target: App.articles
+        function onSearchQueryChanged() { win.answerMarkAll(false) }
+        function onExactSearchChanged() { win.answerMarkAll(false) }
+    }
+    Connections { target: panes; function onExposedChanged() { if (!panes.exposed.includes(2)) win.answerMarkAll(false) } }
     // Deleting takes the tags, highlights and notes along and cannot be undone, so it always asks.
     function requestDeleteSaved(id) {
         const d = App.savedArticle(id)

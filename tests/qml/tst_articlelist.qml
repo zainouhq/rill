@@ -787,6 +787,50 @@ TestCase {
         return [ {tag: "light12", dark: false, size: 12}, {tag: "dark12", dark: true, size: 12},
                  {tag: "light20", dark: false, size: 20}, {tag: "dark20", dark: true, size: 20} ]
     }
+    // RILL-145: both answers stay whole and apart in the narrowest list, with large text and many articles.
+    Binding { id: profile; target: Style.desktop; property: "platform"; when: value !== "" ; value: "" }
+    function test_markAllQuestionFits_data() {
+        const cases = []
+        for (const platform of ["omarchy", "macos", "windows"])
+            for (const display of searchDisplayCases()) cases.push(Object.assign({}, display, {tag: platform + "-" + display.tag, platform}))
+        return cases
+    }
+    function test_markAllQuestionFits(data) {
+        const pane = createTemporaryObject(comp, tc)
+        try {
+            profile.value = data.platform
+            verify(TestSeed.setTheme(data.dark, data.size))
+            const question = pane.markAllQuestion
+            const cancel = findChild(question, "cancelMarkAll"), confirm = findChild(question, "confirmMarkAll")
+            const title = findChild(pane, "viewTitle"), button = pane.markAllButton
+            tryCompare(button, "visible", true)
+            for (const width of [200, 240, 260, 360, 480]) {
+                pane.width = width
+                const search = findChild(pane, "openSearch")
+                verify(title.x + title.width <= button.x && button.x + button.width <= search.x)
+                for (const count of [1, 12, 123456]) {
+                    question.ask(count)
+                    verify(cancel.x >= 0 && cancel.x + cancel.width < confirm.x)
+                    verify(confirm.x + confirm.width <= question.width)
+                    compare(cancel.height, confirm.height)
+                    compare(cancel.font.family, confirm.font.family)
+                    compare(cancel.font.weight, confirm.font.weight)
+                    for (const choice of [cancel, confirm]) {
+                        verify(choice.y >= 0 && choice.y + choice.height <= question.height)
+                        const text = choice.glyph ? choice.implicitWidth : 0
+                        const icon = choice.iconSource.toString() && choice.textBesideIcon ? question.iconSize : 0
+                        verify(text + icon <= choice.width, width + "px, " + count + ", " + choice.label)
+                    }
+                    verify(confirm.glyph.includes(count) && confirm.font.pixelSize >= 9)
+                    verify(Style.contrast(confirm.textColor, Theme.accent) >= 3)
+                    question.close()
+                }
+            }
+        } finally {
+            profile.value = ""
+            TestSeed.setTheme(true, 12)
+        }
+    }
     function test_refreshRetry_data() {
         const cases = []
         for (const display of searchDisplayCases())

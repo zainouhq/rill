@@ -53,6 +53,8 @@ class AppController : public QObject {
     Q_PROPERTY(int viewKind READ viewKind NOTIFY viewChanged)
     Q_PROPERTY(QVariant viewId READ viewKey NOTIFY viewChanged)
     Q_PROPERTY(int viewMode READ viewMode WRITE setViewMode NOTIFY viewModeChanged)
+    // Whether prepareMarkAllRead() would find anything. Follows a change once it has settled.
+    Q_PROPERTY(bool canMarkAllRead READ canMarkAllRead NOTIFY canMarkAllReadChanged)
     Q_PROPERTY(bool showWelcome READ showWelcome NOTIFY showWelcomeChanged)
     // Rules that hide articles or act on new ones, oldest first: {id, pattern, regex, enabled}, the fields {title,
     // summary, author, text, link}, {acts, markRead, star, saveLater, notify} and the scope, a key of ruleScopes().
@@ -115,6 +117,7 @@ public:
     // -1 when Today just moved to a new day: the action stops and a toast says why.
     Q_INVOKABLE int unreadCountInView(int viewKind, const QVariant& idValue);
     Q_INVOKABLE bool hasReadOnlyUnread() const;
+    bool canMarkAllRead() const { return m_canMarkAllRead; }
     Q_INVOKABLE int prepareMarkAllRead();      // -1 as unreadCountInView
     Q_INVOKABLE int confirmMarkAllRead();
     Q_INVOKABLE void cancelMarkAllRead() { m_confirmReadIds.clear(); m_confirmExpired = false; }
@@ -327,6 +330,7 @@ signals:
     void accountFilterChanged();
     void viewChanged();
     void viewModeChanged();
+    void canMarkAllReadChanged();
     void showWelcomeChanged();
     void awaitingFirstSyncChanged();
     void articleDetailsChanged();
@@ -450,6 +454,7 @@ private:
     ReadLaterController m_readLater{m_store, *this};
     bool m_showWelcome = false;
     void updateWelcome();
+    void updateCanMarkAllRead();
     void updateFirstSync();
     rill::ViewSelector m_view;
     QHash<qint64, qint64> m_confirmReadIds;
@@ -474,6 +479,8 @@ private:
     std::function<QDateTime()> m_clock = [] { return QDateTime::currentDateTime(); };
     rill::DayInterval m_today;
     QTimer m_dayTimer;
+    QTimer m_markableTimer;
+    bool m_canMarkAllRead = false;
     int m_dayCheckMs = 60 * 1000;
     std::optional<QString> m_appliedFont;
 };

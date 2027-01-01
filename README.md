@@ -98,7 +98,7 @@ If you already use FreshRSS or Miniflux, choose **Connect account** on the first
 | `S` | Star |
 | `B` | Open in the browser and keep reading in Rill |
 | `V` | Open in the browser |
-| `A` | Mark all as read. `Ctrl+Z` undoes it |
+| `A` | Mark all as read, after asking. `Ctrl+Z` undoes it |
 | `/` | Search |
 | `Ctrl+N` | Add a feed |
 | `Ctrl+,` | Settings |
