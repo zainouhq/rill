@@ -1871,6 +1871,7 @@ Item {
             verify(still() > whole)
         }
         function test_swipeOverTheTitleGoesBack() {
+            view.paneFocused = true                                 // as it is in one column, or the article is put away
             open(fixture("Swipe", "<p>text</p>".repeat(200), "https://example.com/swipe"))
             tryVerify(() => !view.settling)
             const title = findChild(view, "articleHeadline").mapToItem(view, 20, 10)
@@ -1881,7 +1882,16 @@ Item {
                 for (let i = 0; i < 5; ++i) TestSeed.trackpad(view, title.x, title.y, 30, 4, Qt.ScrollUpdate)
                 TestSeed.trackpad(view, title.x, title.y, 0, 0, Qt.ScrollEnd)
                 compare(popSpy.count, 1)
-            } finally { view.stackMode = false }
+                // Scrolling down drifts sideways a little. That is no swipe.
+                wait(350)
+                popSpy.clear()
+                untilThePageScrolls()
+                TestSeed.trackpad(view, title.x, title.y, 0, 0, Qt.ScrollBegin)
+                for (let i = 0; i < 25; ++i) TestSeed.trackpad(view, title.x, title.y, 6, -60, Qt.ScrollUpdate)
+                TestSeed.trackpad(view, title.x, title.y, 0, 0, Qt.ScrollEnd)
+                tryVerify(() => appJs("scrollY") > 0)
+                compare(popSpy.count, 0)
+            } finally { view.stackMode = false; view.paneFocused = false }
         }
         function test_macColumnInPaneOfItsWidthKeepsPosition() {
             Style.reduceMotion = true

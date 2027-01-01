@@ -702,7 +702,12 @@ Rectangle {
         acceptedDevices: PointerDevice.TouchPad
         orientation: Qt.Horizontal
         property real accumulated: 0
-        onWheel: function(event) { accumulated += event.pixelDelta.x; if (accumulated > 120) { accumulated = 0; pane.popRequested() } swipeReset.restart() }
+        onWheel: function(event) {
+            if (Math.abs(event.pixelDelta.x) <= Math.abs(event.pixelDelta.y)) return     // scrolling, with some drift
+            accumulated += event.pixelDelta.x
+            if (accumulated > 120) { accumulated = 0; pane.popRequested() }
+            swipeReset.restart()
+        }
     }
     Timer { id: swipeReset; interval: 300; onTriggered: swipeBack.accumulated = 0 }
 

@@ -19,7 +19,7 @@ signals:
 
 protected:
     void wheelEvent(QWheelEvent* event) override {
-        event->ignore();
+        event->ignore();                                   // stays so: a swipe back to the list is seen further down
         if (!m_page || !m_page->isVisible() || !m_page->isEnabled() || m_page->width() < 4 || m_page->height() < 4) return;
         const QPointF at = mapToItem(m_page, event->position());
         if (m_page->contains(at)) return;                  // the page has seen it
@@ -35,10 +35,7 @@ protected:
             QWheelEvent copy(local, m_page->mapToGlobal(inside), event->pixelDelta(), event->angleDelta(), event->buttons(),
                              event->modifiers(), event->phase(), event->inverted(), event->source(), event->pointingDevice());
             copy.setTimestamp(event->timestamp());
-            copy.ignore();
             QCoreApplication::sendEvent(*child, &copy);
-            if (!copy.isAccepted()) continue;
-            event->accept();
             return;
         }
     }
