@@ -192,7 +192,9 @@ public:
     // Discards the plan. A running import sends nothing more; a request already sent still completes.
     Q_INVOKABLE void cancelOpmlImport();
     Q_INVOKABLE QVariantMap articleDetails(const QVariant& id);
-    Q_INVOKABLE QUrl storyThumbnail(const QVariant& id) const;
+    // {url, ownServer} of the image for the article's row, empty without one. ownServer: the person chose
+    // the server it is on, which may be in the local network.
+    Q_INVOKABLE QVariantMap storyThumbnail(const QVariant& id) const;
     Q_INVOKABLE QString articleHtml(const QVariant& id, bool readerView);
     Q_INVOKABLE QVariantMap articleContent(const QVariant& id, bool readerView);
     Q_INVOKABLE QString renderArticle(const QVariantMap& content, bool loadImagesOnce);

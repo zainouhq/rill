@@ -1590,12 +1590,13 @@ Item {
                            isStarred: false, publishedAt: 0, summary: "", highlightedTitle: "", isHidden: false}
             const row = createTemporaryObject(previewDelegate, root, {model})
             row.width = 320
+            TestSeed.setThumbnailHost("9.9.9.9")
             try {
                 const thumb = findChild(row, "storyThumbnail")
                 verify(thumb && !thumb.ready)
                 App.settings.remoteImages = false
                 App.settings.storyThumbnails = true
-                compare(App.storyThumbnail(id).toString(), "")
+                compare(App.storyThumbnail(id), {})
                 compare(thumb.source.toString(), "")
                 App.settings.remoteImages = true
                 tryVerify(() => thumb.ready)
@@ -1606,6 +1607,70 @@ Item {
                 row.width = 420
                 compare(thumb.source.toString(), "")
             } finally {
+                App.settings.storyThumbnails = false
+                root.macReader = false
+            }
+        }
+        // A feed names any image it likes, and the row asks for it by itself. Only a public address gets
+        // the request, or the server that the person subscribed to.
+        function test_macStoryThumbnailsStayOutOfTheLocalNetwork() {
+            root.macReader = true
+            App.settings.storyThumbnails = true
+            const page = TestSeed.servePage("Cover"), server = page.slice(0, page.lastIndexOf("/"))
+            const model = (title, url) => ({articleId: fixture(title, '<img src="' + url + '">', "https://news.example/" + title), title, feedTitle: "News",
+                isRead: false, isStarred: false, publishedAt: 0, summary: "", highlightedTitle: "", isHidden: false})
+            const image = server + "/images/thumbnail.png"
+            try {
+                for (const address of ["127.0.0.1", "192.168.1.1", "fd00::1", ""]) {
+                    TestSeed.setThumbnailHost(address)
+                    const asked = TestSeed.thumbnailLookups(), before = TestSeed.imageRequests().length
+                    const row = createTemporaryObject(previewDelegate, root, {model: model("Inside " + address, image)})
+                    const thumb = findChild(row, "storyThumbnail")
+                    compare(thumb.source.toString(), image)
+                    tryVerify(() => TestSeed.thumbnailLookups() === asked + 1)
+                    wait(50)
+                    compare(TestSeed.imageRequests().length, before)
+                    verify(!thumb.ready && !thumb.visible)
+                    // The next story in the same row, from a public address.
+                    TestSeed.setThumbnailHost("9.9.9.9")
+                    row.model = model("Outside " + address, server + "/images/" + asked + "/thumbnail.png")
+                    tryVerify(() => thumb.ready)
+                    compare(TestSeed.imageRequests().length, before + 1)
+                }
+                // The row moved on to another story before its address was known: that answer is not for this one.
+                const first = model("First", server + "/images/first/thumbnail.png"), second = model("Second", server + "/images/second/thumbnail.png")
+                const count = TestSeed.imageRequests().length
+                const reused = createTemporaryObject(previewDelegate, root, {model: first})
+                TestSeed.setThumbnailHost("192.168.1.1")
+                reused.model = second
+                wait(50)
+                compare(TestSeed.imageRequests().length, count)
+                TestSeed.setThumbnailHost("9.9.9.9")
+                // A redirect is not followed, wherever it leads.
+                const before = TestSeed.imageRequests().length
+                const moved = createTemporaryObject(previewDelegate, root, {model: model("Moved", server + "/images/redirect")})
+                tryVerify(() => TestSeed.imageRequests().length > before)
+                wait(50)
+                compare(TestSeed.imageRequests().slice(before), ["/images/redirect"])
+                verify(!findChild(moved, "storyThumbnail").ready)
+                // A subscription to a server at home keeps that server's images, and no others there.
+                TestSeed.removeFeed(fixtureFeed)
+                TestSeed.setThumbnailHost("192.168.1.1")
+                TestSeed.setFixtureFeedUrl(server + "/feed")
+                const asked = TestSeed.thumbnailLookups()
+                const own = createTemporaryObject(previewDelegate, root, {model: model("Own", image)})
+                tryVerify(() => findChild(own, "storyThumbnail").ready)
+                compare(TestSeed.thumbnailLookups(), asked)
+                TestSeed.removeFeed(fixtureFeed)
+                TestSeed.setFixtureFeedUrl("http://127.0.0.1:1/feed")
+                const requests = TestSeed.imageRequests().length
+                own.model = model("Neighbour", image)
+                tryVerify(() => TestSeed.thumbnailLookups() === asked + 1)
+                wait(50)
+                compare(TestSeed.imageRequests().length, requests)
+                verify(!findChild(own, "storyThumbnail").ready)
+            } finally {
+                TestSeed.setFixtureFeedUrl("https://fixture.example/feed")
                 App.settings.storyThumbnails = false
                 root.macReader = false
             }

@@ -5307,6 +5307,36 @@ private slots:
         Store reopened; QVERIFY(reopened.open(dir.filePath("library.db")));
         QCOMPARE(reopened.highlights(saved)->size(), 1);
     }
+    // Which server a story's thumbnail may be on although it is in the local network: one the person chose.
+    void storyThumbnailKnowsAChosenServer() {
+        FakeEnv e;
+        const auto thumbnail = [&](qint64 feed, const QString& image, const QString& page = "http://elsewhere.lan/story") {
+            static int n = 0;
+            ArticleRecord a; a.feedId = feed; a.guid = QString::number(++n); a.title = a.guid; a.url = page;
+            a.contentHtml = "<img src=\"" + image + "\">"; a.publishedAt = a.fetchedAt = 1;
+            return e.c.storyThumbnail(e.store.insertRemoteArticle(a));
+        };
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "http://me:pw@nas.lan:80/feed"; feed.title = "Home";
+        const auto home = e.store.upsertFeed(feed);
+        QCOMPARE(thumbnail(home, "http://nas.lan/a.png"), QVariantMap());       // off, as it is at first
+        e.settings.setStoryThumbnails(true);
+        QCOMPARE(thumbnail(home, ""), QVariantMap());
+        QCOMPARE(thumbnail(home, "http://nas.lan/a.png"), (QVariantMap{{"url", QUrl("http://nas.lan/a.png")}, {"ownServer", true}}));
+        // Not another port or scheme, nor the server of the story's own link, which the feed chooses.
+        for (const char* image : {"http://nas.lan:8080/a.png", "https://nas.lan/a.png", "http://elsewhere.lan/a.png", "b.png"})
+            QCOMPARE(thumbnail(home, image).value("ownServer"), QVariant(false));
+        // Miniflux can serve the images of every feed itself.
+        AccountRecord account; account.kind = "miniflux"; account.name = "Mine"; account.endpoint = "https://flux.lan/app"; account.username = "1";
+        feed.accountId = AccountFixture::insert(e.store, account); feed.url = "https://news.example/feed"; feed.remoteId = "1";
+        const auto remote = e.store.upsertFeed(feed);
+        QVERIFY(feed.accountId && remote);
+        QCOMPARE(thumbnail(remote, "https://flux.lan/proxy/a.png").value("ownServer"), QVariant(true));
+        QCOMPARE(thumbnail(remote, "https://nas.lan/a.png").value("ownServer"), QVariant(false));
+        // A saved page has images only once a person opened it, so its own server is one.
+        const auto saved = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        QCOMPARE(thumbnail(saved, "/a.png", "http://wiki.lan/page").value("ownServer"), QVariant(true));
+        QCOMPARE(thumbnail(saved, "http://nas.lan/a.png", "http://wiki.lan/page").value("ownServer"), QVariant(false));
+    }
     void addReadLaterInsertsArticle() {
         FakeEnv e;
         e.extractor.result = ExtractResult{true, "Saved title", QString(), "<p>content</p>", QString()};

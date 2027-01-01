@@ -122,7 +122,7 @@ Item {
             visible: ready
             readonly property bool allowed: Style.desktop.macOS && !Style.compactList && row.visible && row.width >= Style.fit(300)
                                              && App.settings.storyThumbnails && App.settings.remoteImages
-            source: allowed && row.model.articleId ? App.storyThumbnail(row.model.articleId) : ""
+            image: allowed && row.model.articleId ? App.storyThumbnail(row.model.articleId) : ({})
         }
         Item {
             id: details
