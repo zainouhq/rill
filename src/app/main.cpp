@@ -342,7 +342,7 @@ int main(int argc, char* argv[]) {
 #endif
 
     if (!preview) controller.whatsNew()->start(settings);
-    if (auto notifier = preview ? nullptr : Notifier::create())
+    if (auto notifier = preview ? nullptr : Notifier::create(QFileInfo(ownImages).fileName()))
         controller.setNotifier(std::move(notifier), [] { return QGuiApplication::focusWindow() != nullptr; });
 
     qmlRegisterSingletonInstance("Rill", 1, 0, "Theme", &theme);

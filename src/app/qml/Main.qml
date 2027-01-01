@@ -804,7 +804,8 @@ ApplicationWindow {
             else toast.dismissUndo()
         }
     }
-    Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { win.raise(); win.requestActivate() }
+    WindowReturn { id: front; window: win }
+    Connections { target: App; function onToast(message) { toast.show(message) } function onRaiseRequested() { front.bringForward() }
         function onArticleOpenRequested(id) { win.openArticle(id) } }
 
     // Above the header and the panes, so that it sees each press before a button or the web page takes it.

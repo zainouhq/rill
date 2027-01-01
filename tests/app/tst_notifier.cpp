@@ -163,7 +163,7 @@ private slots:
 
     void aServiceComesAndGoes() {
         DBusNotifier notifier(client());
-        QSignalSpy changed(&notifier, &Notifier::availableChanged), chosen(&notifier, &Notifier::chosen);
+        QSignalSpy changed(&notifier, &Notifier::stateChanged), chosen(&notifier, &Notifier::chosen);
         settle();
         QVERIFY(!notifier.available());
         notifier.show("F", "Nobody", 1);

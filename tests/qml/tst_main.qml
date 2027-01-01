@@ -2713,6 +2713,17 @@ TestCase {
                 rows.push(App.sidebar.data(App.sidebar.index(row, 0), Qt.UserRole + 5))
         return rows
     }
+    // Also from a notification: an article that opens out of sight would only be marked read.
+    function test_openArticleBringsAMinimizedWindowBack() {
+        const win = makeWin(1400, true)
+        activate(win)
+        win.showMinimized()
+        compare(win.visibility, Window.Minimized)
+        if (Qt.platform.os === "osx") wait(1000)            // AppKit drops a request while it is on its way into the Dock
+        verify(TestSeed.openArticle(App.articles.articleIdAt(0)))
+        tryCompare(win, "visibility", Window.Windowed)
+        tryCompare(win, "active", true)
+    }
     function test_openArticleFromCommandLine_data() {
         return [{ tag: "all", mode: 0, after: 0 }, { tag: "unread", mode: 1, after: 1 },
                 { tag: "starred, unstarred article", mode: 2, after: 1 }]

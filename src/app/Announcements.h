@@ -16,14 +16,13 @@ public:
     Announcements(const rill::Store& store, const Settings& settings, std::unique_ptr<Notifier> notifier,
                   std::function<bool()> windowActive, QObject* parent = nullptr);
 
-    bool available() const { return m_notifier->available(); }
+    Notifier& notifier() const { return *m_notifier; }
     void announce(const QList<rill::RuleNotice>& notices);
 
     // One line without control characters, cut to a length any service can show.
     static QString plainLine(const QString& text);
 
 signals:
-    void availableChanged();
     void articleChosen(qint64 id);
     void summaryChosen();
 

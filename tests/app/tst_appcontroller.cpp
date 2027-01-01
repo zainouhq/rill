@@ -2989,15 +2989,66 @@ private slots:
         QCOMPARE(n.arrive({"Paused"}).size(), 0);
         n.e.settings.setNotifications(true);
         QSignalSpy changed(&c, &AppController::notificationsChanged);
-        n.desktop->setUp(false);
+        n.desktop->set(Notifier::State::Unavailable);
         QCOMPARE(changed.count(), 1);
         QCOMPARE(c.notifications(), "unavailable");
         FilterRule star; star.pattern = "nobody"; star.kind = FilterRule::Kind::Act; star.star = true;
         QVERIFY(n.e.store.saveFilterRule(star).error.isEmpty());
         QCOMPARE(n.arrive({"Nobody"}).size(), 0);
         QCOMPARE(n.e.store.articles({ViewKind::Feed, n.feed, 0, ViewFilter::Starred}).size(), 1);
-        n.desktop->setUp(true);
-        QCOMPARE(n.arrive({"Last"}).size(), 1);
+        // Only the system knows whether its permission has come meanwhile.
+        for (const auto state : {Notifier::State::NotAsked, Notifier::State::Refused, Notifier::State::Available}) {
+            n.desktop->set(state);
+            QCOMPARE(n.arrive({"Last " + QString::number(int(state))}).size(), 1);
+        }
+    }
+    // macOS wants a permission, and asks for it once a rule needs it.
+    void aRuleThatNotifiesAsksForPermission() {
+        News n;
+        auto& c = n.e.c;
+        auto& desktop = *n.desktop;
+        desktop.set(Notifier::State::NotAsked);
+        QCOMPARE(c.notifications(), "unasked");
+        const QVariantMap star{{"pattern", "a"}, {"title", true}, {"acts", true}, {"star", true}};
+        auto notify = star, off = star, hide = star, broken = star;
+        notify["notify"] = true;
+        off["notify"] = true; off["enabled"] = false;
+        hide["notify"] = true; hide["acts"] = false; hide["star"] = false;
+        broken["notify"] = true; broken["pattern"] = "("; broken["regex"] = true;
+        QSignalSpy toasts(&c, &AppController::toast);
+        emit desktop.stillNotAsked();
+        QCOMPARE(toasts.count(), 1);
+        QVERIFY(toasts[0][0].toString().startsWith("macOS has not allowed Rill's notifications."));
+        for (const auto& rule : {star, off}) QCOMPARE(c.saveHideRule(rule), "");
+        c.saveHideRule(hide);
+        QVERIFY(!c.saveHideRule(broken).isEmpty());
+        QCOMPARE(desktop.asked, 0);
+        QCOMPARE(c.saveHideRule(notify), "");
+        QCOMPARE(desktop.asked, 1);
+        for (const auto& rule : c.hideRules())
+            if (!rule.toMap().value("enabled").toBool()) QCOMPARE(c.setHideRuleEnabled(rule.toMap().value("id"), true), "");
+        QCOMPARE(desktop.asked, 2);
+        // The choice in a menu: a new rule, the same one again, and one that did something else so far.
+        QCOMPARE(c.setAnnounces(n.scope(), true), "");
+        QCOMPARE(desktop.asked, 3);
+        QCOMPARE(c.setAnnounces(n.scope(), false), "");
+        QCOMPARE(desktop.asked, 3);
+        QCOMPARE(c.setAnnounces(n.scope(), true), "");
+        QCOMPARE(desktop.asked, 4);
+        QCOMPARE(c.setAnnounces(n.scope(), false), "");
+        QCOMPARE(c.saveHideRule({{"pattern", ""}, {"acts", true}, {"star", true}, {"scope", n.scope()}}), "");
+        QCOMPARE(desktop.asked, 4);
+        QCOMPARE(c.setAnnounces(n.scope(), true), "");
+        QVERIFY(c.announces(n.scope()));
+        QCOMPARE(desktop.asked, 5);
+        // The button in Settings. What was refused can only be allowed in the system's own settings.
+        c.allowNotifications();
+        QCOMPARE(desktop.asked, 6);
+        desktop.set(Notifier::State::Refused);
+        QCOMPARE(c.notifications(), "refused");
+        c.allowNotifications();
+        QCOMPARE(desktop.asked, 6);
+        QCOMPARE(desktop.opened, 1);
     }
     // Not all of many feeds, and not how many are left, as two may have the same name.
     void aSummaryNamesFourFeeds() {

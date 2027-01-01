@@ -2007,6 +2007,7 @@ Item {
             menu.close()
             tryVerify(() => !menu.opened)
         }
+        SignalSpy { id: menuToasts; target: App; signalName: "toast" }
         // The choice is a rule, so Settings and the menu show the same.
         function test_menuAnnouncesAFeedOrAFolder_data() { return [{ tag: "feed", kind: "feed", name: "Beta" }, { tag: "folder", kind: "folder", name: "Tech" }] }
         function test_menuAnnouncesAFeedOrAFolder(data) {
@@ -2031,14 +2032,19 @@ Item {
                 compare(App.setHideRuleEnabled(rule.id, false), "")       // as Settings does
                 open()
                 verify(!item().checked)
+                TestSeed.setNotifications("refused")
+                menuToasts.clear()
                 mouseClick(item())
                 tryVerify(() => !menu.opened)
                 verify(App.hideRules.length === 1 && App.hideRules[0].enabled)
+                compare(menuToasts.count, 1)
+                verify(menuToasts.signalArguments[0][0].startsWith("macOS blocks Rill's notifications."))
                 open()
                 mouseClick(item())
                 tryVerify(() => !menu.opened)
                 verify(App.hideRules.length === 1 && !App.hideRules[0].enabled)
             } finally {
+                TestSeed.setNotifications("available")
                 menu.close()
                 TestSeed.clearHideRules()
             }

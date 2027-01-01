@@ -28,7 +28,7 @@ QString withoutMarkup(QString text) {
 }
 }
 
-std::unique_ptr<Notifier> Notifier::create() { return std::make_unique<DBusNotifier>(QDBusConnection::sessionBus()); }
+std::unique_ptr<Notifier> Notifier::create(const QString&) { return std::make_unique<DBusNotifier>(QDBusConnection::sessionBus()); }
 
 DBusNotifier::DBusNotifier(const QDBusConnection& bus, QObject* parent)
     : Notifier(parent), m_bus(bus), m_watcher(kService, bus, QDBusServiceWatcher::WatchForOwnerChange) {
@@ -72,7 +72,7 @@ void DBusNotifier::look() {
 void DBusNotifier::setAvailable(bool available) {
     if (available == m_available) return;
     m_available = available;
-    emit availableChanged();
+    emit stateChanged();
 }
 
 void DBusNotifier::show(const QString& title, const QString& text, qint64 target) {

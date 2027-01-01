@@ -45,7 +45,10 @@ that brings it, like the other actions. Left out is what is read on the server, 
 be sent keeps it unread here. `Announcements` looks at each article as it is by then and leaves out the hidden
 ones and those read by anything but the rule that announces them. `Notifier` is the desktop's side. On Linux
 that is `org.freedesktop.Notifications`, always asked without waiting, so a service that hangs holds up
-nothing. The choice in the menu of a feed or folder has no state of its own: it is a rule with an empty
+nothing. On macOS it is `UNUserNotificationCenter`, which needs the app bundle and the person's permission.
+`AppController::askToNotify` asks for it once a rule is saved or switched on that needs it. Each notification goes to
+macOS whatever Rill last heard about the permission, because it can have changed since. It carries the name of its
+library, so that a click after a restart cannot open an article of another one. The choice in the menu of a feed or folder has no state of its own: it is a rule with an empty
 pattern (`AppController::announces`).
 
 These are not new, so no rule acts on them:

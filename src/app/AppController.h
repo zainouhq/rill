@@ -57,8 +57,8 @@ class AppController : public QObject {
     // Rules that hide articles or act on new ones, oldest first: {id, pattern, regex, enabled}, the fields {title,
     // summary, author, text, link}, {acts, markRead, star, saveLater, notify} and the scope, a key of ruleScopes().
     Q_PROPERTY(QVariantList hideRules READ hideRules NOTIFY hideRulesChanged)
-    // Whether the desktop shows notifications: "available", "unavailable" while no service does, or empty
-    // where Rill has none.
+    // Whether the desktop shows notifications: "available", "unavailable" while no service does, "unasked" or
+    // "refused" while macOS does not allow them, or empty where Rill has none.
     Q_PROPERTY(QString notifications READ notifications NOTIFY notificationsChanged)
 public:
     AppController(rill::Store& store, rill::SyncEngine& engine, Settings& settings, rill::ThemeProvider& theme,
@@ -277,6 +277,8 @@ public:
     Q_INVOKABLE QString saveHideRule(const QVariantMap& rule);
     Q_INVOKABLE QString setHideRuleEnabled(const QVariant& id, bool enabled);
     Q_INVOKABLE bool removeHideRule(const QVariant& id);
+    // Has macOS ask for permission to notify, or opens its settings once it was refused.
+    Q_INVOKABLE void allowNotifications();
     // Where a rule can apply, as a tree in display order: {key, name, kind, suffix, depth, path}. The key is ""
     // for everywhere, otherwise the kind and id, such as "feed:12". The suffix tells kinds apart in a label.
     Q_INVOKABLE QVariantList ruleScopes();
@@ -432,6 +434,7 @@ private:
     rill::ReaderExtractor* m_extractor;
     rill::OfflineImageCache* m_offline = nullptr;
     Updater* m_updater = nullptr;
+    void askToNotify(const rill::FilterRule& rule);
     std::unique_ptr<Announcements> m_announcements;
     WhatsNew m_whatsNew;
     QStringList m_renderedCopies;

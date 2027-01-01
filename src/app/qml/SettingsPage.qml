@@ -746,7 +746,7 @@ FocusScope {
                     title: "Rules"
                     icon: Icons.eyeSlash
                     aliases: "filters"
-                    entries: [[showRow, ""]].concat(App.notifications ? [[notifyRow, "notify announce desktop pause"]] : [])
+                    entries: [[showRow, ""]].concat(App.notifications ? [[notifyRow, "notify announce desktop pause allow permission macos"]] : [])
                              .concat([[addRuleRow, "hide phrase regex mark read star author folder"]])
                     Panel {
                         SettingRow {
@@ -762,8 +762,17 @@ FocusScope {
                             visible: App.notifications !== ""
                             label: "Show notifications"
                             hint: App.notifications === "unavailable" ? "Notifications are unavailable: no notification service is running on this desktop. Rules still do everything else."
+                                  : App.notifications === "refused" ? "macOS blocks Rill's notifications. Turn on Allow notifications for Rill in System Settings → Notifications. Rules still do everything else."
                                   : !App.settings.notifications ? "Paused. Rules still do everything else."
+                                  : App.notifications === "unasked" ? "macOS has to allow them first. Choose Allow, or save a rule with Notify."
                                   : "Rules with Notify announce new articles while Rill is open and its window is not active."
+                            SettingAction {
+                                objectName: "allowNotifications"
+                                visible: App.notifications === "unasked" || App.notifications === "refused"
+                                glyph: App.notifications === "refused" ? "System Settings" : "Allow"
+                                label: App.notifications === "refused" ? "Open System Settings" : "Allow notifications"
+                                onClicked: App.allowNotifications()
+                            }
                             Toggle { label: "Show notifications"; objectName: "showNotifications"; checked: App.settings.notifications; onToggled: function(c) { App.settings.notifications = c } }
                         }
                         Repeater {

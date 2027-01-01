@@ -184,7 +184,7 @@ everything new there.
 
 ### Notifications
 
-On Linux, a rule with **Notify** announces new articles on the desktop while Rill is open. For everything
+On Linux and macOS, a rule with **Notify** announces new articles on the desktop while Rill is open. For everything
 new in one feed or folder, choose **Notify about new articles** in its context menu. That switches a rule
 without a pattern on or off, and the rule is listed in Settings like the others. If a rule without a pattern
 already does something else with all articles of that feed or folder, it gets **Notify** instead.
@@ -196,6 +196,11 @@ when the refresh ends. A rule that marks articles as read and notifies still ann
 A name that contains a web address is replaced by the name of its website, because the address may carry a
 password or key. **Show notifications** in Settings → Rules pauses all of them and leaves the rules as they are.
 If no notification service runs on the desktop, Settings says so, and rules do everything else.
+
+macOS asks whether Rill may notify you when you first save or switch on a rule with **Notify**. If you refuse, rules
+still do everything else, and Settings → Rules has a button that opens the place in System Settings where you can
+allow it. A change there applies at once. Notifications that are still in Notification Center after you quit Rill
+start it again when you click them.
 
 ## Web page view
 
