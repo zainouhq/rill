@@ -1,5 +1,20 @@
 # Changes in Rill
 
+## 0.1.9
+
+- **Notifications on the Mac.** Choose **Notify about new articles** in the menu of a feed or folder, or add **Notify** to a rule. macOS then asks whether Rill may notify you. Rill announces new articles while it is open, and a click on a notification opens its article.
+- **A full menu bar on the Mac.** The menus at the top of the screen now hold Rill's commands and show their keys, so you can find one without knowing its key.
+- **`⌘M` and `⌘W` on the Mac.** `⌘M` minimizes the window. `⌘W` closes Settings if it is open, and otherwise the window.
+- **The feed list stays still.** It no longer jumps or flashes when a feed you have finished reading leaves it.
+- **No passwords in saved links.** If the address of a page you save to Read Later contains a user name and password, Rill uses them to fetch the page but no longer stores them.
+- **Story thumbnails load only from public addresses.** Rill skips images in your local network, unless they come from the feed's own server or through your Miniflux server.
+
+### Good to know
+
+- **On the Mac, moving a feed or folder is now `⇧⌘M`.** It was `⌘M` before.
+- **Links that Rill 0.1.8 or older saved with a password keep it.** To get rid of it, delete the page and save it again. Its tags, highlights and notes go with it.
+- **The Windows installer is unsigned.** Windows may show a warning. Smart App Control blocks installation when enabled.
+
 ## 0.1.8
 
 - **Rules that do the work for you.** A rule can now mark new articles as read, star them or save them to Read Later, as well as hide articles. It can look at the author, text and link too, and apply everywhere or only in one account, folder or feed. The editor in **Settings → Rules** shows which articles match before you save.
