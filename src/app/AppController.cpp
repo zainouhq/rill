@@ -1925,9 +1925,9 @@ QVariantMap AppController::storyThumbnail(const QVariant& id) const {
         const QString path = urls.first().path(QUrl::FullyEncoded), base = QUrl(account->endpoint).path(QUrl::FullyEncoded);
         return account->kind == "miniflux" && holds(account->endpoint) && path.startsWith(base) && names.match(path.mid(base.size())).hasMatch();
     };
-    // The feed's own address counts where the person chose it. FreshRSS takes over a new one that the feed names.
-    const bool chosen = account && (account->kind == "local" || account->kind == "miniflux");
-    const bool own = chosen && (proxied() || holds(feed->url));
+    // The feed's own address counts where the feed cannot change it later. FreshRSS takes over a new one that the feed names.
+    const bool fixed = account && (account->kind == "local" || account->kind == "miniflux");
+    const bool own = fixed && (proxied() || holds(feed->url));
     return {{"url", urls.first()}, {"ownServer", own}};
 }
 
