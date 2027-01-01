@@ -37,6 +37,26 @@ QUrl readLaterUrl(const QString& input) {
     return url;
 }
 
+QString withoutLoginOf(const QUrl& address, const QString& html) {
+    // The browser writes some characters of a login in another way than QUrl, and no ":" before an empty password.
+    const auto plain = [](const QString& login) {
+        const QString text = QUrl::fromPercentEncoding(login.toUtf8());
+        return text.endsWith(':') ? text.chopped(1) : text;
+    };
+    const QString login = plain(address.userInfo(QUrl::FullyEncoded));
+    if (login.isEmpty()) return html;
+    static const QRegularExpression logins("https?://([^/?#@\"<>\\s]+@)", QRegularExpression::CaseInsensitiveOption);
+    QString out;
+    qsizetype from = 0;
+    for (auto it = logins.globalMatch(html); it.hasNext();) {
+        const auto match = it.next();
+        if (plain(match.captured(1).chopped(1).replace("&amp;", "&")) != login) continue;
+        out += QStringView(html).mid(from, match.capturedStart(1) - from);
+        from = match.capturedEnd(1);
+    }
+    return out + QStringView(html).mid(from);
+}
+
 QUrl canonicalFeedUrl(QUrl url) {
     url.setFragment({});
     if (url.path().isEmpty() && isWebUrl(url)) url.setPath(QStringLiteral("/"));

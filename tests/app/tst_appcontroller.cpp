@@ -5646,6 +5646,21 @@ private slots:
         QCOMPARE(e.extractor.asked, QUrl("https://new:pw@example.test/app"));
         QCOMPARE(e.store.articles({ViewKind::ReadLater}).size(), 4);
         QTRY_COMPARE(toast.count(), 5);
+        // The links in the text repeat the login used. It is stored only if the link already has it.
+        const auto text = [&](const QString& url, const QString& html) {
+            e.extractor.result = ExtractResult{true, "Title", QString(), html, QString()};
+            const int shown = toast.count();
+            if (!e.c.addReadLater(url) || !QTest::qWaitFor([&] { return toast.count() > shown; })) return QString();
+            for (const auto& a : e.store.articles({ViewKind::ReadLater}))
+                if (QUrl(a.url).path() == QUrl(url).path()) return e.store.article(a.id)->contentHtml + e.store.article(a.id)->readerHtml;
+            return QString();
+        };
+        const QString used = "<img src=\"https://new:pw@example.test/i.png\">", clean = "<img src=\"https://example.test/i.png\">", old = "<img src=\"https://me:SECRET@example.test/i.png\">";
+        QCOMPARE(text("https://new:pw@example.test/text", used), clean + clean);
+        QCOMPARE(text("https://new:pw@example.test/app", used), clean + clean);
+        QCOMPARE(text("https://example.test/app", old), old + old);
+        QCOMPARE(text("https://me:SECRET@example.test/app", old), old + old);
+        QCOMPARE(text("https://example.test/shown", used), used + used);       // the page's own words
     }
     // A link saved with its section by an earlier version keeps it: it may be tagged, or synced by that link.
     void savingLeavesEarlierLinksAlone() {

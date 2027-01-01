@@ -284,8 +284,7 @@ public:
     // revived before one for `url`, and keeps its link: earlier versions stored a page's #section.
     // A login in `url` is not stored, because the link syncs. Given `exact`, a row that an earlier version
     // stored with a login is revived too, whatever login the address has now, and keeps its link.
-    // `title` does not replace the one a rule saved the link with. Links in `html` to the page's own site lose
-    // their login, unless the stored link has one.
+    // `title` does not replace the one a rule saved the link with.
     qint64 saveReadLater(qint64 feedId, const QString& url, qint64 now, const QString& exact = {});
     void setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html);
     // Read Later pages with their stored copies, most recently saved first, one at a time: `visit`
