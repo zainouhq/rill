@@ -92,6 +92,7 @@ sets 0.1.0 0.1.0
 touch windows/extra
 expect 1 "other files than their checksums name" "${assemble[@]}"
 for wrong in linux/Rill-0.0.8-x86_64-from-0.0.7.patch macos/Rill-0.1.0-macos-universal.dmg \
+    macos/Rill-0.0.8-macos-arm64-from-0.0.7.patch \
     macos/Rill-0.1.0-macos-arm64-from-0.0.8.patch macos/Rill-0.1.0-macos-x86_64-from-.patch; do
     sets 0.1.0 0.1.0
     echo patch > "$wrong"
