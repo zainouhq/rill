@@ -176,11 +176,12 @@ Rectangle {
     property string shownView
     property var places: new Map()              // where each row was drawn before a change
     property var inView: []                     // the rows in view then, from the top, with their y
-    // Without those removed, or not placed yet.
+    // Without those not placed yet.
     function rows() { return Array.from(list.contentItem.children).filter(c => c instanceof SidebarRow && c.index >= 0 && list.itemAtIndex(c.index) === c) }
+    function leavingRows() { return Array.from(list.contentItem.children).filter(c => c instanceof SidebarRow && c.index < 0) }   // fading out
     function remember() {
         const all = rows()
-        all.forEach(row => places.set(row, row.y + row.lag))
+        all.concat(leavingRows()).forEach(row => places.set(row, row.y + row.lag))
         inView = all.filter(row => row.y + row.height > list.contentY && row.y < list.contentY + list.height)
                     .sort((a, b) => a.y - b.y).map(row => ({ row, y: row.y }))
     }
@@ -198,6 +199,7 @@ Rectangle {
         // would fall behind, so only the first slide of a run starts so.
         const all = rows(), curve = glide.running || all.some(row => row.sliding) ? Style.easeOutQuint : Style.easeInOutCubic
         all.forEach(row => row.settle(Style.reduceMotion || still ? row.y : places.has(row) ? places.get(row) + moved : undefined, curve))
+        leavingRows().forEach(row => { if (places.has(row)) row.hold(places.get(row) + moved) })   // fade where they were
         places.clear()
         inView = []
         syncSelection()
@@ -205,8 +207,8 @@ Rectangle {
         const end = list.originY + list.contentHeight - list.height
         const to = Math.max(list.originY, Math.min(aim, end))
         // Rows gone from a list scrolled to its end: move with the rows closing the gap, not ahead of them.
-        if (to !== aim) slide(y, to, still ? 0 : Style.folder, curve)
-        else if (moved && glide.running) slide(y, aim, Style.selectionMove, Style.easeOutQuint)
+        // They have just started anew, so a slide under way does too.
+        if (to !== aim || glide.running) slide(y, to, still ? 0 : Style.folder, curve)
         else if (list.contentY !== y) list.contentY = y    // the layout keeps it inside the list, a slide may not be there yet
         still = false
         if (leading || hidden && openView() === shownView) reveal()   // hidden: its folder unfolds
@@ -354,6 +356,7 @@ Rectangle {
         }
         acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
         onMovementStarted: glide.stop()
+        onHeightChanged: if (glide.running) { glide.complete(); returnToBounds() }   // its target may now be past the end
         onContentYChanged: {
             if (drag.active && pane.reordering)
                 pane.pointAt(drag.centroid.position.x, drag.centroid.position.y - list.y)
@@ -399,6 +402,7 @@ Rectangle {
                 if (from === undefined && added) appear.start()
                 added = false
             }
+            function hold(from) { catchUp.stop(); lag = from - y }
             onActivated: if (!drag.cancelled) pane.selectRow(index)
             onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) { pane.openMenu(index, false) }
@@ -460,7 +464,8 @@ Rectangle {
                 // A passive grab can see the same press as an adjacent divider.
                 if (p.x < Style.splitterMargin || p.x >= list.width - Style.splitterMargin ||
                         p.y < 0 || p.y >= list.height) return
-                const row = list.indexAt(p.x, p.y + list.contentY)
+                const y = p.y + list.contentY                    // where rows are drawn: they may be sliding
+                const row = pane.rows().find(c => y >= c.y + c.lag && y < c.y + c.lag + c.height)?.index ?? -1
                 if (list.model.canDrag(row)) {
                     pressedKind = pane.roleAt(row, Qt.UserRole + 6)
                     pressedId = pane.roleAt(row, Qt.UserRole + 5)

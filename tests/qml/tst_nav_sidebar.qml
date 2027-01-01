@@ -1227,6 +1227,8 @@ Item {
                     {tag: "another mode drops the open feed", at: 7, top: 90, leave: 7, start: 0, mode: 1},
                     {tag: "another mode drops the open feed, end", leave: 9, start: 0, mode: 1},
                     {tag: "last of its folder", at: 1, top: 90, leave: 1, open: 3, folder: true},
+                    {tag: "at the top", at: 7, top: 0, leave: 7, open: 8}, {tag: "last of its folder, header above", at: 1, top: 0, leave: 1, open: 3, folder: true},
+                    {tag: "fold a folder, header above", at: 4, top: 0, fold: "Design"},
                     {tag: "off screen above", at: 7, top: 90, leave: 0, open: 7},
                     {tag: "new feed above", at: 7, top: 90, sync: true}, {tag: "new feed above, end", sync: true},
                     {tag: "new feed above, reduced motion", at: 7, top: 90, sync: true, reduced: true}]
@@ -1267,12 +1269,12 @@ Item {
                 wait(300)
                 Style.reduceMotion = !!data.reduced
                 lv.positionViewAtEnd()
-                if (data.top) {
+                if (data.top !== undefined) {
                     lv.positionViewAtIndex(App.sidebar.rowForView(5, feeds[data.at]), ListView.Beginning)
                     lv.contentY -= data.top
                 }
                 wait(50)
-                const before = App.sidebar.rowCount(), first = places()
+                const before = App.sidebar.rowCount(), first = places(), drawn = new Map(sb.rows().map(c => [c, c.mapToItem(lv, 0, 0).y]))
                 still = !!data.reduced || data.mode !== undefined
                 const moved = data.order ? "feed " + role(App.sidebar.rowForView(5, feeds[data.from ?? 8]), 2) : ""
                 win.afterAnimating.connect(look)
@@ -1283,6 +1285,7 @@ Item {
                 else if (data.order) verify(App.sidebar.reorder(App.sidebar.rowForView(5, feeds[data.from ?? 8]), App.sidebar.rowForView(5, feeds[data.to ?? 6]), data.to ? "after" : "before"))
                 else sb.selectRow(App.sidebar.rowForView(5, feeds[data.open]))
                 if (data.mode === undefined) compare(App.sidebar.rowCount(), before + (data.sync ? 1 : data.order ? 0 : data.fold ? (data.unfold ? 3 : -3) : data.folder ? -2 : -1))
+                sb.leavingRows().forEach(c => { if (c.visible && drawn.has(c)) fuzzyCompare(c.mapToItem(lv, 0, 0).y, drawn.get(c), 1, "a leaving row") })
                 look()                                              // whatever is put right later, a frame can come before it
                 win.update()
                 wait(400)
@@ -1452,8 +1455,8 @@ Item {
             for (let i = 0; i < 40; ++i) {
                 if (data.step > 0) sb.next(); else sb.previous()
                 wait(data.ms)
-                const row = list.itemAtIndex(sb.currentRow)
-                worst = Math.max(worst, !row ? 9999 : row.y + row.height - list.contentY - list.height, !row ? 0 : list.contentY - row.y)
+                const top = sb.rowTop(sb.currentRow)                 // the view may not have the row yet
+                worst = Math.max(worst, top + Style.subscriptionRowHeight("feed") - list.contentY - list.height, list.contentY - top)
             }
             verify(worst < 80, "the selected row was " + worst + " outside the list")
             wait(400)
@@ -1524,11 +1527,12 @@ Item {
             } finally { Style.reduceMotion = motion }
         }
         // The same guess in the states no one thinks of. The seed is fixed, so a failure repeats.
-        function test_changesInAnyOrderLeaveNoGap_data() { return [{tag: "1", seed: 1}, {tag: "2", seed: 2}, {tag: "3", seed: 3}] }
+        function test_changesInAnyOrderLeaveNoGap_data() { return [{tag: "1", seed: 1}, {tag: "2", seed: 2}, {tag: "3", seed: 3}, {tag: "long, 1", seed: 1, long: true}, {tag: "long, 2", seed: 2, long: true}, {tag: "long, 3", seed: 3, long: true}, {tag: "long, 4", seed: 4, long: true}] }
         function test_changesInAnyOrderLeaveNoGap(data) {
             const list = listView(), fallbackDark = Theme.dark, account = TestSeed.addDesktopLibrary(), steps = []
             let seed = data.seed * 7919
             const pick = n => { seed = seed * 48271 % 2147483647; return seed % n }
+            if (data.long) longLibrary(Array(10).fill(15))
             try {
                 root.height = 260
                 const feeds = unreadLibrary(account), folders = []
@@ -1540,7 +1544,7 @@ Item {
                     else if (step === 2) App.sidebar.toggleFolder(folders[pick(folders.length)])
                     else if (step === 3) App.accountFilter = pick(2) ? account : 0
                     else if (step === 4) sb.previous()
-                    else list.contentY = Math.max(list.originY, Math.min(list.originY + pick(500), list.originY + list.contentHeight - list.height))
+                    else list.contentY = Math.max(list.originY, Math.min(list.originY + pick(data.long ? 5000 : 500), list.originY + list.contentHeight - list.height))
                     steps.push(step)
                     if (pick(3) === 0) wait(pick(20))
                     let last = null
@@ -1583,7 +1587,10 @@ Item {
                 compare(rowOf("feed", "n1-0"), -1)
                 wait(400)
                 list.positionViewAtIndex(rowOf("feed", "n2-0"), ListView.Beginning); wait(100)
-                const names = ["n2-0", "n2-3", "n2-8"], y = names.map(at), stay = () => names.forEach((name, i) => fuzzyCompare(at(name), y[i], 1, name))
+                const names = ["n2-0", "n2-3", "n2-8"], y = names.map(at), stay = () => names.forEach((name, i) => {
+                    fuzzyCompare(at(name), y[i], 1, name)
+                    compare(list.itemAtIndex(rowOf("feed", name)).opacity, 1, name)
+                })
                 fuzzyCompare(y[0], 0, 1)
                 if (data.how === "another mode") App.viewMode = 0
                 else if (data.how === "sync") TestSeed.addUnread(others)
@@ -1600,28 +1607,76 @@ Item {
             } finally { Style.reduceMotion = motion }
         }
         // The list slides to its new end, and another change lands: the layout alone would take it there at once.
-        function test_changeDuringTheSlideToTheEnd_data() { return [{tag: "feed removed", remove: true}, {tag: "folder folds"}] }
+        // The rows closing the gap start anew then, so the list has to as well, or they run ahead and come back.
+        function test_changeDuringTheSlideToTheEnd_data() {
+            const r = []
+            for (const [fold, row, by] of [["F9", "n8-5", 180], ["F8", "n9-2", 0]]) for (const remove of [true, false])
+                r.push({tag: `${row}, ${remove ? "feed removed" : "folder folds"}`, fold, row, by, remove})
+            return r
+        }
         function test_changeDuringTheSlideToTheEnd(data) {
             const list = listView(), win = list.Window.window, seen = []
             longLibrary()
-            const last = role(rowOf("folder", "F9"), 5), other = data.remove ? role(rowOf("feed", "n0-2"), 5) : role(rowOf("folder", "F1"), 5)
+            const folds = role(rowOf("folder", data.fold), 5), other = data.remove ? role(rowOf("feed", "n0-2"), 5) : role(rowOf("folder", "F1"), 5)
+            root.height = 600                                        // all of F8 and F9 in view
             list.positionViewAtEnd(); wait(200)
-            const row = list.itemAtIndex(rowOf("feed", "n8-5")), look = () => seen.push(row.mapToItem(list, 0, 0).y)
+            const row = list.itemAtIndex(rowOf("feed", data.row)), look = () => seen.push(row.mapToItem(list, 0, 0).y)
             look()
             win.afterAnimating.connect(look)
             try {
-                App.sidebar.toggleFolder(last); look()
+                App.sidebar.toggleFolder(folds); look()
                 fuzzyCompare(seen[1], seen[0], 1)
-                tryVerify(() => seen[seen.length - 1] > seen[0] + 20, 1000, "the list does not slide")
+                const end = () => list.contentY - (list.originY + list.contentHeight - list.height)   // how far it still has to go
+                tryVerify(() => end() < 160, 1000, "the list does not slide")
+                verify(end() > 20, "the slide was over: " + seen)
                 const y = row.mapToItem(list, 0, 0).y
                 if (data.remove) TestSeed.removeFeed(other)
                 else App.sidebar.toggleFolder(other)
                 fuzzyCompare(row.mapToItem(list, 0, 0).y, y, 1)
-                verify(y < seen[0] + 150, "the slide was over: " + seen)
                 wait(400)
             } finally { win.afterAnimating.disconnect(look) }
-            fuzzyCompare(seen[seen.length - 1], seen[0] + 180, 1)
-            seen.forEach((y, i) => verify(!i || y >= seen[i - 1] - 1, "went back: " + seen))
+            fuzzyCompare(seen[seen.length - 1], seen[0] + data.by, 1)
+            seen.forEach((y, i) => verify(!i || y >= seen[i - 1] - 1 && y <= seen[0] + data.by + 1, "went back: " + seen))
+        }
+        // Rows still slide after a fold. A press takes the one drawn under it.
+        function test_dragStartedWhileRowsSlide() {
+            const list = listView()
+            longLibrary()
+            root.height = 600; wait(50)
+            App.sidebar.toggleFolder(role(rowOf("folder", "F0"), 5))
+            const row = list.itemAtIndex(rowOf("feed", "n1-0")), p = row.mapToItem(sb, 60, row.height / 2)
+            verify(row.lag > 100 && p.y < sb.height)
+            mousePress(sb, p.x, p.y)
+            mouseMove(sb, p.x, p.y + 15); mouseMove(sb, p.x, p.y + 25)
+            try {
+                verify(sb.reordering)
+                compare(String(sb.sourceId), String(row.model.itemId))
+            } finally { sb.cancelMove(); mouseRelease(sb, p.x, p.y + 25) }
+        }
+        function test_windowGrowsDuringTheSlideToAFeed() {
+            const list = listView()
+            longLibrary()
+            root.height = 300
+            list.positionViewAtIndex(rowOf("folder", "F8"), ListView.Beginning); wait(100)
+            App.selectView(5, role(rowOf("feed", "n9-5"), 5)); wait(50)
+            root.height = 500; wait(400)
+            fuzzyCompare(list.contentY, list.originY + list.contentHeight - list.height, 1)
+            verify(inView(list, sb.currentRow))
+        }
+        function test_topRowLeavesAndTheNextOnesStay() {
+            const list = listView(), at = name => list.itemAtIndex(rowOf("feed", name))?.mapToItem(list, 0, 0).y ?? NaN
+            longLibrary()
+            const feeds = []
+            for (let i = 0; i < App.sidebar.rowCount(); ++i) if (role(i, 1) === "feed" && role(i, 2) !== "n5-0") feeds.push(role(i, 5))
+            TestSeed.addUnread(feeds)
+            list.positionViewAtIndex(rowOf("feed", "n5-0"), ListView.Beginning); wait(100)
+            const y = at("n5-1")
+            fuzzyCompare(y, 30, 1)
+            App.viewMode = 1
+            compare(rowOf("feed", "n5-0"), -1)
+            fuzzyCompare(at("n5-1"), y, 1)
+            wait(300)
+            fuzzyCompare(at("n5-1"), y, 1)
         }
         // The list slides to its new end when rows above those it has unfold.
         function test_guessDuringASlide() {

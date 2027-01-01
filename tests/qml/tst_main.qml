@@ -748,6 +748,24 @@ TestCase {
         }
     }
 
+    function test_viewAccountShowsTheTopAtOnce() {
+        const fallbackDark = Theme.dark, account = TestSeed.addDesktopLibrary()
+        try {
+            const win = makeWin(1280, true), sidebar = win.parts.sidebar
+            win.height = 420
+            activate(win)
+            const list = Array.from(sidebar.children).find(c => c.model === App.sidebar)
+            list.positionViewAtEnd(); wait(50)
+            verify(list.contentY > list.originY + 100)
+            win.viewAccount(account)
+            compare(App.accountFilter, account)
+            compare(list.contentY, list.originY)
+        } finally {
+            App.accountFilter = 0
+            TestSeed.clearDesktopLibrary(account, fallbackDark)
+        }
+    }
+
     function test_emptySearchIsNotFirstLaunch() {
         const remote = TestSeed.addRemoteAccount()
         try {
