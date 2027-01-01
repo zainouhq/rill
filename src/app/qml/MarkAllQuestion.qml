@@ -11,6 +11,7 @@ Rectangle {
     property int count: 0
     property bool inTitleBar: false
     property bool typing: false              // asked while the search field had the keys, where A is a letter
+    property bool fromFocusedButton: false   // asked with a key on the icon, where a second Enter is a double click
     readonly property color surface: inTitleBar ? Theme.background : color
     readonly property string action: "Mark " + count + " as read"
     signal answered(bool yes)
@@ -25,9 +26,10 @@ Rectangle {
     Accessible.description: "Enter confirms, Escape cancels"
     Accessible.focusable: true
 
-    function ask(n, whileTyping = false) {
+    function ask(n, whileTyping = false, onButton = false) {
         count = n
         typing = whileTyping
+        fromFocusedButton = onButton
         open = true
         settling.restart()
         forceActiveFocus()
@@ -63,8 +65,9 @@ Rectangle {
     Keys.onLeftPressed: cancel.forceActiveFocus(Qt.BacktabFocusReason)
     Keys.onRightPressed: confirm.forceActiveFocus(Qt.TabFocusReason)
     Keys.onEscapePressed: event => { if (!event.isAutoRepeat) answered(false) }
-    Keys.onReturnPressed: event => { if (!event.isAutoRepeat) answered(true) }
-    Keys.onEnterPressed: event => { if (!event.isAutoRepeat) answered(true) }
+    function enter(event) { if (!event.isAutoRepeat && !(fromFocusedButton && settling.running)) answered(true) }
+    Keys.onReturnPressed: event => enter(event)
+    Keys.onEnterPressed: event => enter(event)
 
     component Choice: ToolButton {
         anchors.verticalCenter: parent.verticalCenter

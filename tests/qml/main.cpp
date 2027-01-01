@@ -562,8 +562,9 @@ public:
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_E, Qt::ControlModifier, "e", true);
     }
     // Held, by way of the window's shortcuts.
-    Q_INVOKABLE void repeatA() {
-        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_A, Qt::NoModifier, "a", true);
+    // The A key, held. In another keyboard layout it types another letter.
+    Q_INVOKABLE void repeatA(const QString& letter) {
+        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key(letter.at(0).toUpper().unicode()), Qt::NoModifier, letter, true);
     }
     Q_INVOKABLE void repeatSpace() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);

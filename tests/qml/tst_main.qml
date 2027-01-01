@@ -5659,6 +5659,7 @@ TestCase {
         verify(data.tag === "focused button" ? button.activeFocus : list.activeFocus)
 
         start()
+        if (data.tag === "focused button") wait(1050)       // see test_markAllReadIgnoresSlips
         keyClick(Qt.Key_Return)
         verify(!question.open)
         compare(App.unreadCountInView(3, 0), 0)
@@ -5690,11 +5691,22 @@ TestCase {
         activate(win)
         keyClick(Qt.Key_A)
         keyClick(Qt.Key_A)
-        TestSeed.repeatA()
+        for (const letter of ["a", "ф"]) TestSeed.repeatA(letter)
         verify(question.open)
         TestSeed.repeatKey(Qt.Key_Return)
         verify(question.open)
         compare(App.unreadCountInView(3, 0), 4)
+        keyClick(Qt.Key_Escape)
+        // Enter pressed twice on the button, which is how the keyboard double-clicks.
+        button.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Return)
+        verify(question.open)
+        compare(App.unreadCountInView(3, 0), 4)
+        keyClick(Qt.Key_Escape)
+        verify(!question.open && button.activeFocus)
+        win.focusPane(2)
+        keyClick(Qt.Key_A)
         // Space goes on reading: with no article open, to the first one.
         keyClick(Qt.Key_Space)
         verify(!question.open)
@@ -5788,7 +5800,10 @@ TestCase {
                 {tag: "account", leave: win => App.accountFilter = App.accountDetails(App.feedDetails(bulkFeed).accountId).id},
                 {tag: "one column", leave: win => { win.focusedPane = 3; win.width = 480 }},
                 {tag: "click", leave: win => mouseClick(win.parts.list, 100, 200)},
-                {tag: "right click", leave: win => mouseClick(win.parts.list, 100, 200, Qt.RightButton)},
+                {tag: "right click", leave: win => {
+                    mouseClick(win.parts.list, 100, 200, Qt.RightButton)
+                    verify(!win.menuOpen && win.parts.view.activeFocus)
+                }},
                 // Before the first frame of the fade, when the scrim is still fully transparent.
                 {tag: "click at once", leave: win => {
                     win.parts.list.markAllQuestion.answered(false)
