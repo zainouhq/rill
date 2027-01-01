@@ -2102,7 +2102,8 @@ bool AppController::saveReadLater(const QString& url, Callback<SavedLink> done) 
     if (id <= 0) { done(Result<SavedLink>::failure("Could not save the link")); return false; }
     if (!m_extractor) { done(Result<SavedLink>::success({id, false, false, "reader unavailable"})); return true; }
     // An earlier version may have stored the login that the page needs.
-    const QUrl stored = target.userInfo().isEmpty() ? QUrl(m_store.article(id)->url) : QUrl();
+    const auto earlier = target.userInfo().isEmpty() ? m_store.article(id) : std::nullopt;
+    const QUrl stored = earlier ? QUrl(earlier->url) : QUrl();
     m_extractor->extract(stored.userInfo().isEmpty() ? target : stored, [this, id, done](ExtractResult r) {
         auto save = [this, id, done, r = std::move(r)] {
             const auto saved = m_store.article(id);

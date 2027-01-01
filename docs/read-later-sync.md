@@ -84,8 +84,9 @@ To take everything with you, use Settings → Import & export → **Export Read 
   on a computer whose changes don't arrive.
 - **A very large first sync** can hold up an edit for a few seconds. With many thousands of links Rill may
   ask you to try the edit again.
-- **A link with a password in it**, such as `https://name:password@example.org/page`, was saved and synced as it was by
-  Rill 0.1.8 and older. It stays that way. To get rid of it, delete the page and save it again. The folder can keep the
-  deleted link for months, so change the password if someone else can read the folder.
+- **A link with a password in it**, such as `https://name:password@example.org/page`, was saved as it was by Rill 0.1.8
+  and older. It stays that way, and syncs, also when you turn on sync later. To get rid of it, delete the page and save
+  it again. Its tags, highlights and notes go with it. The folder can keep the deleted link for months, so change the
+  password if someone else can read the folder.
 - Links longer than 8,192 characters and links that are not web addresses stay on this computer.
 - A library opened with `--db :memory:` cannot sync.

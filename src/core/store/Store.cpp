@@ -2319,9 +2319,10 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
     if (!beginBulk(true)) return 0;
     qint64 id = 0;
     QSqlQuery find(m_db);
-    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?) ORDER BY guid = ? DESC, guid = ? DESC LIMIT 1");
+    const QString section = withoutLogin(exact);
+    find.prepare("SELECT id FROM articles WHERE feed_id = ? AND guid IN (?, ?, ?, ?) ORDER BY guid = ? DESC, guid = ? DESC, guid = ? DESC LIMIT 1");
     find.addBindValue(feedId);
-    for (const auto& address : {exact, url, link, exact, url}) find.addBindValue(address);
+    for (const auto& address : {exact, url, section, link, exact, url, section}) find.addBindValue(address);
     if (!exec(find, "saveReadLater/find")) return endBulk(false), 0;
     if (find.next()) id = find.value(0).toLongLong();
     find.finish();
@@ -2330,7 +2331,6 @@ qint64 Store::saveReadLater(qint64 feedId, const QString& url, qint64 now, const
         find.prepare("SELECT id, guid FROM articles WHERE feed_id = ? AND guid LIKE '%://%@%' ORDER BY id DESC");
         find.addBindValue(feedId);
         if (!exec(find, "saveReadLater/login")) return endBulk(false), 0;
-        const QString section = withoutLogin(exact);
         while (!id && find.next())
             if (const QString stored = withoutLogin(find.value(1).toString()); stored == link || stored == section) id = find.value(0).toLongLong();
         find.finish();
@@ -2394,7 +2394,17 @@ bool Store::saveForRule(const ArticleRecord& article, int& saved) {
     return true;
 }
 
-void Store::setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& html) {
+// The reader resolves relative links against the address it fetched, login included.
+static QString withoutLogins(QString html, const QUrl& page) {
+    if (!page.userInfo().isEmpty() || page.host().isEmpty()) return html;
+    const QRegularExpression login(QStringLiteral("(https?://)[^/?#@\"'<>\\s]*@(?=%1(?![\\w.-]))")
+                                       .arg(QRegularExpression::escape(page.host(QUrl::FullyEncoded))), QRegularExpression::CaseInsensitiveOption);
+    return html.replace(login, QStringLiteral("\\1"));
+}
+
+void Store::setReadLaterContent(qint64 articleId, const QString& title, const QString& author, const QString& text) {
+    const auto saved = article(articleId);
+    const QString html = saved ? withoutLogins(text, QUrl(saved->url)) : text;
     // An empty field is no content: keep whatever an earlier save stored rather than blank it.
     const QVariant content = nullIfEmpty(html);
     QSqlQuery q(m_db);

@@ -3843,9 +3843,25 @@ private slots:
         }
         for (const QString& given : {part, QString("https://x/section#part")}) QCOMPARE(save(given, 31), section);
         QCOMPARE(all(), count);
+        // One with its section and without a login.
+        const auto plain = save("https://x/plain", 32);
+        QVERIFY(restore(plain, "https://x/plain#part"));
+        QCOMPARE(save("https://me:SECRET@x/plain#part", 33), plain);
+        QCOMPARE(all(), count + 1);
+        // The text of a page fetched with a login: links to its site lose it, others and the text stay.
+        const QString body = "<p>me@x <a href=\"https://me:SEC%40&amp;RET@x/a\">a</a> <img src=\"https://SECRET@x:8080/b.png\" srcset=\"https://me:SECRET@x/c 1x, https://me:SECRET@x/d 2x\">"
+                             "<a href=\"https://me:pw@x.example/e\">e</a> <a href=\"https://y/?u=https://x/@f\">f</a></p>";
+        s.setReadLaterContent(plain, {}, {}, body);
+        const QString clean = "<p>me@x <a href=\"https://x/a\">a</a> <img src=\"https://x:8080/b.png\" srcset=\"https://x/c 1x, https://x/d 2x\">"
+                              "<a href=\"https://me:pw@x.example/e\">e</a> <a href=\"https://y/?u=https://x/@f\">f</a></p>";
+        QCOMPARE(s.article(plain)->readerHtml, clean);
+        QCOMPARE(s.article(plain)->contentHtml, clean);
+        s.setReadLaterContent(earlier, {}, {}, body);          // its own address has one, which its images need
+        QCOMPARE(s.article(earlier)->readerHtml, body);
+        s.setReadLaterContent(earlier, {}, {}, "<p>Text</p>");
         // Another page, and an address with an @ elsewhere, are not that one.
         for (const QString& given : {"https://x/earlier/2", "https://x/@earlier", "http://x/earlier", "https://y/earlier"}) QVERIFY(save(given, 40) != earlier);
-        QCOMPARE(all(), count + 4);
+        QCOMPARE(all(), count + 5);
     }
     // Nor does an address that stands for a title bring its login along. The page gives the link a title.
     void aRuleSavesNoAddressAsTitle() {
