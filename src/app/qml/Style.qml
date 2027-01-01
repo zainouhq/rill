@@ -102,6 +102,11 @@ QtObject {
     function activeButtonText(background) {
         return readable(Theme.accent, Qt.tint(background, Theme.withAlpha(Theme.foreground, fillSelected)))
     }
+    function subscriptionRowHeight(kind) {
+        if (kind === "account") return fit(desktop.macOS ? 79 : 50)
+        if (desktop.macOS) return fit(kind === "folder" ? 39 : 33)
+        return fit(kind === "smart" || kind === "folder" ? 34 : 30)
+    }
     function rowFill(selected, focused, hovered) {
         if (selected) return focused ? desktop.selectionFill : desktop.inactiveFill
         return Theme.withAlpha(Theme.foreground, hovered ? 0.055 : 0)

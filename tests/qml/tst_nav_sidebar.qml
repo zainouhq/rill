@@ -44,6 +44,7 @@ Item {
             TestSeed.resetSubscriptions()
             setTechExpanded(true)
             App.selectView(3, 0)
+            sb.show(0)                // ends a slide, which would go on in the next test
         }
 
         function test_folderIconsAfterCollapse_data() {
@@ -726,7 +727,7 @@ Item {
                 for (let i = 10; i < 30; ++i) ids.push(App.saveFolder(0, "Item " + i, parent))
                 const ix = App.sidebar.rowForView(4, ids[20])
                 lv.positionViewAtEnd()
-                tryVerify(() => lv.contentY > 200 && !!lv.itemAtIndex(ix))
+                tryVerify(() => lv.contentY - lv.originY > 200 && !!lv.itemAtIndex(ix))
                 const from = lv.itemAtIndex(ix), to = lv.itemAtIndex(ix - 2)
                 const a = from.mapToItem(sb, 75, from.height / 2)
                 const b = to.mapToItem(sb, 75, 3)
@@ -892,6 +893,7 @@ Item {
                 const row = rowOf("folder", "Item 4")
                 lv.positionViewAtIndex(row - 2, ListView.Beginning)
                 tryVerify(() => !!lv.itemAtIndex(row + 2))
+                wait(200)                                            // a row created during the wheel's scroll would cut it short
                 const item = lv.itemAtIndex(row + 2), folder = lv.itemAtIndex(row)
                 const from = item.mapToItem(sb, 80, item.height / 2)
                 const to = folder.mapToItem(sb, 80, folder.height / 2)
@@ -1215,7 +1217,7 @@ Item {
                     {tag: "open one above", at: 3, top: 90, leave: 3, open: 2}, {tag: "end", leave: 9, open: 8},
                     {tag: "end, reduced motion", leave: 9, open: 8, reduced: true},
                     {tag: "end, open one out of view", leave: 9, open: 3, reveals: true},
-                    {tag: "end, fold a folder", fold: "Culture"}, {tag: "another mode", at: 7, top: 90, leave: 0, mode: 0}, {tag: "another mode, end", leave: 9, mode: 0},
+                    {tag: "end, fold a folder", fold: "Culture"}, {tag: "fold a folder", at: 2, top: 90, fold: "Design"}, {tag: "unfold a folder", at: 2, top: 90, fold: "Design", unfold: true}, {tag: "another mode", at: 7, top: 90, leave: 0, mode: 0}, {tag: "another mode, end", leave: 9, mode: 0},
                     {tag: "another order", at: 7, top: 90, order: true}, {tag: "another order, end", order: true},
                     {tag: "open feed moves out of view", order: true, from: 1, to: 3}, {tag: "the one before the open feed moves", order: true, from: 0, to: 1, view: 1},
                     {tag: "open feed moves far", order: true, from: 1, to: 5}, {tag: "open feed moves up", order: true, from: 4, to: 1},
@@ -1235,12 +1237,17 @@ Item {
             const places = () => {
                 const at = {}
                 Array.from(lv.contentItem.children).forEach(c => {
-                    if (c instanceof SidebarRow && c.visible && c.index >= 0 && c.y + c.height > lv.contentY && c.y < lv.contentY + lv.height)
-                        at[c.model.kind + " " + c.model.title] = c.y - lv.contentY
+                    const y = c.mapToItem(lv, 0, 0).y                // where it is drawn
+                    if (c instanceof SidebarRow && c.visible && c.index >= 0 && y + c.height > 0 && y < lv.height)
+                        at[c.model.kind + " " + c.model.title] = y
                 })
                 return at
             }
-            const look = () => frames.push(places())
+            const blinked = new Set()
+            const look = () => {
+                frames.push(places())
+                sb.rows().forEach(c => { if (c.opacity < 1) blinked.add(c.model.kind + " " + c.model.title) })
+            }
             const read = id => { App.selectView(5, id); App.setRead(App.articles.articleIdAt(0), true) }
             try {
                 verify(account > 0)
@@ -1253,6 +1260,7 @@ Item {
                 if (data.folder) { read(feeds[0]); read(feeds[2]) }   // leaves one in the first folder
                 if (data.leave !== undefined) read(feeds[data.leave])
                 if (data.start !== undefined) App.viewMode = data.start
+                if (data.unfold) App.sidebar.toggleFolder(role(rowOf("folder", data.fold), 5))
                 if (data.from !== undefined) App.selectView(5, feeds[data.view ?? data.from])
                 wait(300)
                 Style.reduceMotion = !!data.reduced
@@ -1272,7 +1280,7 @@ Item {
                 else if (data.fold) App.sidebar.toggleFolder(role(rowOf("folder", data.fold), 5))
                 else if (data.order) verify(App.sidebar.reorder(App.sidebar.rowForView(5, feeds[data.from ?? 8]), App.sidebar.rowForView(5, feeds[data.to ?? 6]), data.to ? "after" : "before"))
                 else sb.selectRow(App.sidebar.rowForView(5, feeds[data.open]))
-                if (data.mode === undefined) compare(App.sidebar.rowCount(), before + (data.sync ? 1 : data.order ? 0 : data.fold ? -3 : data.folder ? -2 : -1))
+                if (data.mode === undefined) compare(App.sidebar.rowCount(), before + (data.sync ? 1 : data.order ? 0 : data.fold ? (data.unfold ? 3 : -3) : data.folder ? -2 : -1))
                 look()                                              // whatever is put right later, a frame can come before it
                 win.update()
                 wait(400)
@@ -1284,6 +1292,7 @@ Item {
                 for (const row in first) {
                     if (!(row in last) || row === moved) continue
                     ++followed
+                    verify(!blinked.has(row), row + " faded in again")
                     const low = Math.min(first[row], last[row]) - 1, high = Math.max(first[row], last[row]) + 1
                     if (data.from !== undefined) compare(last[row], first[row])   // all of it happens out of view
                     frames.forEach((at, i) => verify(row in at && (still ? at[row] === last[row] : at[row] >= low && at[row] <= high),
@@ -1339,6 +1348,242 @@ Item {
                 root.height = 400
             }
         }
+        // 60 feeds n0-0 to n9-5 in folders F0 to F9: the view has only some of their rows and guesses the others.
+        function longLibrary() {
+            let opml = '<opml version="2.0"><body>'
+            for (let f = 0; f < 10; ++f) {
+                opml += `<outline text="F${f}">`
+                for (let i = 0; i < 6; ++i) opml += `<outline type="rss" text="n${f}-${i}" xmlUrl="http://127.0.0.1:9/${f}/${i}"/>`
+                opml += "</outline>"
+            }
+            App.importOpml(TestSeed.writeTempFile("long.opml", opml + "</body></opml>"))
+            tryVerify(() => !App.syncing && rowOf("feed", "n9-5") > 0, 20000)
+            wait(300)
+        }
+        function inView(list, row) {
+            const item = list.itemAtIndex(row)
+            return !!item && item.y >= list.contentY - 1 && item.y + item.height <= list.contentY + list.height + 1
+        }
+        function test_openedFeedComesIntoView_data() {
+            return [{tag: "near, down", from: "n0-0", to: "n2-3", slides: true}, {tag: "near, up", from: "n9-5", to: "n7-3", slides: true},
+                    {tag: "far, down", from: "n0-0", to: "n9-5"}, {tag: "far, up", from: "n9-5", to: "n0-3"},
+                    {tag: "near, reduced motion", from: "n0-0", to: "n2-3", reduced: true}, {tag: "far, reduced motion", from: "n9-5", to: "n0-3", reduced: true},
+                    {tag: "N after scrolling away", from: "n0-1", to: "n0-2", away: true}, {tag: "All, by its row", from: "n9-5", all: true}]
+        }
+        function test_openedFeedComesIntoView(data) {
+            const list = listView(), win = list.Window.window, motion = Style.reduceMotion, frames = []
+            const look = () => {
+                let covered = 0
+                Array.from(list.contentItem.children).forEach(c => {
+                    if (c instanceof SidebarRow && c.visible)
+                        covered += Math.max(0, Math.min(c.y + c.height, list.contentY + list.height) - Math.max(c.y, list.contentY))
+                })
+                frames.push({y: list.contentY - list.originY, covered})
+            }
+            longLibrary()
+            try {
+                Style.reduceMotion = !!data.reduced
+                sb.selectRow(rowOf("feed", data.from)); wait(400)
+                verify(inView(list, sb.currentRow))
+                if (data.away) { list.positionViewAtEnd(); wait(100) }
+                const y = list.contentY
+                win.afterAnimating.connect(look)
+                if (data.away) sb.next()
+                else if (data.all) sb.selectRow(0)
+                else App.selectView(5, role(rowOf("feed", data.to), 5))
+                if (data.slides) compare(list.contentY, y)
+                win.update()
+                wait(400)
+                win.afterAnimating.disconnect(look)
+                compare(sb.currentRow, data.all ? 0 : rowOf("feed", data.to))
+                verify(inView(list, sb.currentRow))
+                verify(frames.length > (data.slides ? 3 : 0), frames.length + " frames")
+                frames.forEach((f, i) => verify(f.covered >= list.height - 1, "frame " + i + " has rows on " + f.covered + " of " + list.height))
+            } finally {
+                win.afterAnimating.disconnect(look)
+                Style.reduceMotion = motion
+            }
+        }
+        // All opens by itself then. The list must not scroll up to it.
+        function test_listStaysWhenAFoldedOpenFeedGoes_data() { return [{tag: "removed"}, {tag: "another mode", mode: true}] }
+        function test_listStaysWhenAFoldedOpenFeedGoes(data) {
+            const list = listView()
+            longLibrary()
+            const open = role(rowOf("feed", "n9-1"), 5)
+            if (data.mode) {                                         // an unread feed keeps the folder in Unread mode
+                TestSeed.putInFolder(TestSeed.addFeedWithUnread(1), "Holder"); wait(100)
+                verify(App.sidebar.reorder(App.sidebar.rowForView(5, open), rowOf("folder", "Holder"), "inside"))
+                root.height = 150
+            }
+            App.selectView(5, open)
+            App.sidebar.toggleFolder(role(rowOf("folder", data.mode ? "Holder" : "F9"), 5)); wait(300)
+            compare(sb.currentRow, -1)
+            list.positionViewAtEnd(); wait(100)
+            if (data.mode) App.viewMode = 1
+            else TestSeed.removeFeed(open)
+            wait(400)
+            compare(App.viewKind, 3)
+            verify(list.contentHeight > list.height + 20)
+            fuzzyCompare(list.contentY, list.originY + list.contentHeight - list.height, 1)
+        }
+        Component { id: anotherSidebar; Sidebar { width: 300; height: 400 } }
+        function test_firstAccountSwitchKeepsThePlace() {
+            longLibrary()
+            const fallbackDark = Theme.dark, account = TestSeed.addDesktopLibrary(), pane = anotherSidebar.createObject(root)
+            try {
+                const list = Array.from(pane.children).find(c => c.model === App.sidebar)
+                pane.syncSelection(); wait(100)
+                list.positionViewAtIndex(rowOf("feed", "n5-1"), ListView.Center); wait(50)
+                App.accountFilter = role(rowOf("feed", "n5-1"), 10); wait(300)
+                verify(list.contentY > list.originY + 300, list.contentY + " from " + list.originY)
+            } finally {
+                pane.destroy()
+                App.accountFilter = 0
+                TestSeed.clearDesktopLibrary(account, fallbackDark)
+            }
+        }
+        // N repeats faster than a slide takes. The list must keep up, not wait for the key's release.
+        function test_heldKeyKeepsTheListMoving_data() { return [{tag: "N, 33 ms", step: 1, ms: 33}, {tag: "P, 33 ms", step: -1, ms: 33}, {tag: "N, 50 ms", step: 1, ms: 50}] }
+        function test_heldKeyKeepsTheListMoving(data) {
+            const list = listView()
+            longLibrary()
+            sb.selectRow(rowOf("feed", data.step > 0 ? "n0-0" : "n9-5")); wait(400)
+            let worst = 0
+            for (let i = 0; i < 40; ++i) {
+                if (data.step > 0) sb.next(); else sb.previous()
+                wait(data.ms)
+                const row = list.itemAtIndex(sb.currentRow)
+                worst = Math.max(worst, !row ? 9999 : row.y + row.height - list.contentY - list.height, !row ? 0 : list.contentY - row.y)
+            }
+            verify(worst < 80, "the selected row was " + worst + " outside the list")
+            wait(400)
+            verify(inView(list, sb.currentRow))
+        }
+        // Each of these changes the list, or moves it, while rows or the list still slide.
+        function test_changesDuringASlide_data() { return [{tag: "folder unfolds", unfold: true}, {tag: "folder folds"}, {tag: "list scrolled", scroll: true}] }
+        function test_changesDuringASlide(data) {
+            const list = listView()
+            longLibrary()
+            list.positionViewAtBeginning(); wait(50)
+            const scroll = () => { list.positionViewAtEnd(); wait(20); list.positionViewAtBeginning(); wait(20) }
+            if (data.unfold) { App.sidebar.toggleFolder(role(rowOf("folder", "F0"), 5)); wait(400) }
+            if (data.scroll) { App.sidebar.toggleFolder(role(rowOf("folder", "F0"), 5)); wait(30); scroll() }
+            App.selectView(5, role(rowOf("feed", data.scroll ? "n8-3" : "n2-3"), 5)); wait(30)
+            if (!data.scroll) App.sidebar.toggleFolder(role(rowOf("folder", "F0"), 5))
+            wait(500)
+            verify(inView(list, sb.currentRow))
+            verify(rowsInPlace(list) > 8)
+        }
+        function rowsInPlace(list, fading = false) {                                 // no gap, overlap or half faded row
+            let y = undefined, rows = 0
+            for (let i = 0; i < list.count; ++i) {
+                const item = list.itemAtIndex(i)
+                if (!item) { y = undefined; continue }
+                const at = item.mapToItem(list.contentItem, 0, 0).y
+                if (y !== undefined) { ++rows; fuzzyCompare(at, y, 0.1, item.model.title) }
+                if (!fading) compare(item.opacity, 1)
+                y = at + item.height
+            }
+            return rows
+        }
+        // The view has no rows there and guesses how much they take. It goes wrong right above the first one it has.
+        function test_rowsStayWhenOthersChangeAboveThem_data() {
+            const r = []
+            for (const folder of ["F0", "F8"]) for (const unfold of [true, false]) for (const end of [false, true]) for (const reduced of [false, true])
+                r.push({tag: `${folder} ${unfold ? "unfolds" : "folds"}${end ? ", end" : ""}${reduced ? ", reduced motion" : ""}`, folder, unfold, end, reduced})
+            return r
+        }
+        function test_rowsStayWhenOthersChangeAboveThem(data) {
+            const list = listView(), motion = Style.reduceMotion
+            longLibrary()
+            const folder = role(rowOf("folder", data.folder), 5), places = () => {
+                const at = {}
+                for (let i = 0; i < list.count; ++i) {
+                    const item = list.itemAtIndex(i), y = item?.mapToItem(list, 0, 0).y
+                    if (item && y + item.height > 0 && y < list.height) at[item.model.title] = y
+                }
+                return at
+            }
+            try {
+                root.height = data.end ? 330 : 240
+                Style.reduceMotion = data.reduced
+                if (data.unfold) App.sidebar.toggleFolder(folder)
+                wait(300)
+                list.positionViewAtBeginning()
+                list.positionViewAtIndex(rowOf("folder", "F9"), ListView.Beginning)
+                if (data.end) list.positionViewAtEnd()
+                else list.contentY += 50                             // F9 is the first row it has, out of view
+                verify(!!list.itemAtIndex(rowOf("folder", "F9")) && !list.itemAtIndex(rowOf("folder", "F9") - 1))
+                const before = places()
+                verify(Object.keys(before).length > 3)
+                App.sidebar.toggleFolder(folder)
+                compare(places(), before)
+                wait(60)
+                compare(places(), before)
+                for (let i = 0; i < 12; ++i) { list.contentY -= 10; wait(16); verify(rowsInPlace(list, true) > 3) }   // over the rows above
+            } finally { Style.reduceMotion = motion }
+        }
+        // The same guess in the states no one thinks of. The seed is fixed, so a failure repeats.
+        function test_changesInAnyOrderLeaveNoGap_data() { return [{tag: "1", seed: 1}, {tag: "2", seed: 2}, {tag: "3", seed: 3}] }
+        function test_changesInAnyOrderLeaveNoGap(data) {
+            const list = listView(), fallbackDark = Theme.dark, account = TestSeed.addDesktopLibrary(), steps = []
+            let seed = data.seed * 7919
+            const pick = n => { seed = seed * 48271 % 2147483647; return seed % n }
+            try {
+                root.height = 260
+                const feeds = unreadLibrary(account), folders = []
+                for (let i = 0; i < App.sidebar.rowCount(); ++i) if (role(i, 1) === "folder") folders.push(role(i, 5))
+                for (let i = 0; i < 250; ++i) {
+                    const step = pick(6)
+                    if (step === 0) App.selectView(5, feeds[pick(feeds.length)])
+                    else if (step === 1) App.viewMode = pick(2)
+                    else if (step === 2) App.sidebar.toggleFolder(folders[pick(folders.length)])
+                    else if (step === 3) App.accountFilter = pick(2) ? account : 0
+                    else if (step === 4) sb.previous()
+                    else list.contentY = Math.max(list.originY, Math.min(list.originY + pick(500), list.originY + list.contentHeight - list.height))
+                    steps.push(step)
+                    if (pick(3) === 0) wait(pick(20))
+                    let last = null
+                    for (let row = 0; row < list.count; ++row) {
+                        const item = list.itemAtIndex(row)
+                        if (item && last) fuzzyCompare(item.y, last.y + last.height, 0.1, `row ${row} after ${steps.slice(-8)}`)
+                        last = item
+                    }
+                }
+                wait(500)
+                verify(rowsInPlace(list) > 3)
+                verify(list.contentY >= list.originY - 1)
+            } finally {
+                App.accountFilter = 0; App.viewMode = 0
+                TestSeed.clearDesktopLibrary(account, fallbackDark)
+            }
+        }
+        function test_wheelEndsTheSlideToAFeed() {
+            const list = listView()
+            longLibrary()
+            sb.selectRow(0); list.positionViewAtBeginning(); wait(300)
+            App.selectView(5, role(rowOf("feed", "n2-3"), 5))
+            tryVerify(() => list.contentY > list.originY + 5)
+            mouseWheel(list, 50, 50, 0, 120)
+            wait(500)
+            verify(!inView(list, sb.currentRow), "the slide went on")
+        }
+        // Delete asks in a dialog, which then shows the row that is open.
+        function test_deletingTheOpenFeedKeepsTheListInPlace() {
+            longLibrary()
+            const win = activeWindow(), pane = win.parts.sidebar
+            const list = Array.from(pane.children).find(c => c.model === App.sidebar)
+            pane.selectRow(rowOf("feed", "n6-2")); win.ensureFocusVisible(1); wait(400)
+            const y = list.contentY - list.originY
+            verify(y > 300)
+            keyClick(Qt.Key_Delete)
+            tryVerify(() => win.modal)
+            keyClick(Qt.Key_Return)
+            tryVerify(() => !win.modal && rowOf("feed", "n6-2") < 0)
+            wait(400)
+            compare(App.viewKind, 3)
+            fuzzyCompare(list.contentY - list.originY, y, 1)
+        }
         function test_wheelStopsTheSlide() {
             const lv = listView(), fallbackDark = Theme.dark, account = TestSeed.addDesktopLibrary()
             try {
@@ -1348,7 +1593,6 @@ Item {
                 App.selectView(5, feeds[9]); App.setRead(App.articles.articleIdAt(0), true)
                 wait(300); lv.positionViewAtEnd(); wait(50)
                 sb.selectRow(App.sidebar.rowForView(5, feeds[8]))
-                wait(50)
                 const leaving = Array.from(lv.contentItem.children).filter(c => c instanceof SidebarRow && c.index < 0 && c.visible)
                 compare(leaving.length, 1)
                 verify(!leaving[0].enabled)                         // the row under it gets the click
@@ -1368,8 +1612,8 @@ Item {
             const lv = listView(), added = []
             App.viewMode = 1
             try {
-                added.push(TestSeed.addFeedWithUnread(1)); wait(50)
-                verify(lv.itemAtIndex(rowOf("feed", "Bulk")).opacity < 1)
+                added.push(TestSeed.addFeedWithUnread(1))
+                verify(lv.itemAtIndex(rowOf("feed", "Bulk")).opacity < 1); wait(50)
                 added.push(TestSeed.addFeedAround(1, 1, 1)); wait(50)
                 TestSeed.removeFeed(added[1]); wait(50)
                 added.push(TestSeed.addFeedAround(1, 1, 1))
@@ -1382,6 +1626,20 @@ Item {
                 }
                 compare(sb.currentRow, rowOf("feed", "Bulk"))
             } finally { added.forEach(id => TestSeed.removeFeed(id)); App.viewMode = 0 }
+        }
+        function test_rowLeavingWhileItAppearsOnlyFades() {
+            const list = listView(), seen = [], look = () => seen.push(row.opacity)
+            App.viewMode = 1
+            const id = TestSeed.addFeedWithUnread(1), row = list.itemAtIndex(rowOf("feed", "Bulk"))
+            try {
+                tryVerify(() => row.opacity > 0.2)
+                look()
+                row.opacityChanged.connect(look)
+                TestSeed.removeFeed(id)
+                wait(400)
+                verify(seen.length > 1)
+                seen.forEach((opacity, i) => verify(!i || opacity <= seen[i - 1], "went up: " + seen))
+            } finally { App.viewMode = 0 }
         }
         // Rows still fading in below the view when others leave must not stay invisible.
         function test_rowsOutOfViewAppear() {

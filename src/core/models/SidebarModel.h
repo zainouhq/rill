@@ -83,9 +83,9 @@ signals:
     void accountFilterChanged();
     void heldTitleChanged();
     void heldCountChanged();
-    // Rows are about to come, go or move, other than by folding or unfolding a folder. otherList:
+    // Rows are about to come, go or move. folding: only because a folder folds or unfolds. otherList:
     // another mode or account is shown, rather than the same list with some rows changed.
-    void structureAboutToChange(bool otherList);
+    void structureAboutToChange(bool otherList, bool folding);
     // Rows came, went or moved, and every view of the model knows.
     void structureChanged();
 

@@ -25,9 +25,7 @@ Item {
     // Leave space for the label and badge even at the deepest supported level.
     readonly property real indent: Math.min(Math.max(0, model.depth - 1) * 20, Math.max(0, width - badge.width - 44 - Style.desktop.feedIconSize - Style.px(36)))
     readonly property bool macHeader: isAccount && Style.desktop.macOS
-    height: macHeader ? Style.fit(79) : isAccount ? Style.fit(50)
-            : Style.desktop.macOS ? Style.fit(isFolder ? 39 : 33)
-            : Style.fit(model.kind === "smart" || isFolder ? 34 : 30)
+    height: Style.subscriptionRowHeight(model.kind)
 
     Controls.ToolTip.visible: model.hasError && hover.hovered
     Controls.ToolTip.text: model.errorText

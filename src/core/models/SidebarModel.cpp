@@ -407,13 +407,14 @@ void SidebarModel::applyRows(const QList<Row>& rows) {
             if (m_rows[i].expanded || !rows[i].expanded) continue;
             const int first = i + 1;
             if (!std::equal(m_rows.cbegin() + first, m_rows.cend(), rows.cbegin() + first + added, sameSlot)) break;
+            emit structureAboutToChange(false, true);
             insert(first, first + added - 1);
             changed = true;
             break;
         }
     }
     if (!std::equal(rows.cbegin(), rows.cend(), m_rows.cbegin(), m_rows.cend(), sameSlot)) {
-        emit structureAboutToChange(m_otherList);
+        emit structureAboutToChange(m_otherList, false);
         changed = true;
         // The most rows that are in both lists in the same order stay (longest increasing subsequence).
         QHash<Slot, int> was;
@@ -487,6 +488,7 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
         int last = folderRow;
         while (last + 1 < m_rows.size() && m_rows[last + 1].depth > folder.depth) ++last;
         if (last > folderRow) {
+            emit structureAboutToChange(false, true);
             beginRemoveRows({}, folderRow + 1, last);
             m_rows.remove(folderRow + 1, last - folderRow);
             endRemoveRows();
