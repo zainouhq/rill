@@ -105,6 +105,7 @@ private slots:
         // The window has no title, except while the welcome page is open.
         for (const auto* name : {"", "Rill", ""}) {
             m_window->setTitle(name);
+            QCoreApplication::processEvents();
             int listed = 0;
             for (NSMenuItem* each in menu(@"Window").itemArray) listed += [each.title isEqualToString:@"Rill"];
             QCOMPARE(listed, 1);
@@ -167,6 +168,20 @@ private slots:
         [NSApp nextEventMatchingMask:NSEventMaskApplicationDefined untilDate:[NSDate dateWithTimeIntervalSinceNow:2] inMode:NSDefaultRunLoopMode dequeue:YES];
         [menu(@"File") performActionForItemAtIndex:0];
         QCOMPARE(ran(), QStringList("0:0"));
+    }
+    // ⌘W in the About panel closes the panel.
+    void anotherWindowGetsTheSystemCommands() {
+        m_window->requestActivate();
+        if (!QTest::qWaitForWindowActive(m_window)) QSKIP("macOS does not let this test have the keys");
+        NSPanel* const panel = [[[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 100, 100) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
+                                                              backing:NSBackingStoreBuffered defer:NO] autorelease];
+        panel.releasedWhenClosed = NO;
+        [panel makeKeyAndOrderFront:nil];
+        QCOMPARE(NSApp.keyWindow, panel);
+        press([NSEvent keyEventWithType:NSEventTypeKeyDown location:NSZeroPoint modifierFlags:NSEventModifierFlagCommand timestamp:NSProcessInfo.processInfo.systemUptime
+                           windowNumber:panel.windowNumber context:nil characters:@"w" charactersIgnoringModifiers:@"w" isARepeat:NO keyCode:13]);
+        QVERIFY(!panel.visible);
+        QVERIFY(ran().isEmpty());
     }
     void holdingCloseClosesOnce() {
         m_window->requestActivate();

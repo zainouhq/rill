@@ -933,7 +933,11 @@ ApplicationWindow {
     property alias appMenu: appMenu
     property int undoable: 0                                   // articles that Undo would mark unread again
     readonly property bool commandsEnabled: !modal && !menuOpen && !watching
-    readonly property bool canManage: readerEnabled && sidebar.currentRow >= 0 && (App.viewKind === 4 || App.viewKind === 5 || App.viewKind === 7)
+    function canManage(removing) {
+        if (!readerEnabled || sidebar.currentRow < 0) return false
+        if (App.viewKind === 4 || App.viewKind === 5) return editor.allows(editor.detailsOf(App.viewKind, App.viewId), removing)
+        return App.viewKind === 7
+    }
     function reorder() { sidebar.startMove(App.sidebar.rowForView(App.viewKind, App.viewId)) }
     function refreshView() { if (App.viewKind === 4) App.refreshFolder(App.viewId); else App.openFeedMenuAction(App.viewId, "refresh") }
     // Settings first, as what covers the window. The red button always closes the window.
@@ -1012,9 +1016,9 @@ ApplicationWindow {
                   run: () => { if (win.visiblePanes().includes(1)) win.focusPane(1); else win.toggleSidebar()
                                win.reorder() } },
                 { text: () => App.viewKind === 7 ? "Edit Tag…" : App.viewKind === 4 ? "Edit Folder…" : "Edit Subscription…",
-                  when: () => win.canManage, run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(false) } },
+                  when: () => win.canManage(false), run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(false) } },
                 { text: () => App.viewKind === 7 ? "Remove Tag…" : App.viewKind === 4 ? "Remove Folder…" : "Remove Subscription…",
-                  when: () => win.canManage, run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(true) } } ] },
+                  when: () => win.canManage(true), run: () => { win.ensureFocusVisible(1); sidebar.manageCurrent(true) } } ] },
             { title: "Article", items: [
                 { text: "Previous Article", key: previousKey, run: () => articleList.previous() },
                 { text: "Next Article", key: nextKey, run: () => articleList.next() },
