@@ -1558,6 +1558,71 @@ Item {
                 TestSeed.clearDesktopLibrary(account, fallbackDark)
             }
         }
+        // More rows than the view keeps come right above the first one in view, which must stay there.
+        function test_manyRowsArriveAboveTheView_data() {
+            const r = []
+            for (const how of ["another mode", "sync", "folder unfolds"]) for (const reduced of [false, true])
+                r.push({tag: how + (reduced ? ", reduced motion" : ""), how, reduced})
+            return r
+        }
+        function test_manyRowsArriveAboveTheView(data) {
+            const list = listView(), motion = Style.reduceMotion
+            const feeds = folders => Array.from({length: App.sidebar.rowCount()}, (_, i) => i)
+                .filter(i => role(i, 1) === "feed" && folders.includes(role(i, 2).slice(0, 3))).map(i => role(i, 5))
+            const at = name => list.itemAtIndex(rowOf("feed", name))?.mapToItem(list, 0, 0).y ?? NaN
+            longLibrary([60, 60, 12, 60, 12])
+            try {
+                Style.reduceMotion = data.reduced
+                const folder = role(rowOf("folder", "F1"), 5), others = feeds(["n0-", "n1-", "n3-"])
+                if (data.how === "folder unfolds") App.sidebar.toggleFolder(folder)
+                else {
+                    TestSeed.addUnread(feeds(["n2-", "n4-"]))
+                    App.selectView(5, role(rowOf("feed", "n2-3"), 5))
+                    App.viewMode = 1
+                }
+                compare(rowOf("feed", "n1-0"), -1)
+                wait(400)
+                list.positionViewAtIndex(rowOf("feed", "n2-0"), ListView.Beginning); wait(100)
+                const names = ["n2-0", "n2-3", "n2-8"], y = names.map(at), stay = () => names.forEach((name, i) => fuzzyCompare(at(name), y[i], 1, name))
+                fuzzyCompare(y[0], 0, 1)
+                if (data.how === "another mode") App.viewMode = 0
+                else if (data.how === "sync") TestSeed.addUnread(others)
+                else App.sidebar.toggleFolder(folder)
+                verify(rowOf("feed", "n1-0") > 0)
+                stay(); wait(400); stay()
+                verify(rowsInPlace(list) > 8)
+                if (data.how === "sync") return
+                if (data.how === "another mode") App.viewMode = 1
+                else App.sidebar.toggleFolder(folder)
+                compare(rowOf("feed", "n1-0"), -1)
+                stay(); wait(400); stay()
+                verify(rowsInPlace(list) > 8)
+            } finally { Style.reduceMotion = motion }
+        }
+        // The list slides to its new end, and another change lands: the layout alone would take it there at once.
+        function test_changeDuringTheSlideToTheEnd_data() { return [{tag: "feed removed", remove: true}, {tag: "folder folds"}] }
+        function test_changeDuringTheSlideToTheEnd(data) {
+            const list = listView(), win = list.Window.window, seen = []
+            longLibrary()
+            const last = role(rowOf("folder", "F9"), 5), other = data.remove ? role(rowOf("feed", "n0-2"), 5) : role(rowOf("folder", "F1"), 5)
+            list.positionViewAtEnd(); wait(200)
+            const row = list.itemAtIndex(rowOf("feed", "n8-5")), look = () => seen.push(row.mapToItem(list, 0, 0).y)
+            look()
+            win.afterAnimating.connect(look)
+            try {
+                App.sidebar.toggleFolder(last); look()
+                fuzzyCompare(seen[1], seen[0], 1)
+                tryVerify(() => seen[seen.length - 1] > seen[0] + 20, 1000, "the list does not slide")
+                const y = row.mapToItem(list, 0, 0).y
+                if (data.remove) TestSeed.removeFeed(other)
+                else App.sidebar.toggleFolder(other)
+                fuzzyCompare(row.mapToItem(list, 0, 0).y, y, 1)
+                verify(y < seen[0] + 150, "the slide was over: " + seen)
+                wait(400)
+            } finally { win.afterAnimating.disconnect(look) }
+            fuzzyCompare(seen[seen.length - 1], seen[0] + 180, 1)
+            seen.forEach((y, i) => verify(!i || y >= seen[i - 1] - 1, "went back: " + seen))
+        }
         // The list slides to its new end when rows above those it has unfold.
         function test_guessDuringASlide() {
             const list = listView(), win = list.Window.window, seen = []

@@ -175,31 +175,31 @@ Rectangle {
     function openView() { return App.viewKind + ":" + App.viewId }   // rows can change before viewChanged, so no binding
     property string shownView
     property var places: new Map()              // where each row was drawn before a change
-    property Item anchorRow                     // the first one in view then, and its y
-    property real anchorY
-    function rows() { return Array.from(list.contentItem.children).filter(c => c instanceof SidebarRow && c.index >= 0) }
+    property var inView: []                     // the rows in view then, from the top, with their y
+    // Without those removed, or not placed yet.
+    function rows() { return Array.from(list.contentItem.children).filter(c => c instanceof SidebarRow && c.index >= 0 && list.itemAtIndex(c.index) === c) }
     function remember() {
-        anchorRow = null
-        rows().forEach(row => {
-            places.set(row, row.y + row.lag)
-            if (row.y + row.height > list.contentY && (!anchorRow || row.y < anchorRow.y)) anchorRow = row
-        })
-        anchorY = anchorRow?.y ?? 0
+        const all = rows()
+        all.forEach(row => places.set(row, row.y + row.lag))
+        inView = all.filter(row => row.y + row.height > list.contentY && row.y < list.contentY + list.height)
+                    .sort((a, b) => a.y - b.y).map(row => ({ row, y: row.y }))
     }
     // At once: deferred, one frame could show the list at another position or the wrong row selected.
     function settle() {
         const was = list.contentY, aimed = glide.running ? glide.to : was, hidden = currentRow < 0
+        const anchor = inView.find(at => at.row.index >= 0), anchorAt = anchor ? anchor.row.index : -1
         // When rows change above the ones it has, the view (Qt 6.12) moves its first one by a guess and may leave
-        // the others there: a gap. So have it lay out them all, and follow the row that should not have moved.
+        // the others there: a gap. So have it lay out them all, and keep the first row still in view where it was.
         list.spacing = 1; list.spacing = 0
         list.forceLayout()
-        const moved = anchorRow?.index >= 0 ? anchorRow.y - anchorY : 0, y = was + moved, aim = aimed + moved
+        if (anchor && !list.itemAtIndex(anchorAt)) list.positionViewAtIndex(anchorAt, ListView.Beginning)   // moved too far to be kept
+        const moved = anchor ? list.itemAtIndex(anchorAt).y - anchor.y : 0, y = was + moved, aim = aimed + moved
         // Changes can come faster than rows slide, as when J reads feeds down. Starting slowly each time, the rows
         // would fall behind, so only the first slide of a run starts so.
         const all = rows(), curve = glide.running || all.some(row => row.sliding) ? Style.easeOutQuint : Style.easeInOutCubic
         all.forEach(row => row.settle(Style.reduceMotion || still ? row.y : places.has(row) ? places.get(row) + moved : undefined, curve))
         places.clear()
-        anchorRow = null
+        inView = []
         syncSelection()
         const leading = glide.running && following
         const end = list.originY + list.contentHeight - list.height
@@ -207,7 +207,7 @@ Rectangle {
         // Rows gone from a list scrolled to its end: move with the rows closing the gap, not ahead of them.
         if (to !== aim) slide(y, to, still ? 0 : Style.folder, curve)
         else if (moved && glide.running) slide(y, aim, Style.selectionMove, Style.easeOutQuint)
-        else if (moved) list.contentY = y
+        else if (list.contentY !== y) list.contentY = y    // the layout keeps it inside the list, a slide may not be there yet
         still = false
         if (leading || hidden && openView() === shownView) reveal()   // hidden: its folder unfolds
     }
@@ -219,14 +219,13 @@ Rectangle {
         glide.from = from; glide.to = to; glide.duration = duration; glide.easing.bezierCurve = curve
         glide.start()
     }
-    // The view only has the rows near it and guesses where the others are, so count from its first one.
+    // The view only has the rows near it and guesses where the others are, so count from its nearest one.
     function rowTop(row) {
-        let first = 0
-        while (first < list.count && !list.itemAtIndex(first)) ++first
-        if (first === list.count) return NaN
-        let y = list.itemAtIndex(first).y
-        for (let i = Math.min(first, row); i < Math.max(first, row); ++i)
-            y += (row > first ? 1 : -1) * Style.subscriptionRowHeight(roleAt(i, Qt.UserRole + 1))
+        const near = rows().reduce((a, b) => !a || Math.abs(b.index - row) < Math.abs(a.index - row) ? b : a, null)
+        if (!near) return NaN
+        let y = near.y
+        for (let i = Math.min(near.index, row); i < Math.max(near.index, row); ++i)
+            y += (row > near.index ? 1 : -1) * Style.subscriptionRowHeight(roleAt(i, Qt.UserRole + 1))
         return y
     }
     function reveal() {

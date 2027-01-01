@@ -756,7 +756,7 @@ ApplicationWindow {
         if (settingsPage.open) settingsPage.close()
         App.accountFilter = id
         App.selectView(3, 0)
-        sidebar.reveal()
+        sidebar.show(0)
     }
     function relogin(id) {
         const kind = App.accountDetails(id).kind
