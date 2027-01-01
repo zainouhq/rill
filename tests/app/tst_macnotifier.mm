@@ -128,13 +128,17 @@ private slots:
         FakeCenter* other = [[[FakeCenter alloc] init] autorelease];
         other->cannotAsk = YES;
         MacNotifier unsignedApp((UNUserNotificationCenter*)other, "library");
-        unsignedApp.askPermission();
+        QSignalSpy stillNotAsked(&unsignedApp, &Notifier::stillNotAsked);
         settle();
+        QCOMPARE(stillNotAsked.count(), 0);
+        unsignedApp.askPermission();
+        QTRY_COMPARE(stillNotAsked.count(), 1);
         QCOMPARE(other->asked, 1);
         QCOMPARE(unsignedApp.state(), Notifier::State::NotAsked);
         other->cannotAsk = NO;
         unsignedApp.askPermission();
         QTRY_COMPARE(unsignedApp.state(), Notifier::State::Available);
+        QCOMPARE(stillNotAsked.count(), 1);
     }
 
     void anOlderAnswerDoesNotCount() {

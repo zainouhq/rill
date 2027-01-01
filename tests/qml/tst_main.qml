@@ -2719,8 +2719,9 @@ TestCase {
         activate(win)
         win.showMinimized()
         compare(win.visibility, Window.Minimized)
+        if (Qt.platform.os === "osx") wait(1000)            // AppKit drops a request while it is on its way into the Dock
         verify(TestSeed.openArticle(App.articles.articleIdAt(0)))
-        compare(win.visibility, Window.Windowed)
+        tryCompare(win, "visibility", Window.Windowed)
         tryCompare(win, "active", true)
     }
     function test_openArticleFromCommandLine_data() {

@@ -3015,6 +3015,10 @@ private slots:
         off["notify"] = true; off["enabled"] = false;
         hide["notify"] = true; hide["acts"] = false; hide["star"] = false;
         broken["notify"] = true; broken["pattern"] = "("; broken["regex"] = true;
+        QSignalSpy toasts(&c, &AppController::toast);
+        emit desktop.stillNotAsked();
+        QCOMPARE(toasts.count(), 1);
+        QVERIFY(toasts[0][0].toString().startsWith("macOS has not allowed Rill's notifications."));
         for (const auto& rule : {star, off}) QCOMPARE(c.saveHideRule(rule), "");
         c.saveHideRule(hide);
         QVERIFY(!c.saveHideRule(broken).isEmpty());

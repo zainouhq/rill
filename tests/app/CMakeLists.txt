@@ -16,6 +16,8 @@ elseif(APPLE)
     qt_add_executable(tst_macnotifier tst_macnotifier.mm)
     target_link_libraries(tst_macnotifier PRIVATE rillapp Qt6::Gui Qt6::Test)
     add_test(NAME tst_macnotifier COMMAND tst_macnotifier)
+    # It says itself when Rill becomes active, so it must not be brought forward.
+    set_tests_properties(tst_macnotifier PROPERTIES ENVIRONMENT "QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM=1")
 endif()
 
 foreach(t tst_settings tst_whatsnew tst_singleinstance tst_launchargument tst_browserfocus)

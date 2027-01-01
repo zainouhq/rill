@@ -2440,6 +2440,9 @@ void AppController::setNotifier(std::unique_ptr<Notifier> notifier, std::functio
     m_announcements = std::make_unique<Announcements>(m_store, m_settings, std::move(notifier), std::move(windowActive));
     connect(&m_engine, &SyncEngine::articlesMatched, m_announcements.get(), &Announcements::announce);
     connect(&m_announcements->notifier(), &Notifier::stateChanged, this, &AppController::notificationsChanged);
+    connect(&m_announcements->notifier(), &Notifier::stillNotAsked, this, [this] {
+        emit toast(QStringLiteral("macOS has not allowed Rill's notifications. You can allow them in System Settings, Notifications."));
+    });
     connect(m_announcements.get(), &Announcements::summaryChosen, this, &AppController::raiseRequested);
     // An article deleted since leaves the window.
     connect(m_announcements.get(), &Announcements::articleChosen, this, [this](qint64 id) { if (!openArticle(id).ok) emit raiseRequested(); });

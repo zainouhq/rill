@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #include <QGuiApplication>
 #include <QPointer>
+#include <utility>
 #include "Log.h"
 
 namespace {
@@ -71,9 +72,9 @@ void MacNotifier::look() {
             if (asked != self->m_look) return;
             const auto state = status == UNAuthorizationStatusDenied ? State::Refused
                              : status == UNAuthorizationStatusNotDetermined ? State::NotAsked : State::Available;
-            if (state == self->m_state) return;
-            self->m_state = state;
-            emit self->stateChanged();
+            const bool justAsked = std::exchange(self->m_justAsked, false);
+            if (std::exchange(self->m_state, state) != state) emit self->stateChanged();
+            if (justAsked && state == State::NotAsked) emit self->stillNotAsked();
         });
     }];
 }
@@ -85,6 +86,7 @@ void MacNotifier::askPermission() {
         const QString why = !granted && error ? QString::fromNSString(error.localizedDescription) : QString();
         onMain(self, [self, why] {
             if (!why.isEmpty()) qCWarning(rillReader) << "no permission to notify:" << why;
+            self->m_justAsked = true;
             self->look();
         });
     }];

@@ -27,5 +27,6 @@ public:
 
 signals:
     void stateChanged();
+    void stillNotAsked();       // askPermission() changed nothing
     void chosen(qint64 target);
 };

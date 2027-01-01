@@ -24,5 +24,6 @@ private:
     RillNotificationDelegate* m_delegate;
     QString m_library;
     State m_state = State::NotAsked;
+    bool m_justAsked = false;
     int m_look = 0;                                     // the latest question; earlier answers do not count
 };
