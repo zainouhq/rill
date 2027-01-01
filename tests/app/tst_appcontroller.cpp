@@ -5309,6 +5309,47 @@ private slots:
         Store reopened; QVERIFY(reopened.open(dir.filePath("library.db")));
         QCOMPARE(reopened.highlights(saved)->size(), 1);
     }
+    // Which server a story's thumbnail may be on although it is in the local network: one the person chose.
+    void storyThumbnailKnowsAChosenServer() {
+        FakeEnv e;
+        const auto thumbnail = [&](qint64 feed, const QString& image, const QString& page = "http://elsewhere.lan/story") {
+            static int n = 0;
+            ArticleRecord a; a.feedId = feed; a.guid = QString::number(++n); a.title = a.guid; a.url = page;
+            a.contentHtml = "<img src=\"" + image + "\">"; a.publishedAt = a.fetchedAt = 1;
+            return e.c.storyThumbnail(e.store.insertRemoteArticle(a));
+        };
+        FeedRecord feed; feed.accountId = e.local(); feed.url = "http://me:pw@nas.lan:80/feed"; feed.title = "Home";
+        const auto home = e.store.upsertFeed(feed);
+        QCOMPARE(thumbnail(home, "http://nas.lan/a.png"), QVariantMap());       // off, as it is at first
+        e.settings.setStoryThumbnails(true);
+        QCOMPARE(thumbnail(home, ""), QVariantMap());
+        QCOMPARE(thumbnail(home, "http://nas.lan/a.png"), (QVariantMap{{"url", QUrl("http://nas.lan/a.png")}, {"ownServer", true}}));
+        // Not another port or scheme, nor the server of the story's own link, which the feed chooses.
+        for (const char* image : {"http://nas.lan:8080/a.png", "https://nas.lan/a.png", "http://elsewhere.lan/a.png", "b.png"})
+            QCOMPARE(thumbnail(home, image).value("ownServer"), QVariant(false));
+        // Miniflux can pass on the images of every feed. Other services on its address get no request.
+        AccountRecord account; account.kind = "miniflux"; account.name = "Mine"; account.endpoint = "https://flux.lan/app"; account.username = "1";
+        feed.accountId = AccountFixture::insert(e.store, account); feed.url = "https://news.example/feed"; feed.remoteId = "1";
+        const auto remote = e.store.upsertFeed(feed);
+        QVERIFY(feed.accountId && remote);
+        QCOMPARE(thumbnail(remote, "https://news.example/a.png").value("ownServer"), QVariant(true));
+        for (const char* image : {"https://flux.lan/app/proxy/digest/address", "https://flux.lan/app/proxy/a-_9=/b-_9==", "https://flux.lan/app/proxy/a%3D/b%3D%3D"})
+            QVERIFY2(thumbnail(remote, image).value("ownServer").toBool(), image);
+        for (const char* image : {"https://flux.lan/proxy/a/b", "https://flux.lan/app/proxy/../logout", "https://flux.lan/router/reboot", "https://nas.lan/app/proxy/a/b",
+                                  "https://flux.lan/app/proxy/..%2f..%2frouter/reboot", "https://flux.lan/app/proxy/%2e%2e%2f%2e%2e%2frouter/reboot",
+                                  "https://flux.lan/app/proxy/..%5c..%5crouter/reboot", "https://flux.lan/app/proxy/..%252f..%252frouter/reboot",
+                                  "https://flux.lan/app/proxy/a/b/c", "https://flux.lan/app/proxy/a/b%0A", "https://flux.lan/app/proxy/a", "https://flux.lan/apps/proxy/a/b", "https://flux.lan/api/proxy/a/b"})
+            QCOMPARE(thumbnail(remote, image).value("ownServer"), QVariant(false));
+        account.kind = "freshrss"; account.name = "Fresh"; account.endpoint = "https://fresh.lan";
+        feed.accountId = AccountFixture::insert(e.store, account); feed.remoteId = "2";
+        const auto fresh = e.store.upsertFeed(feed);
+        QVERIFY(feed.accountId && fresh);
+        // FreshRSS can take its feed's address from the feed.
+        for (const char* image : {"https://fresh.lan/proxy/a/b", "https://news.example/a.png"}) QCOMPARE(thumbnail(fresh, image).value("ownServer"), QVariant(false));
+        // A rule or another computer may have saved the page.
+        const auto saved = e.store.feeds(e.store.accountByKind("readlater")->id).first().id;
+        QCOMPARE(thumbnail(saved, "/a.png", "http://wiki.lan/page").value("ownServer"), QVariant(false));
+    }
     void addReadLaterInsertsArticle() {
         FakeEnv e;
         e.extractor.result = ExtractResult{true, "Saved title", QString(), "<p>content</p>", QString()};

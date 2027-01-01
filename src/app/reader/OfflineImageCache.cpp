@@ -66,11 +66,6 @@ const QRegularExpression& localPath() {
     return re;
 }
 
-bool sameOrigin(const QUrl& a, const QUrl& b) {
-    const auto port = [](const QUrl& url) { return url.port(url.scheme() == u"https" ? 443 : 80); };
-    return a.scheme() == b.scheme() && a.host() == b.host() && port(a) == port(b);
-}
-
 qint64 now() { return QDateTime::currentMSecsSinceEpoch(); }
 
 // The images a saved page shows from either of its stored copies (readerHtml is empty when it is

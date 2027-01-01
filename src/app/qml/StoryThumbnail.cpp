@@ -1,6 +1,8 @@
 #include "StoryThumbnail.h"
+#include "reader/AddressGuard.h"
 #include "reader/ArticleDocument.h"
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QImageReader>
 #include <QNetworkAccessManager>
 #include <QPainter>
@@ -25,28 +27,44 @@ QImage decode(QByteArray data) {
     const int side = qMin(image.width(), image.height());
     return image.copy((image.width() - side) / 2, (image.height() - side) / 2, side, side);
 }
+
+QPointer<rill::AddressGuard> s_guard;
 }
+
+void StoryThumbnail::setGuard(rill::AddressGuard* guard) { s_guard = guard; }
+
+QVariantMap StoryThumbnail::image() const { return {{"url", m_source}, {"ownServer", m_ownServer}}; }
 
 StoryThumbnail::~StoryThumbnail() {
     if (m_reply) m_reply->abort();
 }
 
-void StoryThumbnail::setSource(const QUrl& url) {
-    const auto next = rill::normalizedImageUrl(url);
-    if (next == m_source) return;
+void StoryThumbnail::setImage(const QVariantMap& image) {
+    const auto next = rill::normalizedImageUrl(image.value("url").toUrl());
+    const bool own = image.value("ownServer").toBool();
+    if (next == m_source && own == m_ownServer) return;
     const int generation = ++m_generation;
     if (m_reply) m_reply->abort();
     m_source = next;
+    m_ownServer = own;
     emit sourceChanged();
     if (ready()) {
-        m_image = {};
+        m_raster = {};
         update();
         emit readyChanged();
     }
     if (next.isEmpty()) return;
+    if (own) return load();
+    if (!s_guard) s_guard = new rill::AddressGuard(qApp);
+    s_guard->findReach(next, [self = QPointer(this), generation](rill::AddressGuard::Reach reach) {
+        if (self && generation == self->m_generation && reach == rill::AddressGuard::Reach::Public) self->load();
+    });
+}
+
+void StoryThumbnail::load() {
     auto* engine = qmlEngine(this);
     if (!engine) return;
-    QNetworkRequest request(next);
+    QNetworkRequest request(m_source);
     request.setTransferTimeout(10000);
     request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
     request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
@@ -59,13 +77,13 @@ void StoryThumbnail::setSource(const QUrl& url) {
         if (reply->bytesAvailable() > maxBytes) reply->abort();
     });
     connect(reply, &QNetworkReply::finished, reply, &QObject::deleteLater);
-    connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation = m_generation] {
         if (generation != m_generation || reply->error() != QNetworkReply::NoError
             || reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200
             || reply->bytesAvailable() > maxBytes) return;
         QtConcurrent::run(decode, reply->readAll()).then(this, [this, generation](QImage image) {
             if (generation != m_generation || image.isNull()) return;
-            m_image = std::move(image);
+            m_raster = std::move(image);
             update();
             emit readyChanged();
         });
@@ -75,5 +93,5 @@ void StoryThumbnail::setSource(const QUrl& url) {
 void StoryThumbnail::paint(QPainter* painter) {
     if (!ready()) return;
     painter->setRenderHint(QPainter::SmoothPixmapTransform);
-    painter->drawImage(boundingRect(), m_image);
+    painter->drawImage(boundingRect(), m_raster);
 }

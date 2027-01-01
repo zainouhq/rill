@@ -1908,13 +1908,27 @@ QString AppController::articleHtml(const QVariant& id, bool readerView) {
 }
 
 // savedAccount: the Read Later account of a saved page, whose images may have stored copies.
-QUrl AppController::storyThumbnail(const QVariant& id) const {
+QVariantMap AppController::storyThumbnail(const QVariant& id) const {
     if (!m_settings.storyThumbnails() || !m_settings.remoteImages()) return {};
     const auto article = m_store.article(id.toLongLong());
     if (!article) return {};
     // Bound the scan on the UI thread, even for long saved pages.
     const auto urls = documentImages(article->contentHtml.left(32768), QUrl(article->url));
-    return urls.isEmpty() ? QUrl{} : urls.first();
+    if (urls.isEmpty()) return {};
+    const auto feed = m_store.feed(article->feedId);
+    const auto account = feed ? m_store.account(feed->accountId) : std::nullopt;
+    const auto holds = [&](const QString& address) { return AddressGuard::sameOrigin(QUrl(address), urls.first()); };
+    // Miniflux can pass on the images of every feed, from <endpoint>/proxy/<digest>/<address>, both in base64url.
+    // Other services may share its address, so the path has to be exactly that.
+    const auto proxied = [&] {
+        static const QRegularExpression names("\\A/proxy/[A-Za-z0-9_-]+(=|%3D)*/[A-Za-z0-9_-]+(=|%3D)*\\z");
+        const QString path = urls.first().path(QUrl::FullyEncoded), base = QUrl(account->endpoint).path(QUrl::FullyEncoded);
+        return account->kind == "miniflux" && holds(account->endpoint) && path.startsWith(base) && names.match(path.mid(base.size())).hasMatch();
+    };
+    // The feed's own address counts where the feed cannot change it later. FreshRSS takes over a new one that the feed names.
+    const bool fixed = account && (account->kind == "local" || account->kind == "miniflux");
+    const bool own = fixed && (proxied() || holds(feed->url));
+    return {{"url", urls.first()}, {"ownServer", own}};
 }
 
 QVariantMap AppController::articleContent(const QVariant& id, bool readerView) {

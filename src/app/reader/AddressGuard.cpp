@@ -43,6 +43,11 @@ void AddressGuard::findReach(const QUrl& url, std::function<void(Reach)> done) {
     });
 }
 
+bool AddressGuard::sameOrigin(const QUrl& a, const QUrl& b) {
+    const auto port = [](const QUrl& url) { return url.port(url.scheme() == u"https" ? 443 : 80); };
+    return a.scheme() == b.scheme() && a.host() == b.host() && port(a) == port(b);
+}
+
 bool AddressGuard::isSafeRedirect(const QUrl& from, const QUrl& to) {
     return isWebUrl(to) && (from.scheme() != "https" || to.scheme() == "https");
 }

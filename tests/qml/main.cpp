@@ -3,6 +3,7 @@
 #include "../core/FakeWebDav.h"
 #include "../core/ReadLaterPeer.h"
 #include "../app/FakeLookupImageCache.h"
+#include "qml/StoryThumbnail.h"
 #include "../app/RecordingNotifier.h"
 #include "../AccountFixture.h"
 #include <QtQuickTest/quicktest.h>
@@ -58,6 +59,19 @@ public:
     QStringList copies;
 private:
     void copyText(const QString& text) override { copies << text; }
+};
+
+// Says where 127.0.0.1 is, so that the test's own server can play a public site or a device at home.
+class FakeGuard : public rill::AddressGuard {
+public:
+    using AddressGuard::AddressGuard;
+    QList<QHostAddress> answer;
+    int lookups = 0;
+protected:
+    void lookUp(const QString&, std::function<void(const QList<QHostAddress>&)> done) override {
+        ++lookups;
+        QTimer::singleShot(0, this, [done, now = answer] { done(now); });
+    }
 };
 
 // Exercise delayed Reader completion without fetching the seed's example.test URLs.
@@ -208,7 +222,9 @@ class TestSeed : public QObject {
 public:
     TestSeed(rill::Store& store, qint64 accountId, const QList<qint64>& seedIds,
              rill::ThemeProvider& theme, const QString& themeDir, LoopbackReader& reader)
-        : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir), m_reader(reader) {}
+        : m_store(store), m_accountId(accountId), m_seedIds(seedIds), m_theme(theme), m_themeDir(themeDir), m_reader(reader) {
+        StoryThumbnail::setGuard(&m_guard);
+    }
 
     Q_INVOKABLE bool capture(QQuickWindow* window, const QString& name, const QString& profile) {
         const auto dir = qEnvironmentVariable("RILL_CAPTURE_DIR");
@@ -565,7 +581,7 @@ public:
     Q_INVOKABLE qint64 addArticle(const QString& title, const QString& html, const QString& url, qint64 published = 1500000000) {
         rill::FeedRecord f;
         f.accountId = m_accountId;
-        f.url = QStringLiteral("https://fixture.example/feed");
+        f.url = m_fixtureFeed;
         f.title = QStringLiteral("Fixture");
         const qint64 feedId = m_store.upsertFeed(f);
         rill::ParsedItem i = item(title, published);
@@ -709,6 +725,12 @@ public:
     }
     Q_INVOKABLE int playerRequests() const { return m_playerRequests; }
     Q_INVOKABLE QStringList imageRequests() const { return m_images; }
+    // Where 127.0.0.1, the server of servePage(), is for a story thumbnail. Nowhere without an address.
+    Q_INVOKABLE void setThumbnailHost(const QString& address) {
+        m_guard.answer = address.isEmpty() ? QList<QHostAddress>() : QList{QHostAddress(address)};
+    }
+    Q_INVOKABLE int thumbnailLookups() const { return m_guard.lookups; }
+    Q_INVOKABLE void setFixtureFeedUrl(const QString& url) { m_fixtureFeed = url; }
     // Image requests still count, but the connection drops without an answer: no network.
     Q_INVOKABLE void setImagesOffline(bool offline) { m_imagesOffline = offline; }
     // A Read Later page saved now with `html` as its stored copy, as a successful save leaves it.
@@ -847,6 +869,8 @@ private:
     QHash<QString, QByteArray> m_pages;
     QHash<QTcpSocket*, QByteArray> m_requests;
     QStringList m_agents, m_images;
+    FakeGuard m_guard;
+    QString m_fixtureFeed = QStringLiteral("https://fixture.example/feed");
     bool m_imagesOffline = false;
     QList<QPointer<QTcpSocket>> m_hung;
     int m_hungCount = 0, m_hungReleased = 0;
