@@ -1,5 +1,6 @@
 #include "../AccountFixture.h"
 #include <QtTest>
+#include <QRandomGenerator>
 #include <QScopeGuard>
 #include <thread>
 #include <limits>
@@ -1031,6 +1032,78 @@ private slots:
         QCOMPARE(reset.count(), 0);
         QCOMPARE(role(m, 3, "title").toString(), "Mine");
     }
+    // RILL-138: a reset scrolls the sidebar to the top, so rows only come, go and move.
+    void sidebarRowsComeAndGoWithoutAReset() {
+        Store s; QVERIFY(s.open(":memory:"));
+        const Fx f = seed(s);
+        AccountRecord remote; remote.kind = "freshrss"; remote.name = "FR";
+        const qint64 other = rill::AccountFixture::insert(s, remote);
+        QList<qint64> folders{0, f.folder}, feeds{f.feedA, f.feedB};
+        for (int i = 0; i < 3; ++i) {
+            FolderRecord d; d.accountId = f.acc; d.title = QString("Folder %1").arg(i); d.parentId = i == 2 ? folders.last() : 0;
+            folders << s.upsertFolder(d);
+        }
+        const auto add = [&](int i) {
+            FeedRecord d; d.accountId = i % 5 ? f.acc : other; d.url = QString("https://x/%1").arg(i); d.title = QString("Feed %1").arg(i);
+            if (i % 5 && folders[i % folders.size()]) d.folderId = folders[i % folders.size()];
+            feeds << s.upsertFeed(d);
+            ParsedItem it; it.guid = QString::number(i); it.title = "x"; it.publishedAt = QDateTime({2025, 9, 1}, {0, 0}, QTimeZone::UTC);
+            s.upsertArticles(feeds.last(), {it}, 100);
+        };
+        for (int i = 0; i < 12; ++i) add(i);
+
+        SidebarModel m(s, ViewFilter::Unread);
+        QAbstractItemModelTester tester(&m);
+        QSignalSpy reset(&m, &QAbstractItemModel::modelReset), removed(&m, &QAbstractItemModel::rowsRemoved), inserted(&m, &QAbstractItemModel::rowsInserted);
+        const auto name = [&](int row) { const auto& r = m.rows()[row]; return QString("%1%2 %3 %4 %5").arg(r.kind).arg(r.viewKind).arg(r.itemId).arg(r.accountId).arg(r.depth); };
+        const auto names = [&] { QStringList all; for (int i = 0; i < m.rowCount(); ++i) all << name(i); return all; };
+        QStringList view = names();                                  // what a list that only hears the signals shows
+        bool settled = true;
+        connect(&m, &QAbstractItemModel::rowsRemoved, &m, [&](const QModelIndex&, int a, int b) { view.remove(a, b - a + 1); settled = false; });
+        connect(&m, &QAbstractItemModel::rowsInserted, &m, [&](const QModelIndex&, int a, int b) { for (int i = a; i <= b; ++i) view.insert(i, name(i)); settled = false; });
+        connect(&m, &SidebarModel::structureChanged, &m, [&] { settled = true; });
+
+        // Read to the end while open, then left: its row goes, and nothing else moves.
+        m.setHeld(ViewKind::Feed, f.feedB);
+        s.markAllRead({ViewKind::Feed, f.feedB}, 1000);
+        const int row = m.rowForView(int(ViewKind::Feed), f.feedB);
+        QVERIFY(row > 0);
+        QCOMPARE(removed.count(), 0);
+        m.setHeld(ViewKind::Feed, f.feedA);
+        QCOMPARE(removed.count(), 1);
+        QCOMPARE(removed[0][1].toInt(), row); QCOMPARE(removed[0][2].toInt(), row);
+        QCOMPARE(inserted.count(), 0);
+
+        QRandomGenerator random(138);
+        int moves = 0;
+        for (int step = 0; step < 400; ++step) {
+            const auto feed = feeds[random.bounded(feeds.size())];
+            switch (random.bounded(8)) {
+            case 0: m.setHeld(ViewKind::Feed, feed); break;
+            case 1: s.markAllRead({ViewKind::Feed, feed}, 1000); break;
+            case 2: s.setRead(s.articles({ViewKind::Feed, feed})[0].id, false); break;
+            case 3: m.setMode(ViewFilter(random.bounded(3))); break;
+            case 4: m.setAccountFilter(random.bounded(3) ? 0 : random.bounded(2) ? other : f.acc); break;
+            case 5: m.toggleFolder(folders[1 + random.bounded(folders.size() - 1)]); break;
+            case 6: if (feeds.size() < 30) add(20 + step); break;
+            case 7:
+                for (int i = 0, rows = m.rowCount(); i < 10; ++i)
+                    moves += m.reorder(random.bounded(rows), random.bounded(rows), QStringList{"before", "after", "inside"}[random.bounded(3)]);
+                break;
+            }
+            QCOMPARE(view, names());
+            QCOMPARE(QSet<QString>(view.cbegin(), view.cend()).size(), view.size());
+            QVERIFY(settled);
+        }
+        QVERIFY(moves > 5);
+        QCOMPARE(reset.count(), 0);
+        // And the rows are the ones a new sidebar builds.
+        for (int i = 1; i < folders.size(); ++i) if (m.isCollapsed(folders[i])) m.toggleFolder(folders[i]);
+        m.setAccountFilter(0);
+        m.setMode(ViewFilter::Unread);
+        SidebarModel fresh(s, ViewFilter::Unread);
+        QVERIFY(m.rows() == fresh.rows());
+    }
     void sidebarRebuildsWhenFeedsChange() {
         Store s; QVERIFY(s.open(":memory:"));
         const Fx f = seed(s);
@@ -1039,7 +1112,7 @@ private slots:
         FeedRecord fc; fc.accountId = f.acc; fc.url = "https://c/feed"; fc.title = "Gamma"; fc.lastError = "boom";
         const qint64 id = s.upsertFeed(fc);
         auto rec = *s.feed(id); rec.lastError = "boom"; s.updateFeed(rec);
-        QVERIFY(reset.count() >= 1);
+        QCOMPARE(reset.count(), 0);
         QCOMPARE(m.rowCount(), 8);
         QCOMPARE(role(m, 7, "hasError").toBool(), true);
         QCOMPARE(role(m, 7, "errorText").toString(), "boom");
@@ -1899,7 +1972,8 @@ private slots:
         QCOMPARE(role(m, 5, "title").toString(), "Alpha");
         QCOMPARE(reset.count(), 0);
         s.upsertFeed([&] { FeedRecord g; g.accountId = f.acc; g.url = "https://g/feed"; g.title = "Gamma"; return g; }());
-        QVERIFY(reset.count() >= 1);                                 // structural change still rebuilds
+        QCOMPARE(inserted.count(), 2);                               // a new feed comes in alone too
+        QCOMPARE(reset.count(), 0);
         m.toggleFolder(f.folder);
         QCOMPARE(m.rowCount(), 7);                                   // Alpha hidden again after rebuild keeps collapsed state
     }
@@ -2008,11 +2082,9 @@ private slots:
         QCOMPARE(unread(ViewKind::Folder, work), held ? 0 : -1);     // an open feed keeps its folder in Unread
         QCOMPARE(unread(ViewKind::Feed, f.feedA), held ? 0 : -1);
         if (held) {                                                  // so its rows keep their places: counts in place
-            QCOMPARE(reset.count(), 0);
             QVERIFY(changedRows().contains(m.rowForView(int(ViewKind::Feed), f.feedA)));
-        } else {
-            QCOMPARE(reset.count(), 1);                              // read to zero, Alpha and Work leave Unread
-        }
+        }                                                            // otherwise Alpha and Work leave Unread
+        QCOMPARE(reset.count(), 0);
     }
     void sidebarNextSelectableRowSkipsHeaders() {
         Store s; QVERIFY(s.open(":memory:"));

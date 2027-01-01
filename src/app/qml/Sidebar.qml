@@ -8,7 +8,9 @@ Rectangle {
     property bool paneFocused: false
     property bool showLine: false            // Main.paneLine
     property Item refreshHost
-    property alias currentRow: list.currentIndex
+    // Not the ListView's currentIndex: the view would scroll to that row whenever rows change.
+    property int currentRow: -1
+    property Item currentItem
     signal refreshRequested()
     signal subscribeRequested()
     signal settingsRequested()
@@ -18,7 +20,7 @@ Rectangle {
     signal tagManageRequested(var tagId, bool removing)
 
     // Keep the source identity across hover expansion and delegate recycling.
-    // A structural reset cancels the gesture rather than reusing a stale target.
+    // A structural change cancels the gesture rather than reusing a stale target.
     property int sourceKind: -1
     property var sourceId: 0
     property int targetRow: -1
@@ -32,6 +34,7 @@ Rectangle {
     property bool picking: false
     signal reorderStarted()
 
+    function syncSelection() { currentRow = App.sidebar.rowForView(App.viewKind, App.viewId) }   // -1 when hidden in a collapsed folder
     function sourceRow() { return App.sidebar.rowForView(sourceKind, sourceId) }
     function startMove(row) {
         if (drag.cancelled || !App.sidebar.canDrag(row)) return
@@ -41,7 +44,7 @@ Rectangle {
         targetRow = row
         reorderStarted()
         forceActiveFocus()
-        if (picking) list.positionViewAtIndex(row, ListView.Contain)
+        if (picking) show(row)
     }
     function cancelMove() {
         // Escape and model resets cancel the whole press, including a pending tap.
@@ -69,7 +72,7 @@ Rectangle {
         Qt.callLater(function() {
             pane.syncSelection()
             const moved = App.sidebar.rowForView(kind, id)
-            if (moved >= 0) list.positionViewAtIndex(moved, ListView.Contain)
+            if (moved >= 0) show(moved)
         })
     }
     function aim(row, where, pointer) {
@@ -108,14 +111,14 @@ Rectangle {
         row = App.sidebar.nextDropRow(sourceRow(), row, key === Qt.Key_Home ? 0 : key === Qt.Key_Up ? -1 : 1)
         if (row < 0) return
         aim(row, roleAt(row, Qt.UserRole + 1) === "account" ? "root" : key === Qt.Key_Down ? "after" : "before", false)
-        list.positionViewAtIndex(row, ListView.Contain)
+        show(row)
     }
     Shortcut { autoRepeat: false; sequence: "Escape"; enabled: pane.pendingDrag; onActivated: pane.cancelMove() }
     Keys.onShortcutOverride: event => { if (reordering || (pendingDrag && event.key === Qt.Key_Escape)) event.accepted = true }
     Keys.onPressed: event => {
         if (pendingDrag && event.key === Qt.Key_Escape) { cancelMove(); event.accepted = true; return }
         if (!reordering && !pendingDrag && Style.isMenuKey(event)) {
-            event.accepted = openMenu(list.currentIndex, true)
+            event.accepted = openMenu(currentRow, true)
             return
         }
         if (!reordering) return
@@ -136,56 +139,137 @@ Rectangle {
     }
 
     function manageCurrent(removing) {
-        if (list.currentIndex >= 0 && (App.viewKind === 4 || App.viewKind === 5))
+        if (currentRow >= 0 && (App.viewKind === 4 || App.viewKind === 5))
             manageRequested(App.viewKind, App.viewId, removing, 0)
-        else if (list.currentIndex >= 0 && App.viewKind === 7)
+        else if (currentRow >= 0 && App.viewKind === 7)
             tagManageRequested(App.viewId, removing)
     }
     function revealSelection() {
         syncSelection()
         const hidden = hiddenParentRow()
         if (hidden >= 0) App.selectView(4, roleAt(hidden, Qt.UserRole + 5))
-        if (list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+        if (currentRow >= 0 && App.viewKind !== 3) show(currentRow)   // All: what was open has just been removed
     }
 
+    function show(row) { glide.complete(); list.positionViewAtIndex(row, ListView.Contain) }
     function roleAt(row, role) { return App.sidebar.data(App.sidebar.index(row, 0), role) }
     function selectRow(row) {
         if (row < 0 || row >= list.count) return
-        list.currentIndex = row
+        currentRow = row
         const kind = roleAt(row, Qt.UserRole + 6), id = roleAt(row, Qt.UserRole + 5)
         if (kind < 0) return
         const another = kind !== App.viewKind || String(id) !== String(App.viewId)
         App.selectView(kind, id)
+        if (another) reveal()
         viewSelected(kind, id, another)
     }
     // N continues after the collapsed ancestor hiding a feed or folder. P lands on it.
     function hiddenParentRow() {
-        return list.currentIndex < 0 ? App.sidebar.hiddenParentRow(App.viewKind, App.viewId) : -1
+        return currentRow < 0 ? App.sidebar.hiddenParentRow(App.viewKind, App.viewId) : -1
     }
-    function next() { const h = hiddenParentRow(), r = App.sidebar.nextSelectableRow(h >= 0 ? h : list.currentIndex, 1); if (r >= 0) selectRow(r) }
-    function previous() { const h = hiddenParentRow(), r = h >= 0 ? h : App.sidebar.nextSelectableRow(list.currentIndex, -1); if (r >= 0) selectRow(r) }
-    function toggleFolder() { if (roleAt(list.currentIndex, Qt.UserRole + 1) === "folder") App.sidebar.toggleFolder(roleAt(list.currentIndex, Qt.UserRole + 5)) }
-    // Assigning always (not only when it differs) makes ListView apply its pending row changes first.
-    function syncSelection() { list.currentIndex = App.sidebar.rowForView(App.viewKind, App.viewId) }   // -1 when hidden in a collapsed folder
-    // A reset (every sync rebuilds the sidebar) would otherwise scroll it back to the top.
-    property real _savedY: -1                   // >= 0 while a restore is pending, so back-to-back resets keep the first position
-    function afterReset() {
-        syncSelection(); list.forceLayout()
-        if (_savedY < 0) return
-        list.contentY = Math.max(list.originY, Math.min(_savedY, list.originY + list.contentHeight - list.height)); _savedY = -1
+    function next() { const h = hiddenParentRow(), r = App.sidebar.nextSelectableRow(h >= 0 ? h : currentRow, 1); if (r >= 0) selectRow(r) }
+    function previous() { const h = hiddenParentRow(), r = h >= 0 ? h : App.sidebar.nextSelectableRow(currentRow, -1); if (r >= 0) selectRow(r) }
+    function toggleFolder() { if (roleAt(currentRow, Qt.UserRole + 1) === "folder") App.sidebar.toggleFolder(roleAt(currentRow, Qt.UserRole + 5)) }
+    property bool still: false                  // another mode or account replaces the list: nothing slides
+    property bool following: false              // the slide leads to the open view's row
+    function openView() { return App.viewKind + ":" + App.viewId }   // rows can change before viewChanged, so no binding
+    property string shownView
+    property var places: new Map()              // where each row was drawn before a change
+    property var inView: []                     // the rows in view then, from the top, with their y
+    // Without those not placed yet.
+    function rows() { return Array.from(list.contentItem.children).filter(c => c instanceof SidebarRow && c.index >= 0 && list.itemAtIndex(c.index) === c) }
+    function leavingRows() { return Array.from(list.contentItem.children).filter(c => c instanceof SidebarRow && c.index < 0) }   // fading out
+    function remember() {
+        const all = rows()
+        all.concat(leavingRows()).forEach(row => places.set(row, row.y + row.lag))
+        inView = all.filter(row => row.y + row.height > list.contentY && row.y < list.contentY + list.height)
+                    .sort((a, b) => a.y - b.y).map(row => ({ row, y: row.y }))
+    }
+    // At once: deferred, one frame could show the list at another position or the wrong row selected.
+    function settle() {
+        const was = list.contentY, aimed = glide.running ? glide.to : was, hidden = currentRow < 0
+        const anchor = inView.find(at => at.row.index >= 0), anchorAt = anchor ? anchor.row.index : -1
+        // When rows change above the ones it has, the view (Qt 6.12) moves its first one by a guess and may leave
+        // the others there: a gap. So have it lay out them all, and keep the first row still in view where it was.
+        list.spacing = 1; list.spacing = 0
+        list.forceLayout()
+        if (anchor && !list.itemAtIndex(anchorAt)) list.positionViewAtIndex(anchorAt, ListView.Beginning)   // moved too far to be kept
+        const moved = anchor ? list.itemAtIndex(anchorAt).y - anchor.y : 0, y = was + moved, aim = aimed + moved
+        // Changes can come faster than rows slide, as when J reads feeds down. Starting slowly each time, the rows
+        // would fall behind, so only the first slide of a run starts so.
+        const all = rows(), curve = glide.running || all.some(row => row.sliding) ? Style.easeOutQuint : Style.easeInOutCubic
+        all.forEach(row => row.settle(Style.reduceMotion || still ? row.y : places.has(row) ? places.get(row) + moved : undefined, curve))
+        leavingRows().forEach(row => { if (places.has(row)) row.hold(places.get(row) + moved) })   // fade where they were
+        places.clear()
+        inView = []
+        syncSelection()
+        const leading = glide.running && following
+        const end = list.originY + list.contentHeight - list.height
+        const to = Math.max(list.originY, Math.min(aim, end)), duration = still ? 0 : Style.folder
+        // Rows gone from a list scrolled to its end: move with the rows closing the gap, not ahead of them.
+        // They have just started anew, so a slide under way does too.
+        if (to !== aim || glide.running) slide(y, to, duration, curve)
+        else if (list.contentY !== y) list.contentY = y    // the layout keeps it inside the list, a slide may not be there yet
+        still = false
+        if (leading || hidden && openView() === shownView) reveal(duration, curve)   // hidden: its folder unfolds
+    }
+    function slide(from, to, duration, curve) {
+        glide.stop()
+        following = false
+        list.contentY = Style.reduceMotion || !duration ? to : from
+        if (list.contentY === to) return
+        glide.from = from; glide.to = to; glide.duration = duration; glide.easing.bezierCurve = curve
+        glide.start()
+    }
+    // The view only has the rows near it and guesses where the others are, so count from its nearest one.
+    function rowTop(row) {
+        const near = rows().reduce((a, b) => !a || Math.abs(b.index - row) < Math.abs(a.index - row) ? b : a, null)
+        if (!near) return NaN
+        let y = near.y
+        for (let i = Math.min(near.index, row); i < Math.max(near.index, row); ++i)
+            y += (row > near.index ? 1 : -1) * Style.subscriptionRowHeight(roleAt(i, Qt.UserRole + 1))
+        return y
+    }
+    // A held key turns the slide to the next row before it ends.
+    function reveal(duration = Style.selectionMove, curve = glide.running && following ? Style.easeOutQuint : Style.easeInOutCubic) {
+        if (currentRow < 0) return
+        const y = list.contentY, aim = glide.running ? glide.to : y, top = rowTop(currentRow)
+        const bottom = top + Style.subscriptionRowHeight(roleAt(currentRow, Qt.UserRole + 1))
+        const to = top < aim ? top : bottom > aim + list.height ? bottom - list.height : aim
+        if (to === aim) { following = glide.running; return }
+        // Too far to slide past every row: the view would guess on the way.
+        if (Style.reduceMotion || !duration || !(Math.abs(to - y) <= 3 * list.height)) { glide.stop(); show(currentRow); return }
+        slide(y, to, duration, curve)
+        following = true
+    }
+    NumberAnimation {
+        id: glide
+        target: list; property: "contentY"
+        easing.type: Easing.BezierSpline
+        onFinished: pane.following = false
     }
 
-    Connections { target: App; function onViewChanged() { pane.syncSelection() } }
-    // Model change handlers are connected before ListView's own, so defer: syncing now would be shifted again by the view.
+    Connections {
+        target: App
+        function onViewChanged() {
+            const another = pane.openView() !== pane.shownView
+            pane.shownView = pane.openView()
+            pane.syncSelection()
+            // All, or Read Later after a tag, also opens by itself when the open view is gone. The list stays where it is then.
+            if (another && App.viewKind !== 3 && !App.viewReplaced()) pane.reveal()
+        }
+    }
     Connections {
         target: App.sidebar
-        function onModelAboutToBeReset() { pane.cancelMove(); if (pane._savedY < 0) pane._savedY = list.contentY }
-        function onModelReset() { Qt.callLater(pane.afterReset) }
-        function onRowsRemoved() { Qt.callLater(pane.syncSelection) }     // folder collapse can remove the currently-selected feed's row
-        function onRowsInserted() { Qt.callLater(pane.syncSelection) }    // folder expand restores it
+        function onStructureAboutToChange(otherList, folding) {
+            if (!folding) pane.cancelMove()          // a move unfolds folders on its way
+            pane.still = otherList
+            pane.remember()
+        }
+        function onStructureChanged() { pane.settle() }
     }
 
-    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list) }
+    FocusInset { active: pane.showLine && pane.paneFocused && pane.activeFocus && !Style.focusedRowVisible(list, currentItem) }
     // Keep a cancelled row tap from reaching the overlay scrim underneath.
     TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
     Item {
@@ -271,6 +355,12 @@ Rectangle {
             bottom: pane.picking ? hint.top : settings.top
         }
         acceptedButtons: Qt.NoButton // keep touch flicks and wheel scrolling, reserve mouse drags for moves
+        onMovementStarted: glide.stop()
+        onHeightChanged: if (glide.running) {        // its target may now be past the end, so the slide is over, for the rows too
+            glide.complete()
+            pane.rows().forEach(row => row.hold(row.y))
+            returnToBounds()
+        }
         onContentYChanged: {
             if (drag.active && pane.reordering)
                 pane.pointAt(drag.centroid.position.x, drag.centroid.position.y - list.y)
@@ -279,31 +369,44 @@ Rectangle {
         }
         model: App.sidebar
         clip: true
+        cacheBuffer: 1500                            // rows that an unfolding folder pushes out of view slide there
         currentIndex: -1
-        highlightMoveDuration: Style.d(Style.selectionMove)
-        highlightResizeDuration: 0
-        highlight: Rectangle { color: "transparent" }
         // A zero-duration ListView transition can leave a removed feed covering the next folder.
         // Skip new transitions in reduced motion and let any in flight finish normally.
-        add: Transition {
-            enabled: !Style.reduceMotion
-            NumberAnimation { properties: "opacity"; from: 0; to: 1; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
-        }
         remove: Transition {
-            enabled: !Style.reduceMotion
+            enabled: !Style.reduceMotion && !pane.still
             NumberAnimation { properties: "opacity"; to: 0; duration: Style.fade }
-        }
-        displaced: Transition {
-            enabled: !Style.reduceMotion
-            NumberAnimation { properties: "y"; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.easeInOutCubic }
         }
         delegate: SidebarRow {
             width: ListView.view.width
-            selected: ListView.isCurrentItem
+            enabled: index >= 0                  // a removed row still fading out must not take the click of the row under it
+            selected: index >= 0 && index === pane.currentRow
+            onSelectedChanged: mark()
+            Component.onCompleted: mark()
+            function mark() { if (selected) pane.currentItem = this; else if (pane.currentItem === this) pane.currentItem = null }
             paneFocused: pane.paneFocused && pane.activeFocus
             moving: pane.reordering && pane.sourceKind === model.viewKind && pane.sourceId === model.itemId
             invalidTarget: pane.picking && !pane.validDrop && pane.placement !== "" && index === pane.targetRow
             dropPosition: pane.validDrop && index === pane.targetRow ? pane.placement : ""
+            // Not the view's add and displaced transitions: it stops them when more rows change, and scrolling during
+            // one leaves rows invisible or in the wrong place. So y is right at once, the row is only drawn off it.
+            property real lag: 0
+            transform: Translate { y: lag }
+            property bool added: false
+            readonly property bool sliding: catchUp.running
+            NumberAnimation on lag { id: catchUp; running: false; to: 0; duration: Style.folder; easing.type: Easing.BezierSpline }
+            NumberAnimation on opacity { id: appear; running: false; from: 0; to: 1; duration: Style.folder; easing.type: Easing.BezierSpline; easing.bezierCurve: Style.almostLinear }
+            ListView.onAdd: added = true
+            ListView.onRemove: appear.stop()
+            function settle(from, curve) {           // where it was drawn, undefined: nowhere, out of view or new
+                catchUp.stop()
+                catchUp.easing.bezierCurve = curve
+                lag = (from ?? y) - y
+                if (lag) catchUp.start()
+                if (from === undefined && added) appear.start()
+                added = false
+            }
+            function hold(from) { catchUp.stop(); lag = from - y }
             onActivated: if (!drag.cancelled) pane.selectRow(index)
             onToggled: if (!drag.cancelled) App.sidebar.toggleFolder(model.itemId)
             onMenuRequested: function(x, y) { pane.openMenu(index, false) }
@@ -331,7 +434,7 @@ Rectangle {
             feedMenu.announced = App.announces(feedMenu.scope)
         }
         if (!fromKeyboard) { feedMenu.popup(); return true }
-        list.positionViewAtIndex(row, ListView.Contain)
+        show(row)
         const item = list.itemAtIndex(row)
         const at = item ? item.mapToItem(pane, 24, item.height) : Qt.point(24, 0)
         feedMenu.popup(pane, at.x, at.y)
@@ -365,7 +468,8 @@ Rectangle {
                 // A passive grab can see the same press as an adjacent divider.
                 if (p.x < Style.splitterMargin || p.x >= list.width - Style.splitterMargin ||
                         p.y < 0 || p.y >= list.height) return
-                const row = list.indexAt(p.x, p.y + list.contentY)
+                const y = p.y + list.contentY                    // where rows are drawn: they may be sliding
+                const row = pane.rows().find(c => y >= c.y + c.lag && y < c.y + c.lag + c.height)?.index ?? -1
                 if (list.model.canDrag(row)) {
                     pressedKind = pane.roleAt(row, Qt.UserRole + 6)
                     pressedId = pane.roleAt(row, Qt.UserRole + 5)

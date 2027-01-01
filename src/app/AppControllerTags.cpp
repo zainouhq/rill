@@ -81,5 +81,9 @@ QString AppController::removeTag(const QVariant& tagId) {
 void AppController::leaveRemovedTag() {
     if (m_view.kind != ViewKind::Tag || m_sidebar.contains(ViewKind::Tag, m_view.id)) return;
     if (m_tagSuccessor && m_sidebar.contains(ViewKind::Tag, m_tagSuccessor)) openView(int(ViewKind::Tag), m_tagSuccessor);
-    else openView(int(ViewKind::ReadLater), 0);
+    else {
+        m_viewReplaced = true;
+        openView(int(ViewKind::ReadLater), 0);
+        m_viewReplaced = false;
+    }
 }

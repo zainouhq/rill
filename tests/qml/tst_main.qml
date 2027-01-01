@@ -256,7 +256,7 @@ TestCase {
             if (data.key) keyClick(data.key)
             else {
                 const rows = sidebar.children.find(c => c.model === App.sidebar)
-                const row = rows.itemAtIndex(App.sidebar.nextSelectableRow(rows.currentIndex, 1))
+                const row = rows.itemAtIndex(App.sidebar.nextSelectableRow(sidebar.currentRow, 1))
                 mouseClick(row, row.width / 2, row.height / 2)
             }
             verify([App.viewKind, App.viewId, App.accountFilter].join() !== before)
@@ -301,7 +301,7 @@ TestCase {
         for (const kind of [5, 3]) {                            // the feed, then All Articles
             if (kind === 3) { App.selectView(3, 0); list.activate(0) }
             const shown = win.currentArticleId
-            const row = rows.itemAtIndex(rows.currentIndex)
+            const row = rows.itemAtIndex(sidebar.currentRow)
             mouseClick(row, row.width / 2, row.height / 2)
             compare(App.viewKind, kind)
             compare(win.currentArticleId, shown)
@@ -745,6 +745,24 @@ TestCase {
             App.settings.compactList = compact
             TestSeed.clearReadLater()
             bulkFeed = TestSeed.localFeedId(feed)
+        }
+    }
+
+    function test_viewAccountShowsTheTopAtOnce() {
+        const fallbackDark = Theme.dark, account = TestSeed.addDesktopLibrary()
+        try {
+            const win = makeWin(1280, true), sidebar = win.parts.sidebar
+            win.height = 420
+            activate(win)
+            const list = Array.from(sidebar.children).find(c => c.model === App.sidebar)
+            list.positionViewAtEnd(); wait(50)
+            verify(list.contentY > list.originY + 100)
+            win.viewAccount(account)
+            compare(App.accountFilter, account)
+            compare(list.contentY, list.originY)
+        } finally {
+            App.accountFilter = 0
+            TestSeed.clearDesktopLibrary(account, fallbackDark)
         }
     }
 
@@ -1375,7 +1393,7 @@ TestCase {
 
             App.selectView(3, 0)
             keyClick(Qt.Key_Left)
-            verify(feeds.currentItem.focused)
+            verify(sidebar.currentItem.focused)
             compare(shown(), "0 0 0 0")
             keyClick(Qt.Key_Right)
             compare(win.focusedPane, 2)
@@ -1465,30 +1483,32 @@ TestCase {
             const pane = data.sidebar ? win.parts.sidebar : win.parts.list
             const rows = pane.children.find(child => child.model === (data.sidebar ? App.sidebar : App.articles))
             const inset = pane.children.find(child => child instanceof FocusInset)
-            tryVerify(() => rows.currentItem && rows.currentItem.focused)
+            const item = () => data.sidebar ? pane.currentItem : rows.currentItem
+            const at = () => data.sidebar ? pane.currentRow : rows.currentIndex
+            tryVerify(() => item() && item().focused)
             win.update()            // the frame after the key may already be there, see ReaderWindows.activate()
             verify(waitForRendering(rows))
             compare(inset.opacity, 0)
-            const index = rows.currentIndex
+            const index = at()
             if (!data.sidebar) {
                 keyClick(Qt.Key_Left)
                 keyClick(Qt.Key_Right)          // J alone would not show the line
-                tryVerify(() => rows.currentItem.focused)
-                compare(rows.currentIndex, index)
+                tryVerify(() => item() && item().focused)
+                compare(at(), index)
             }
             mouseWheel(rows, 80, 120, 0, -960)
-            tryVerify(() => !rows.moving && rows.currentItem.y + rows.currentItem.height <= rows.contentY)
+            tryVerify(() => !rows.moving && (!item() || item().y + item().height <= rows.contentY))
             tryCompare(inset, "opacity", 1)
             const offset = rows.contentY
             keyClick(data.sidebar ? Qt.Key_Right : Qt.Key_Left)
             compare(inset.opacity, 0)
             keyClick(data.sidebar ? Qt.Key_Left : Qt.Key_Right)
             compare(inset.opacity, 1)
-            compare(rows.currentIndex, index)
+            compare(at(), index)
             compare(rows.contentY, offset)
             keyClick(Qt.Key_J)
-            compare(rows.currentIndex, index + 1)
-            tryVerify(() => rows.currentItem.focused && inset.opacity === 0)
+            compare(at(), index + 1)
+            tryVerify(() => item() && item().focused && inset.opacity === 0)
         } finally {
             App.settings.reduceMotion = motion
             TestSeed.setTheme(true, 12)
@@ -1818,7 +1838,7 @@ TestCase {
             activate(win)
             const list = win.parts.list
             const rows = list.children.find(c => c.model === App.articles)
-            const subs = win.parts.sidebar.children.find(c => c.model === App.sidebar)
+            const subs = win.parts.sidebar
             keyClick(Qt.Key_J)
             const first = rows.currentItem
             const other = rows.itemAtIndex(1)

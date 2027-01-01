@@ -502,6 +502,13 @@ public:
         m_store.upsertArticles(feedId, items, 1600001000);
         return feedId;
     }
+    // One new article in each, all in one change, as a sync leaves them.
+    Q_INVOKABLE void addUnread(const QVariantList& feeds) {
+        m_store.beginBulk();
+        for (const auto& feed : feeds)
+            m_store.upsertArticles(feed.toLongLong(), {item(QStringLiteral("New in %1").arg(feed.toLongLong()), 1600000000)}, 1600001000);
+        m_store.endBulk();
+    }
     // One unread article newer than `above` and `count` from `below` on, in one update.
     Q_INVOKABLE qint64 addFeedAround(qint64 above, qint64 below, int count) {
         rill::FeedRecord f;

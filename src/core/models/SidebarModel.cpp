@@ -47,14 +47,20 @@ void SidebarModel::setAccountFilter(qint64 accountId) {
     if (accountId == m_accountFilter) return;
     m_accountFilter = accountId;
     emit accountFilterChanged();
-    rebuild();
+    rebuildOther();
 }
 
 void SidebarModel::setMode(ViewFilter mode) {
     m_mode = mode;
     m_heldKind = ViewKind::All;
     m_heldId = 0;
+    rebuildOther();
+}
+
+void SidebarModel::rebuildOther() {
+    m_otherList = true;
     rebuild();
+    m_otherList = false;
 }
 
 void SidebarModel::setHeld(ViewKind kind, qint64 id) {
@@ -377,11 +383,22 @@ void SidebarModel::rebuild() {
     m_counts = counts;
     updateHeldCount();
 
-    // Every sync end and account toggle lands here. When the same rows come back in the same
-    // order, update them in place: a reset scrolls the sidebar to the top and drops the highlight.
-    const auto sameSlot = [](const Row& a, const Row& b) {
-        return a.kind == b.kind && a.itemId == b.itemId && a.accountId == b.accountId && a.viewKind == b.viewKind && a.depth == b.depth;
+    applyRows(rows);
+}
+
+// Every sync end and account toggle lands here. Takes out and puts in only the rows that come, go or
+// move, and updates the rest in place: a reset scrolls the sidebar to the top and drops the highlight.
+void SidebarModel::applyRows(const QList<Row>& rows) {
+    using Slot = std::pair<std::pair<int, int>, qint64>;
+    const auto slot = [](const Row& r) { return Slot{{r.viewKind, r.depth}, r.kind == "account" ? r.accountId : r.itemId}; };
+    const auto sameSlot = [&](const Row& a, const Row& b) { return slot(a) == slot(b); };
+    const auto insert = [&](int first, int last) {
+        beginInsertRows({}, first, last);
+        m_rows.insert(first, last - first + 1, Row{});
+        std::copy(rows.cbegin() + first, rows.cbegin() + last + 1, m_rows.begin() + first);
+        endInsertRows();
     };
+    bool changed = false;
     // Keep an ordinary expansion incremental if the rows outside the folder still line up.
     // A feed moved in from elsewhere must disappear from its old slot in the same update.
     const int added = rows.size() - m_rows.size();
@@ -390,24 +407,52 @@ void SidebarModel::rebuild() {
             if (m_rows[i].expanded || !rows[i].expanded) continue;
             const int first = i + 1;
             if (!std::equal(m_rows.cbegin() + first, m_rows.cend(), rows.cbegin() + first + added, sameSlot)) break;
-            beginInsertRows({}, first, first + added - 1);
-            m_rows.insert(first, added, Row{});
-            std::copy_n(rows.cbegin() + first, added, m_rows.begin() + first);
-            endInsertRows();
+            emit structureAboutToChange(false, true);
+            insert(first, first + added - 1);
+            changed = true;
             break;
         }
     }
-    if (rows.size() != m_rows.size() || !std::equal(rows.cbegin(), rows.cend(), m_rows.cbegin(), sameSlot)) {
-        beginResetModel();
-        m_rows = std::move(rows);
-        endResetModel();
-        return;
+    if (!std::equal(rows.cbegin(), rows.cend(), m_rows.cbegin(), m_rows.cend(), sameSlot)) {
+        emit structureAboutToChange(m_otherList, false);
+        changed = true;
+        // The most rows that are in both lists in the same order stay (longest increasing subsequence).
+        QHash<Slot, int> was;
+        for (int i = 0; i < m_rows.size(); ++i) was.insert(slot(m_rows[i]), i);
+        QList<int> from(rows.size()), previous(rows.size(), -1), ends;   // ends[n]: where the best run of n + 1 rows ends
+        for (int i = 0; i < rows.size(); ++i) {
+            from[i] = was.value(slot(rows[i]), -1);
+            if (from[i] < 0) continue;
+            const auto end = std::lower_bound(ends.begin(), ends.end(), from[i], [&](int row, int old) { return from[row] < old; });
+            if (end != ends.begin()) previous[i] = *(end - 1);
+            if (end == ends.end()) ends << i; else *end = i;
+        }
+        QList<bool> stays(m_rows.size()), here(rows.size());
+        for (int i = ends.isEmpty() ? -1 : ends.last(); i >= 0; i = previous[i]) stays[from[i]] = here[i] = true;
+
+        for (int last = m_rows.size() - 1; last >= 0; --last) {
+            if (stays[last]) continue;
+            int first = last;
+            while (first > 0 && !stays[first - 1]) --first;
+            beginRemoveRows({}, first, last);
+            m_rows.remove(first, last - first + 1);
+            endRemoveRows();
+            last = first;
+        }
+        for (int first = 0; first < rows.size(); ++first) {
+            if (here[first]) continue;
+            int last = first;
+            while (last + 1 < rows.size() && !here[last + 1]) ++last;
+            insert(first, last);
+            first = last;
+        }
     }
     for (int i = 0; i < rows.size(); ++i) {
         if (rows[i] == m_rows[i]) continue;
         m_rows[i] = rows[i];
         emit dataChanged(index(i), index(i));
     }
+    if (changed) emit structureChanged();
 }
 
 // A write through another connection to the same library (a Rill older than the library lock, or
@@ -435,6 +480,7 @@ void SidebarModel::onFeedStateChanged(qint64 feedId) {
 void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
     const auto folderId = folderIdValue.toLongLong();
     int folderRow = -1;
+    bool changed = false;
     for (int i = 0; i < m_rows.size(); ++i)
         if (m_rows[i].kind == "folder" && m_rows[i].itemId == folderId) { folderRow = i; break; }
     if (folderRow < 0) return;
@@ -442,7 +488,9 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
     if (folder.expanded) {
         int last = folderRow;
         while (last + 1 < m_rows.size() && m_rows[last + 1].depth > folder.depth) ++last;
-        if (last > folderRow) {
+        changed = last > folderRow;
+        if (changed) {
+            emit structureAboutToChange(false, true);
             beginRemoveRows({}, folderRow + 1, last);
             m_rows.remove(folderRow + 1, last - folderRow);
             endRemoveRows();
@@ -458,6 +506,7 @@ void SidebarModel::toggleFolder(const QVariant& folderIdValue) {
         return;
     }
     emit dataChanged(index(folderRow), index(folderRow), {ExpandedRole});
+    if (changed) emit structureChanged();
 }
 
 void SidebarModel::setToday(DayInterval day) {

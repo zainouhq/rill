@@ -95,6 +95,7 @@ public:
     void setAccountFilter(qint64 accountId);
     int viewKind() const { return int(m_view.kind); }
     QVariant viewKey() const { return rill::itemKey(m_view.id); }
+    Q_INVOKABLE bool viewReplaced() const { return m_viewReplaced; }   // in viewChanged: nobody chose this view, the open one is gone
     qint64 viewId() const { return m_view.id; }
     // The Starred / Unread / All switch (rill::ViewFilter), persisted in Settings.
     int viewMode() const { return int(m_view.filter); }
@@ -405,6 +406,7 @@ private:
     std::optional<rill::Store::UnreadSplit> unreadAround(qint64 articleId) const;
     struct AroundSnapshot { qint64 articleId = 0; rill::ViewSelector view; QString search; QHash<qint64, qint64> above, below; };
     std::optional<AroundSnapshot> m_around;     // what the open article menu counted
+    bool m_viewReplaced = false;
     qint64 m_tagSuccessor = 0;                  // during mergeTags: where an open view of the merged tag goes
     void applyViewMode(int mode, bool remember);   // remember: save it as the mode Rill opens in
     QNetworkAccessManager* networkManager();

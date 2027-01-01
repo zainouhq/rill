@@ -1502,10 +1502,10 @@ private slots:
         for (int i = 0; i < 50; ++i) xml += "<outline type=\"rss\" text=\"n\" xmlUrl=\"https://bulk.example/" + QByteArray::number(i) + "\"/>";
         out.write(xml + "</outline></body></opml>"); out.close();
         e.c.setViewMode(int(ViewFilter::All));                       // new feeds are empty: only All mode lists them
-        QSignalSpy sidebarReset(e.c.sidebar(), &QAbstractItemModel::modelReset);
+        QSignalSpy sidebarChanged(e.c.sidebar(), &SidebarModel::structureChanged);
         QSignalSpy accountsReset(e.c.accounts(), &QAbstractItemModel::modelReset);
         QCOMPARE(e.c.importOpml(path), "Imported 52 feeds in 1 folders (5 skipped)");
-        QCOMPARE(sidebarReset.count(), 1);                           // one rebuild for the whole import, not one per feed
+        QCOMPARE(sidebarChanged.count(), 1);                         // one rebuild for the whole import, not one per feed
         QCOMPARE(accountsReset.count(), 0);
         QStringList urls;
         for (const auto& f : e.store.feeds(e.local())) urls << f.url;
