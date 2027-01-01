@@ -107,8 +107,7 @@ QtObject {
         return Theme.withAlpha(Theme.foreground, hovered ? 0.055 : 0)
     }
     // A ListView keeps its current item alive even when its edge is clipped away.
-    function focusedRowVisible(view) {
-        const row = view.currentItem
+    function focusedRowVisible(view, row = view.currentItem) {
         return row && row.focused && row.y < view.contentY + view.height && row.y + row.height > view.contentY
     }
 
