@@ -157,12 +157,15 @@ class Rill:
         assert p.returncode == 0, (args, p)
         return p.stdout
 
+    def visible(self):
+        return self.desktop.xdotool('search', '--onlyvisible', '--class', 'rill', check=False).stdout.split()
+
     def open(self):
         self.window = subprocess.Popen([self.app, '--db', self.db], env=self.desktop.env, start_new_session=True)
 
         def mapped():
             assert self.window.poll() is None, f'Rill exited with {self.window.returncode} instead of opening a window'
-            return self.desktop.xdotool('search', '--onlyvisible', '--class', 'rill', check=False).stdout.split()
+            return self.visible()
         found = until('the Rill window', mapped)[-1]
         # There is no window manager to place or focus it.
         self.desktop.xdotool('windowmove', found, 0, 0, 'windowsize', found, WIDTH, HEIGHT, 'windowfocus', found)
@@ -173,6 +176,8 @@ class Rill:
         assert self.window.poll() is None, f'Rill exited with {self.window.returncode} while in use'
         os.killpg(self.window.pid, signal.SIGTERM)
         self.window.wait(timeout=60)
+        # The AppImage's own process ends before the app it started, and the next open() must not find that window.
+        until('the Rill window to go', lambda: not self.visible())
         self.window = None
 
     def kill(self):
