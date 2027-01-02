@@ -1,5 +1,17 @@
 # Changes in Rill
 
+## 0.1.10
+
+- **Mark all as read with a click.** A check mark beside Search marks everything in the open feed, folder or search as read.
+- **No more marking everything by accident.** The check mark, the `A` key and the Mac menu now always ask first and say how many articles they will mark. `Enter` confirms and `Esc` cancels. Until now, `A` marked up to 50 articles without asking.
+- **Scroll an article from around it.** The wheel and the trackpad now also scroll an article over its title and, on the Mac, in the empty margins beside the text.
+- **No crash after `Space` on a web page.** Rill could crash when you pressed `Space` on an article's web page and closed the page right away.
+
+### Good to know
+
+- **The Mac download for both processors is gone.** Choose the one for Apple silicon or the one for Intel. If you have the `universal` one installed, Rill switches to the right one when it updates. Only Rill 0.1.0 can't do that, so download this version by hand.
+- **The Windows installer is unsigned.** Windows may show a warning. Smart App Control blocks installation when enabled.
+
 ## 0.1.9
 
 - **Notifications on the Mac.** Choose **Notify about new articles** in the menu of a feed or folder, or add **Notify** to a rule. macOS then asks whether Rill may notify you. Rill announces new articles while it is open, and a click on a notification opens its article.
