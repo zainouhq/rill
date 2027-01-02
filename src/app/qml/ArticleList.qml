@@ -13,6 +13,10 @@ Rectangle {
     readonly property bool searchFocused: search.hasFocus
     readonly property int rowHeight: Style.rowHeight
     signal searchRequested()
+    // Marking everything in the view as read asks in the header first.
+    property alias markAllQuestion: question
+    property alias markAllButton: markAll
+    signal markAllRequested()
     // The sidebar can hide an entire library in Unread or Starred. A search
     // within that view still has its own recovery action.
     readonly property string emptyKind: {
@@ -186,9 +190,11 @@ Rectangle {
         if (!Style.isMenuKey(event) || search.hasFocus) return   // the search field keeps its own keys
         event.accepted = openMenu(list.currentIndex >= 0 ? list.currentIndex : App.articles.rowForArticle(currentArticleId))
     }
-    // The stops of Tab in this pane, see Main.tabGroups().
+    // The stops of Tab in this pane, see Main.tabGroups(). Tab enters a group at its lead, if it has one.
+    readonly property var leads: [firstControl, search.closeControl, viewSwitch.current]
     function tabGroups() {
-        return [[pane], [firstControl], search.open ? [search.closeControl] : [],
+        const marking = markAll.visible ? [markAll] : []
+        return [[pane], ...(search.open ? [[firstControl], [...marking, search.closeControl]] : [[...marking, firstControl]]),
                 [refreshRetry].filter(button => button.visible).concat(Style.tabStops(empty)), Style.tabStops(viewSwitch)]
     }
     function nextUnread() { const r = App.articles.nextUnreadRow(navigationRow()); if (r >= 0) activate(r) }
@@ -302,9 +308,10 @@ Rectangle {
         id: listHeader
         parent: pane.headerHost || headerSpace
         anchors.fill: parent
+        visible: !question.covering
         Text {
             objectName: "viewTitle"
-            anchors { left: parent.left; leftMargin: 20; right: parent.right; rightMargin: 44; verticalCenter: parent.verticalCenter }
+            anchors { left: parent.left; leftMargin: 20; right: parent.right; rightMargin: markAll.visible ? 76 : 44; verticalCenter: parent.verticalCenter }
             visible: !search.open
             text: App.sidebar.heldTitle
             textFormat: Text.PlainText
@@ -330,9 +337,27 @@ Rectangle {
             enabled: open && pane.enabled
             articles: list.model
             anchors.fill: parent
+            withAction: App.canMarkAllRead
             onTextChanged: if (open) articles.searchQuery = text
             onDismissed: pane.closeSearch()
         }
+        // In the same place beside Search and in the open search field.
+        ToolButton {
+            id: markAll
+            objectName: "markAllRead"
+            anchors { right: parent.right; rightMargin: 42; verticalCenter: parent.verticalCenter }
+            visible: App.canMarkAllRead && (!search.open || search.actionFits)
+            onVisibleChanged: if (!visible && activeFocus) pane.forceActiveFocus()
+            iconSource: Icons.checkCircle
+            label: "Mark all as read (" + KeyMap.primary.markAll + ")"
+            onClicked: pane.markAllRequested()
+        }
+    }
+    MarkAllQuestion {
+        id: question
+        parent: pane.headerHost || headerSpace
+        anchors.fill: parent
+        inTitleBar: !!pane.headerHost
     }
     // A pull that starts a sync keeps the list shifted down by the indicator's height until the
     // sync ends, so the spinner is not hidden under the (opaque) first row once the list springs
@@ -432,6 +457,10 @@ Rectangle {
                 list.noteViewport()
             }
         }
+    }
+    Item {
+        anchors.fill: list
+        Scrim { shown: question.open; onClicked: question.answered(false) }
     }
     // A failed refresh keeps the previous results and their selection.
     ToolButton {

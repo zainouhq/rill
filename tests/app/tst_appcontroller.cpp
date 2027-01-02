@@ -2318,6 +2318,42 @@ private slots:
         QCOMPARE(e.c.pendingCount(), 0);
         QCOMPARE(changed.count(), 1);
     }
+    // The button of Mark all as read is there only while the open view has something that it could mark.
+    void canMarkAllReadFollowsTheView() {
+        Env e;
+        const auto fx = addRemoteAccounts(e.store);
+        e.engine.setSourceFactory([&](const AccountRecord& a, QObject* parent) -> Source* {
+            if (a.kind != "freshrss") return nullptr;
+            auto* src = new FakeSource(parent);
+            src->caps.syncRead = a.id == fx.accA;
+            return src;
+        });
+        QSignalSpy changed(&e.c, &AppController::canMarkAllReadChanged);
+        QTRY_VERIFY(e.c.canMarkAllRead());
+        e.c.selectView(int(ViewKind::Feed), fx.feedB);                  // read-only
+        QTRY_VERIFY(!e.c.canMarkAllRead());
+        e.c.selectView(int(ViewKind::Feed), fx.feedA);
+        QTRY_VERIFY(e.c.canMarkAllRead());
+        e.c.articles()->setSearchQuery("nothing has these words");
+        QTRY_VERIFY(!e.c.canMarkAllRead());
+        e.c.articles()->setSearchQuery({});
+        QTRY_VERIFY(e.c.canMarkAllRead());
+        e.c.setAccountFilter(fx.accB);
+        QTRY_VERIFY(!e.c.canMarkAllRead());
+        e.c.setAccountFilter(0);
+        QTRY_VERIFY(e.c.canMarkAllRead());
+        e.c.setViewMode(int(ViewFilter::Starred));
+        QTRY_VERIFY(!e.c.canMarkAllRead());
+        e.c.setViewMode(int(ViewFilter::All));
+        QTRY_VERIFY(e.c.canMarkAllRead());
+        changed.clear();
+        QCOMPARE(e.c.prepareMarkAllRead(), 3);
+        QCOMPARE(e.c.confirmMarkAllRead(), 3);
+        QTRY_VERIFY(!e.c.canMarkAllRead());
+        QCOMPARE(e.c.undoMarkRead(), 3);
+        QTRY_VERIFY(e.c.canMarkAllRead());
+        QCOMPARE(changed.count(), 2);
+    }
     void confirmedReadsQueueOnlyTheSnapshot() {
         Env e;
         const auto fx = addRemoteAccounts(e.store);

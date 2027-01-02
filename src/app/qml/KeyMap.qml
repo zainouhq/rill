@@ -29,7 +29,7 @@ QtObject {
             ["Ctrl+1 / Ctrl+2 / Ctrl+3", "Show Starred / Unread / All"],
             [primary.toggleRead, "Toggle read"],
             [primary.star, "Toggle starred"],
-            [primary.markAll, "Mark all read"],
+            [primary.markAll, "Mark all read, after asking"],
             ["Ctrl+Z", "Undo last mark all read"],
             ["C", "Clear read items"],
             ["R", "Refresh all"],

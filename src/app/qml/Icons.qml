@@ -17,6 +17,7 @@ QtObject {
     readonly property url list: Qt.resolvedUrl("icons/list.svg")
     readonly property url globe: Qt.resolvedUrl("icons/globe.svg")
     readonly property url check: Qt.resolvedUrl("icons/check.svg")
+    readonly property url checkCircle: Qt.resolvedUrl("icons/check-circle.svg")
     readonly property url circle: Qt.resolvedUrl("icons/circle.svg")
     readonly property url warning: Qt.resolvedUrl("icons/warning.svg")
     readonly property url reader: Qt.resolvedUrl("icons/reader.svg")

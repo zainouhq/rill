@@ -474,6 +474,7 @@ private slots:
         QCOMPARE(s.articles(root).size(), 2);
         QCOMPARE(s.search(root, "zebra").size(), 2);
         QCOMPARE(s.unreadCount(root), 2);
+        QVERIFY(s.hasUnread(root));
         QCOMPARE(s.unreadAccountIds(root), QList<qint64>{f.acc});
         QCOMPARE(s.search({ViewKind::Folder, f.folder, f.readLaterAcc}, "zebra").size(), 0);
         QCOMPARE(s.markAllRead(root, 9).changed, 0);
@@ -481,6 +482,7 @@ private slots:
         QCOMPARE(marked.changed, 2);
         QCOMPARE(marked.idsByAccount.value(f.acc).size(), 2);
         QCOMPARE(s.unreadCount(root), 0);
+        QVERIFY(!s.hasUnread(root));
         QCOMPARE(s.unreadCounts().total, 2);
     }
     void nestingIsLocalOnly() {
@@ -1158,6 +1160,7 @@ private slots:
             QVERIFY2(s.articles(v).size() == c.listed, what.constData());
             QVERIFY2(s.search(v, "rust").size() == c.listed, what.constData());
             QVERIFY2(s.unreadCount(v) == c.unread, what.constData());
+            QVERIFY2(s.hasUnread(v) == (c.unread > 0), what.constData());
         }
         // Mark all read in a Starred view touches the starred unread article only.
         QCOMPARE(s.markAllRead(sel(ViewKind::Feed, f.feedA, ViewFilter::Starred), 2000).changed, 1);
@@ -1521,6 +1524,7 @@ private slots:
             QCOMPARE(s.search(view, exact).size(), count);
             QCOMPARE(s.articlePage(view, exact).rows.size(), count);
             QCOMPARE(s.unreadCount(view, exact), count);
+            QCOMPARE(s.hasUnread(view, exact), count > 0);
             QCOMPARE(s.unreadSnapshot(view, 2000000000, exact).size(), count);
         }
     }

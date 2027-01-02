@@ -11,7 +11,7 @@ qt_add_qml_module(rillqml
         icons/star.svg icons/star-outline.svg icons/refresh.svg icons/folder.svg
         icons/folder-open.svg icons/chevron-right.svg icons/chevron-down.svg icons/rss.svg
         icons/inbox.svg icons/bookmark.svg icons/list.svg icons/globe.svg
-        icons/check.svg icons/circle.svg icons/warning.svg icons/reader.svg
+        icons/check.svg icons/check-circle.svg icons/circle.svg icons/warning.svg icons/reader.svg
         icons/bionic.svg icons/link.svg icons/external.svg icons/search.svg
         icons/settings.svg icons/close.svg icons/plus.svg icons/user.svg
         icons/users.svg icons/trash.svg icons/back.svg icons/clock.svg
@@ -20,7 +20,7 @@ qt_add_qml_module(rillqml
         Main.qml AppMenu.qml LibraryErrorWindow.qml Welcome.qml MacToolbar.qml Style.qml DesktopStyle.qml Icons.qml Icon.qml FeedIcon.qml KeyMap.qml ViewSwitch.qml ShortcutsDialog.qml
         FocusInset.qml PanePlace.qml PaneSplitter.qml Scrim.qml Badge.qml Toast.qml
         AccountsPane.qml Sidebar.qml SidebarRow.qml ArticleList.qml ArticleView.qml
-        ArticleRow.qml MenuEntry.qml SearchField.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml
+        ArticleRow.qml MenuEntry.qml SearchField.qml MarkAllQuestion.qml PullIndicator.qml ArticleToolbar.qml ToolButton.qml
         Dialog.qml AddFeedDialog.qml AddUrlDialog.qml ConfirmDialog.qml TextField.qml EditSubscriptionDialog.qml
         Toggle.qml UpdateBanner.qml SettingRow.qml SettingSegments.qml Picker.qml SettingPicker.qml ReadingPreview.qml SettingsPage.qml Banner.qml OpmlImportDialog.qml AccountDialog.qml HideRuleDialog.qml TagsDialog.qml TagDialog.qml HighlightsDialog.qml ReadLaterSyncDialog.qml ReadLaterSyncSettings.qml WhatsNewDialog.qml
 )

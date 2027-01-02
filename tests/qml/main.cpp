@@ -209,9 +209,8 @@ qint64 desktopLibrary(rill::Store& store, qint64 now) {
 //    test. App's models wrap one Store shared by the whole test binary, and activating a
 //    row permanently marks it read, so without a reset the exact per-test row/count
 //    assertions would depend on alphabetical test execution order.
-//  - addFeedWithUnread()/removeFeed() let tst_main.qml push a view over the >50-unread
-//    threshold that Main.qml's markAllRead() gates on, without disturbing the 5-row seed;
-//    removeFeed() cascades to the feed's articles so the store is fully restored after.
+//  - addFeedWithUnread()/removeFeed() give tst_main.qml a feed with many unread articles
+//    without disturbing the 5-row seed; removeFeed() cascades to the feed's articles so the store is fully restored after.
 //  - addArticle() seeds one article with a chosen body and link for ArticleView tests.
 //  - openedUrls()/clearOpenedUrls(): main() routes QDesktopServices::openUrl for http(s) and
 //    mailto here, so App.openInBrowser in a test records the URL instead of launching a browser.
@@ -561,6 +560,11 @@ public:
     }
     Q_INVOKABLE void repeatExactShortcut() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_E, Qt::ControlModifier, "e", true);
+    }
+    // Held, by way of the window's shortcuts.
+    // The A key, held. In another keyboard layout it types another letter.
+    Q_INVOKABLE void repeatA(const QString& letter) {
+        QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key(letter.at(0).toUpper().unicode()), Qt::NoModifier, letter, true);
     }
     Q_INVOKABLE void repeatSpace() {
         QTest::simulateEvent(QGuiApplication::focusWindow(), true, Qt::Key_Space, Qt::NoModifier, " ", true);

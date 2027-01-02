@@ -1637,6 +1637,17 @@ TestCase {
             keyClick(Qt.Key_Escape)
             verify(list.activeFocus)
 
+            // Tab enters the header at Search. Mark all as read is beside it.
+            keyClick(Qt.Key_Tab)
+            compare(win.activeFocusItem.objectName, "openSearch")
+            keyClick(Qt.Key_Left)
+            compare(win.activeFocusItem.objectName, "markAllRead")
+            keyClick(Qt.Key_Right)
+            compare(win.activeFocusItem.objectName, "openSearch")
+            keyClick(Qt.Key_Left)
+            for (let row = 0; row < App.articles.count; ++row) App.setRead(App.articles.articleIdAt(row), true)
+            tryVerify(() => list.activeFocus)           // with nothing left to mark, the button goes
+
             // A button on its own leaves the arrows to the panes.
             keyClick(Qt.Key_Tab)
             compare(win.activeFocusItem.objectName, "openSearch")
@@ -2268,6 +2279,7 @@ TestCase {
         try {
             const undo = menuItem(win, "Edit", "Undo"), redo = menuItem(win, "Edit", "Redo")
             keyClick(Qt.Key_A)
+            keyClick(Qt.Key_Return)
             compare(App.unreadCountInView(3, 0), 0)
             verify(TestSeed.openArticle(id))
             readers.waitForDocument(win.parts.view)
@@ -2278,7 +2290,11 @@ TestCase {
             verify(!undo.state().enabled)
 
             App.selectView(3, 0)          // opening the article went to its feed
+            const count = App.unreadCountInView(3, 0)
             menuItem(win, "Article", "Mark All as Read…").run()
+            menuItem(win, "Article", "Mark All as Read…").run()
+            compare(App.unreadCountInView(3, 0), count)
+            keyClick(Qt.Key_Return)
             compare(App.unreadCountInView(3, 0), 0)
             win.parts.view.browserLoads = true
             verify(win.openBrowser())
@@ -3919,6 +3935,8 @@ TestCase {
             keyClick(Qt.Key_Escape)
             tryVerify(() => labels().includes("Navigate"))
             keyClick(Qt.Key_A)
+            compare(labels(), ["Enter", "Mark as read", "Escape", "Cancel"])
+            keyClick(Qt.Key_Return)
             const undo = findChild(win.contentItem, "undoMarkRead")
             tryVerify(() => undo.visible && undo.enabled)
             verify(!hints.visible)
@@ -4108,11 +4126,17 @@ TestCase {
             tryCompare(App.articles, "count", 7)
             toastSpy.clear()
             keyClick(Qt.Key_A)
+            keyClick(Qt.Key_Return)
             compare(toastSpy.count, 1)
             verify(toastSpy.signalArguments[0][0].includes("read-only"))
             compare(App.unreadCountInView(3, 0), 0)
             App.selectView(5, feed)
             tryCompare(App.articles, "count", 2)
+            // Nothing here can be marked, so there is no button. The key says why.
+            tryCompare(win.parts.list.markAllButton, "visible", false)
+            keyClick(Qt.Key_A)
+            compare(toastSpy.count, 2)
+            verify(!win.parts.list.markAllQuestion.open)
             verify(!App.articles.isReadAt(0))
         } finally {
             App.selectView(3, 0)
@@ -4133,6 +4157,8 @@ TestCase {
             bulkFeed = TestSeed.addFeedWithUnread(51)
             App.selectView(3, 0)
             toastSpy.clear()
+            win.parts.list.activate(0)                // one column: the article covers the list and its header
+            App.setRead(win.currentArticleId, false)
             keyClick(Qt.Key_A)
             verify(win.confirmDialog.open)
             verify(win.confirmDialog.message.includes("55 unread"))
@@ -5523,6 +5549,7 @@ TestCase {
         const win = makeWin(900, true)
         activate(win)
         keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Return)
         const undo = findChild(win.contentItem, "undoMarkRead")
         tryVerify(() => undo.visible && undo.enabled)
         wait(Style.d(Style.toast) + 50)
@@ -5530,6 +5557,7 @@ TestCase {
         bulkFeed = TestSeed.addFeedWithUnread(4)
         App.selectView(5, bulkFeed)
         keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Return)
         mouseRelease(undo)
         compare(App.unreadCountInView(5, bulkFeed), 0)
         keyClick(Qt.Key_C)
@@ -5545,6 +5573,7 @@ TestCase {
         const win = makeWin(900, true)
         activate(win)
         keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Return)
         const undo = findChild(win.contentItem, "undoMarkRead")
         const toast = undo.parent.parent
         App.markReadUndoFailed()
@@ -5560,6 +5589,7 @@ TestCase {
         activate(win)
         compare(App.unreadCountInView(3, 0), 4)
         keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Return)
         compare(App.unreadCountInView(3, 0), 0)
         keyClick(Qt.Key_Slash)
         keyClick(Qt.Key_A)
@@ -5583,8 +5613,7 @@ TestCase {
         spy.target = win.parts.view
         spy.signalName = "infoChanged"
         win.markAllRead()
-        verify(win.confirmDialog.open)
-        win.confirmDialog.accept()
+        win.answerMarkAll(true)
         compare(App.unreadCountInView(5, bulkFeed), 0)
         compare(spy.count, 1)
     }
@@ -5593,26 +5622,294 @@ TestCase {
         bulkFeed = TestSeed.addFeedWithUnread(60)
         App.selectView(5, bulkFeed)
         win.markAllRead()
-        verify(win.confirmDialog.open)
+        compare(win.parts.list.markAllQuestion.count, 60)
         TestSeed.addFeedWithUnread(61) // same fetch timestamp, different IDs
-        win.confirmDialog.accept()
+        win.answerMarkAll(true)
         compare(App.unreadCountInView(5, bulkFeed), 1)
         compare(App.articles.data(App.articles.index(0, 0), Qt.UserRole + 2), "Bulk 60")
         verify(!App.articles.isReadAt(0))
     }
-    function test_markAllReadOverFiftyAsksFirst() {
-        const win = makeWin(1400)
-        const feedId = bulkFeed = TestSeed.addFeedWithUnread(60)
-        App.selectView(5, feedId)                               // ViewKind::Feed; 60 unread > 50 threshold
-        win.markAllRead()
-        verify(win.confirmDialog.open)
-        compare(win.confirmAction, "markAllRead")
-        compare(App.unreadCountInView(5, feedId), 60)
-        App.selectView(3, 0)                                    // the confirmation applies to the view it asked about
-        win.confirmDialog.accepted()
-        compare(App.unreadCountInView(5, feedId), 0)
+    // RILL-145: the button, A and the menu only ask. Enter marks what was counted, Escape nothing.
+    function test_markAllReadAlwaysAsks_data() {
+        return [{tag: "key"}, {tag: "button"}, {tag: "focused button"}, {tag: "menu"}]
+    }
+    function test_markAllReadAlwaysAsks(data) {
+        const win = makeWin(1400, true)
+        const list = win.parts.list, question = list.markAllQuestion, button = list.markAllButton
+        activate(win)
+        tryCompare(button, "visible", true)
+        verify(button.label.includes("(A)"))
+        list.activate(1)
+        list.activate(2)
+        const unread = App.unreadCountInView(3, 0)
+        const start = () => {
+            if (data.tag === "key") keyClick(Qt.Key_A)
+            else if (data.tag === "button") mouseClick(button)
+            else if (data.tag === "focused button") { button.forceActiveFocus(Qt.TabFocusReason); keyClick(Qt.Key_Return) }
+            else menuItem(win, "Article", "Mark All as Read…").run()
+        }
+        start()
+        verify(question.open && question.activeFocus && !win.modal)
+        compare(question.count, unread)
+        verify(!button.visible && !findChild(list, "openSearch").visible)
+        compare(App.unreadCountInView(3, 0), unread)
+        keyClick(Qt.Key_Escape)
+        verify(!question.open)
+        compare(App.unreadCountInView(3, 0), unread)
+        verify(data.tag === "focused button" ? button.activeFocus : list.activeFocus)
+
+        start()
+        if (data.tag === "focused button") wait(1050)       // see test_markAllReadIgnoresSlips
+        keyClick(Qt.Key_Return)
+        verify(!question.open)
+        compare(App.unreadCountInView(3, 0), 0)
+        tryCompare(button, "visible", false)
+        verify(list.activeFocus)
+        keyClick(Qt.Key_J)
+        compare(win.currentArticleId, App.articles.articleIdAt(3))
+        keyClick(Qt.Key_Z, Qt.ControlModifier)
+        compare(App.unreadCountInView(3, 0), unread)
+        tryCompare(button, "visible", true)
+    }
+    function test_markAllReadAsksForOneArticle() {
+        const win = makeWin(1400, true)
+        activate(win)
+        for (let row = 1; row < App.articles.count; ++row) App.setRead(App.articles.articleIdAt(row), true)
+        App.setRead(App.articles.articleIdAt(0), false)
+        keyClick(Qt.Key_A)
+        compare(win.parts.list.markAllQuestion.count, 1)
+        compare(App.unreadCountInView(3, 0), 1)
+        keyClick(Qt.Key_Return)
+        compare(App.unreadCountInView(3, 0), 0)
+        keyClick(Qt.Key_A)
+        verify(!win.parts.list.markAllQuestion.open)
+    }
+    // Pressing A again, holding it or Enter, and double-clicking the button are slips too.
+    function test_markAllReadIgnoresSlips() {
+        const win = makeWin(1400, true)
+        const list = win.parts.list, question = list.markAllQuestion, button = list.markAllButton
+        activate(win)
+        keyClick(Qt.Key_A)
+        keyClick(Qt.Key_A)
+        for (const letter of ["a", "ф"]) TestSeed.repeatA(letter)
+        verify(question.open)
+        TestSeed.repeatKey(Qt.Key_Return)
+        verify(question.open)
         compare(App.unreadCountInView(3, 0), 4)
-        win.confirmDialog.close()
+        keyClick(Qt.Key_Escape)
+        // Enter pressed twice on the button, which is how the keyboard double-clicks.
+        button.forceActiveFocus(Qt.TabFocusReason)
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Return)
+        verify(question.open)
+        compare(App.unreadCountInView(3, 0), 4)
+        keyClick(Qt.Key_Escape)
+        verify(!question.open && button.activeFocus)
+        win.focusPane(2)
+        keyClick(Qt.Key_A)
+        // Space goes on reading: with no article open, to the first one.
+        keyClick(Qt.Key_Space)
+        verify(!question.open)
+        compare(win.currentArticleId, App.articles.articleIdAt(0))
+        compare(App.unreadCountInView(3, 0), 3)
+
+        tryCompare(button, "visible", true)
+        mouseDoubleClickSequence(button)
+        verify(question.open)
+        compare(App.unreadCountInView(3, 0), 3)
+        const confirm = findChild(question, "confirmMarkAll")
+        // Nor does a slower second click in the same place, from someone who was after Search beside it.
+        wait(Application.styleHints.mouseDoubleClickInterval + 50)
+        mouseClick(question, button.x + button.width / 2, question.height / 2)
+        verify(question.open)
+        compare(App.unreadCountInView(3, 0), 3)
+        // Cancel needs no such wait.
+        mouseClick(findChild(question, "cancelMarkAll"))
+        verify(!question.open)
+        mouseClick(button)
+        wait(1050)
+        mouseClick(confirm)
+        verify(!question.open)
+        compare(App.unreadCountInView(3, 0), 0)
+    }
+    // Another key takes the question back and does what it always does.
+    function test_otherKeysTakeTheQuestionBack() {
+        const win = makeWin(1400, true)
+        const list = win.parts.list, question = list.markAllQuestion
+        activate(win)
+        list.activate(0)
+        for (const pane of [2, 3]) {
+            win.focusPane(pane)
+            const row = list.currentIndex
+            keyClick(Qt.Key_A)
+            verify(question.open)
+            keyClick(Qt.Key_J)
+            verify(!question.open)
+            compare(list.currentIndex, row + 1)
+            compare(win.focusedPane, pane)
+        }
+        // The next Enter must not find an old question.
+        keyClick(Qt.Key_Return)
+        verify(App.unreadCountInView(3, 0) > 0)
+        keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Slash)
+        verify(!question.open && win.typing)
+        keyClick(Qt.Key_Escape)
+        keyClick(Qt.Key_A)
+        keyClick(Qt.Key_N, Qt.ControlModifier)
+        verify(!question.open && win.modal)
+        keyClick(Qt.Key_Escape)
+        verify(App.unreadCountInView(3, 0) > 0)
+    }
+    function test_questionButtonsFromTheKeyboard() {
+        const win = makeWin(1400, true)
+        const list = win.parts.list, question = list.markAllQuestion
+        const cancel = findChild(question, "cancelMarkAll"), confirm = findChild(question, "confirmMarkAll")
+        activate(win)
+        verify(question.Accessible.name.length > 0)
+        keyClick(Qt.Key_A)
+        compare(question.Accessible.name, "Mark 4 unread articles as read?")
+        keyClick(Qt.Key_Tab)
+        verify(cancel.activeFocus)
+        keyClick(Qt.Key_Tab)
+        verify(confirm.activeFocus)
+        keyClick(Qt.Key_Tab)
+        verify(cancel.activeFocus)
+        keyClick(Qt.Key_Tab, Qt.ShiftModifier)
+        verify(confirm.activeFocus)
+        keyClick(Qt.Key_Left)
+        verify(cancel.activeFocus)
+        keyClick(Qt.Key_Return)                    // Cancel has the focus, so Enter is its own
+        verify(!question.open && list.activeFocus)
+        compare(App.unreadCountInView(3, 0), 4)
+        keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Right)
+        verify(confirm.activeFocus)
+        keyClick(Qt.Key_J)
+        verify(!question.open)
+        keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Right)
+        keyClick(Qt.Key_Space)
+        verify(!question.open && list.activeFocus)
+        compare(App.unreadCountInView(3, 0), 0)
+    }
+    function test_questionEndsWithItsView_data() {
+        return [{tag: "view", leave: win => App.selectView(5, bulkFeed)},
+                {tag: "mode", leave: win => keyClick(Qt.Key_2, Qt.ControlModifier)},
+                {tag: "search", leave: win => App.articles.searchQuery = "one"},
+                {tag: "account", leave: win => App.accountFilter = App.accountDetails(App.feedDetails(bulkFeed).accountId).id},
+                {tag: "one column", leave: win => { win.focusedPane = 3; win.width = 480 }},
+                {tag: "click", leave: win => mouseClick(win.parts.list, 100, 200)},
+                {tag: "right click", leave: win => {
+                    mouseClick(win.parts.list, 100, 200, Qt.RightButton)
+                    verify(!win.menuOpen && win.parts.view.activeFocus)
+                }},
+                // Before the first frame of the fade, when the scrim is still fully transparent.
+                {tag: "click at once", leave: win => {
+                    win.parts.list.markAllQuestion.answered(false)
+                    tryVerify(() => !win.parts.list.markAllQuestion.visible)
+                    wait(300)
+                    win.markAllRead()
+                    mousePress(win.parts.list, 100, 200)
+                    mouseRelease(win.parts.list, 100, 200)
+                }},
+                {tag: "sidebar menu", leave: win => {
+                    const row = win.parts.sidebar.currentItem
+                    mouseClick(row, 40, row.height / 2, Qt.RightButton)
+                    tryVerify(() => win.menuOpen)
+                    keyClick(Qt.Key_Escape)
+                    tryVerify(() => !win.menuOpen)
+                    tryVerify(() => win.parts.view.activeFocus)
+                }},
+                {tag: "settings", leave: win => win.parts.settings.show()}]
+    }
+    function test_questionEndsWithItsView(data) {
+        const win = makeWin(1400, true)
+        const question = win.parts.list.markAllQuestion
+        activate(win)
+        bulkFeed = TestSeed.addFeedWithUnread(3)
+        try {
+            win.parts.list.activate(0)
+            win.focusPane(3)
+            const unread = App.unreadCountInView(3, 0)
+            keyClick(Qt.Key_A)
+            verify(question.open)
+            data.leave(win)
+            tryCompare(question, "open", false)
+            verify(win.activeFocusItem && !question.holds(win.activeFocusItem))
+            question.answered(true)
+            App.articles.searchQuery = ""
+            App.accountFilter = 0
+            App.viewMode = 0
+            compare(App.confirmMarkAllRead(), 0)
+            App.selectView(3, 0)
+            compare(App.unreadCountInView(3, 0), unread)
+        } finally {
+            App.articles.searchQuery = ""
+            App.accountFilter = 0
+            App.viewMode = 0
+        }
+    }
+    function test_markAllReadInASearch() {
+        const win = makeWin(1400, true)
+        const list = win.parts.list, question = list.markAllQuestion, button = list.markAllButton
+        activate(win)
+        keyClick(Qt.Key_Slash)
+        list.searchText = "alpha"
+        const found = App.unreadCountInView(3, 0)
+        verify(found > 0 && found < 4)
+        tryCompare(button, "visible", true)
+        mouseClick(button)
+        compare(question.count, found)
+        keyClick(Qt.Key_Escape)
+        verify(win.typing && list.searchOpen)
+        compare(list.searchText, "alpha")
+        // Typing on goes into the field, also with the letter that asks elsewhere.
+        list.searchText = "alph"
+        tryCompare(button, "visible", true)
+        mouseClick(button)
+        verify(question.open)
+        keyClick(Qt.Key_A)
+        verify(!question.open && win.typing)
+        compare(list.searchText, "alpha")
+        tryCompare(button, "visible", true)
+        mouseClick(button)
+        for (const key of [Qt.Key_NumLock, Qt.Key_VolumeDown]) keyClick(key)
+        verify(question.open)
+        keyClick(Qt.Key_Return)
+        verify(win.typing)
+        compare(App.unreadCountInView(3, 0), 0)
+        tryCompare(button, "visible", false)
+        list.closeSearch()
+        compare(App.unreadCountInView(3, 0), 4 - found)
+    }
+    // Where the list is not on screen, the question comes in a dialog, for any number.
+    function test_markAllReadAsksInADialogWithoutTheList() {
+        const win = makeWin(480, true)
+        activate(win)
+        win.parts.list.activate(0)
+        compare(win.visiblePanes(), [3])
+        for (const count of [3, 1]) {
+            keyClick(Qt.Key_A)
+            verify(win.confirmDialog.open && !win.parts.list.markAllQuestion.open)
+            compare(win.confirmAction, "markAllRead")
+            verify(win.confirmDialog.message.includes(count === 1 ? "the unread article" : "3 unread articles"))
+            compare(App.unreadCountInView(3, 0), count)
+            keyClick(Qt.Key_Escape)
+            for (let row = 1; row < App.articles.count; ++row) App.setRead(App.articles.articleIdAt(row), row > 1)
+        }
+        // rill open and a notification can change the view behind the dialog.
+        const feed = App.articleDetails(App.articles.articleIdAt(1)).feedId
+        keyClick(Qt.Key_A)
+        App.selectView(5, feed)
+        verify(!win.confirmDialog.open)
+        compare(App.confirmMarkAllRead(), 0)
+        App.selectView(3, 0)
+        win.parts.list.activate(0)
+        keyClick(Qt.Key_A)
+        keyClick(Qt.Key_Return)
+        compare(App.unreadCountInView(3, 0), 0)
+        compare(win.focusedPane, 3)
     }
     // Highlights (RILL-55): H and Shift+H reach the open saved article; Escape closes the list and
     // the next key acts on the pane that had focus.
