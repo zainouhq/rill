@@ -319,7 +319,7 @@ document.addEventListener('keydown', event => {
 // The same groups as in Rill 0.1.0 (src/app/qml/KeyMap.qml).
 const shortcuts = [
   ['Navigation', [['← / →', 'Previous / next pane'], ['J / K or ↓ / ↑', 'Next / previous item'], ['N / P', 'Next / previous subscription'], ['Enter', 'Read the selected article'], ['X', 'Expand / collapse folder'], ['U', 'Show / hide Accounts'], ['Ctrl+\\', 'Collapse / expand the sidebar']]],
-  ['Articles', [['Ctrl+1 / 2 / 3', 'Show Starred / Unread / All'], ['M', 'Toggle read'], ['S', 'Toggle starred'], ['A', 'Mark all read'], ['Ctrl+Z', 'Undo last mark all read'], ['C', 'Clear read items'], ['R', 'Refresh all'], ['/ or Ctrl+F', 'Search'], ['Ctrl+E', 'Exact words while searching']]],
+  ['Articles', [['Ctrl+1 / 2 / 3', 'Show Starred / Unread / All'], ['M', 'Toggle read'], ['S', 'Toggle starred'], ['A', 'Mark all read, after asking'], ['Ctrl+Z', 'Undo last mark all read'], ['C', 'Clear read items'], ['R', 'Refresh all'], ['/ or Ctrl+F', 'Search'], ['Ctrl+E', 'Exact words while searching']]],
   ['Reading', [['Space', 'Page down, then next unread'], ['Shift+Space', 'Page up'], ['T', 'Reader View'], ['Shift+B', 'Bionic Reading'], ['V', 'Open in browser'], ['B', 'Open in browser in the background'], ['Shift+C', 'Copy link']]],
   ['Web page', [['→', 'Open the article’s web page from the list'], ['↓ / ↑', 'Scroll the page'], ['Space', 'Page down, staying on the article'], ['J / K', 'Next / previous article’s page'], ['T', 'Close it and show Reader View'], ['← or Esc', 'Close it']]],
   ['Read Later', [['L', 'Save to Read Later'], ['Ctrl+L', 'Save a URL'], ['G', 'Edit tags'], ['H', 'Highlight, or edit a note'], ['Shift+H', 'List an article’s highlights'], ['Delete', 'Delete the open saved article']]],
